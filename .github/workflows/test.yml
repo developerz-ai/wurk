@@ -173,12 +173,12 @@ jobs:
   # `TargetRubyVersion: 3.2`, which rejects newer syntax. It does not see runtime APIs; the compat matrix does.
   #
   # Workers: test_helper's Wurk::Test::DEFAULT_NCPU (half the cores, 1..4), so
-  # 2 on ubuntu-latest's 4 vCPU. NCPU overrides it.
+  # 4 on the 8 vCPU ubicloud-standard-8 runners (the cap, so a 16-core box gets no more). NCPU overrides it.
   test:
     name: test + coverage (latest ruby/rails)
     needs: detect
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-8-ubuntu-2404
     timeout-minutes: 25
     services:
       redis:
@@ -395,7 +395,7 @@ jobs:
     # Runs whatever `guards` did, so it reports instead of showing as skipped; RUN is
     # what stops the suite when a guard failed.
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-8-ubuntu-2404
     timeout-minutes: 25
     strategy:
       # A red leg is a real support-window break; surface it next to the
