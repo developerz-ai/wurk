@@ -173,12 +173,14 @@ jobs:
   # `TargetRubyVersion: 3.2`, which rejects newer syntax. It does not see runtime APIs; the compat matrix does.
   #
   # Workers: test_helper's Wurk::Test::DEFAULT_NCPU (half the cores, 1..4), so
-  # 2 on ubuntu-latest's 4 vCPU. NCPU overrides it.
+  # 4 on the 8 vCPU ubicloud-standard-8 runners (the cap, so a 16-core box gets no more). NCPU overrides it.
   test:
     name: test + coverage (latest ruby/rails)
     needs: detect
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    # 8 vCPU only where the suite runs: a PR with no code change (guard-only `test`, or a
+    # `compat` leg that is a no-op on PRs) stays on the free hosted runner.
+    runs-on: ${{ (github.event_name != 'pull_request' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 25
     services:
       redis:
@@ -395,7 +397,9 @@ jobs:
     # Runs whatever `guards` did, so it reports instead of showing as skipped; RUN is
     # what stops the suite when a guard failed.
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    # 8 vCPU only where the suite runs: on a PR only the `pr: true` leg does, and only with a code
+    # change; every other PR leg is a no-op and stays on the free hosted runner.
+    runs-on: ${{ (github.event_name != 'pull_request' || (matrix.pr == true && needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       # A red leg is a real support-window break; surface it next to the
