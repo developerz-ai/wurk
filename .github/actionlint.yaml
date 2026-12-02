@@ -1,5 +1,0 @@
-# Ubicloud managed runners are a label actionlint cannot know about; without this it rejects
-# `runs-on: ubicloud-standard-8-ubuntu-2404` as an unknown label.
-self-hosted-runner:
-  labels:
-    - ubicloud-standard-8-ubuntu-2404
