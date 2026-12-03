@@ -168,7 +168,7 @@ def spawn_workers(side, shape, log, profile: nil)
   # Always set: nil unsets it, so a timed run never inherits a dump path.
   extra['WURK_BENCH_VS_PROFILE_OUT'] = profile
   env = child_env(gemfile, shape, extra)
-  args = ['-r', JOB_FILE, '-c', CONCURRENCY.to_s, '-q', 'default', '-t', '2']
+  args = ['-r', JOB_FILE, '-c', CONCURRENCY.to_s, '-q', 'default', '-t', '3']
   redirect = VERBOSE ? {} : { out: log, err: log }
   count = side == :sidekiq ? PROCESSES : 1
   pids = []
