@@ -183,7 +183,7 @@ pr:
   # GitHub Actions workflow that armed GitHub's native auto-merge on them
   # (dependabot-automerge.yml, wurk#347) was removed 2026-10-11, because a second
   # merger beside the agent is one that skips its review. A major bump is not
-  # held for a human (`escalate.ask_before_acting` below names only `breaking_change`); the six
+  # held for a human (`escalate.ask_before_acting` below is empty, owner ruling 2026-12-05); the six
   # required checks and the agent's review are what gate it.
   auto_merge: true
   # WHOSE pull requests the bot merges and babysits: every author's (owner ruling 2026-10-23: "wurk
@@ -274,12 +274,8 @@ release:
   channels: []
 
 escalate:
-  # Narrowed 2026-10-10 from the schema's four to `breaking_change`, emptied 2026-10-23, and
-  # restored 2026-11-02 (owner ruling: a human decides a breaking change). A major dependency bump,
-  # a first-time contributor's pull request and a large pull request stay the agent's to judge. A
-  # change that breaks the drop-in contract is still declined by the `non_goals` above. The platform's
-  # hardcoded asks (security, license, CLA) still apply; this list cannot remove them.
-  ask_before_acting: [breaking_change]
+  # Owner ruling 2026-12-05: no category asks a human; the platform's hardcoded asks (security, license, CLA) stay.
+  ask_before_acting: []
 
 # The checkups nothing else triggers (owner, 2026-10-14: maintained so nobody has to watch it): is a
 # release needed, and (twice a month) what is worth improving. A red `main` reaches the bot through
