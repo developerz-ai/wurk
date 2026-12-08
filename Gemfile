@@ -23,7 +23,7 @@ group :development, :test do
   # increment lives in the off-by-default Process._fork hook), so they collide
   # on one key, clobber each other, and the merged report collapses far below
   # the 90% gate. cobertura 4.0 requires simplecov ~> 1.0, so it pins with it.
-  gem 'simplecov', '~> 1.3', require: false
+  gem 'simplecov', '~> 0.22', require: false
   gem 'simplecov-cobertura', '~> 4.0', require: false
 
   gem 'benchmark-ips'
