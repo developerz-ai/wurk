@@ -17,6 +17,15 @@ fi
 echo "==> bundle install (gem)"
 bundle check >/dev/null 2>&1 || bundle install
 
+# Provision private Redis before any step that can fail: bin/check grades the
+# checkout only when this endpoint exists, so a later build failure would
+# otherwise surface as preconditions-unmet (exit 75) instead of the real error.
+# This is a separate command from `bin/redis url` so a down or half-started
+# server cannot turn into a green setup merely because the URL prints.
+echo "==> Redis (private, never the shared :6379)"
+bin/redis up
+echo "    $(bin/redis url). Use it with: eval \"\$(bin/redis env)\""
+
 if [ -d frontend ]; then
   # bun is required to run the suite, not just to work on the frontend: the
   # engine tests render the dashboard shell, vendor/assets/dashboard is
@@ -28,9 +37,19 @@ if [ -d frontend ]; then
   # should finish and say what is missing rather than abort halfway.
   if command -v bun >/dev/null 2>&1; then
     echo "==> frontend deps (bun)"
-    (cd frontend && bun install)
+    # Pin the toolchain explicitly: bun runs tsc through a node shim that has
+    # no version outside a mise-managed shell, which otherwise fails the build
+    # on a fresh box with a bare `error: script "build" exited with code 1`.
+    with_mise() {
+      if command -v mise >/dev/null; then mise exec -- "$@"; else "$@"; fi
+    }
+    (cd frontend && with_mise bun install --frozen-lockfile)
     echo "==> dashboard bundle (bun + vite)"
-    bin/rake frontend:build
+    with_mise bin/rake frontend:build || {
+      status=$?
+      echo 'Dashboard build failed. Rerun: bin/rake frontend:build (or mise exec -- bin/rake frontend:build)' >&2
+      exit "$status"
+    }
   else
     echo "==> skipping frontend deps (bun not installed — install it before \`rake test\`, which builds the dashboard bundle)"
   fi
@@ -38,8 +57,5 @@ fi
 
 echo "==> dummy app setup"
 bin/dummy-bundle
-
-echo "==> Redis (private, never the shared :6379)"
-bin/redis up >/dev/null && echo "    $(bin/redis url). Use it with: eval \"\$(bin/redis env)\""
 
 echo "==> ready. try: eval \"\$(bin/redis env)\" && bin/rake test   (or bin/dev for the live dashboard)"
