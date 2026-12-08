@@ -54,30 +54,14 @@ function memoryHistory(module: RouterModule, path: string): History {
 
 type RouterComponent = Component<{ root?: (props: ParentProps) => unknown; children?: JSX.Element }>;
 
-/** Router 1's link handling; Router 2 installs it itself. */
-export function linkNavigation(routerContext: RouterContextType) {
-  const navigate = routerContext.navigatorFactory(routerContext.base);
-  const onClick = (event: MouseEvent) => {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const anchor = (event.composedPath().find((node) => node instanceof HTMLAnchorElement) ?? null) as HTMLAnchorElement | null;
-    if (!anchor || anchor.target || anchor.hasAttribute('download')) return;
-    const url = new URL(anchor.href);
-    if (url.origin !== window.location.origin) return;
-    event.preventDefault();
-    navigate(routerContext.parsePath(url.pathname + url.search + url.hash), { resolve: false });
-  };
-  document.addEventListener('click', onClick);
-  onCleanup(() => document.removeEventListener('click', onClick));
-}
-
-function createRouterComponent(module: RouterModule, routes: RouteList, path: string, onCreate?: (context: RouterContextType) => void): RouterComponent {
-  const history = memoryHistory(module, path);
+function createRouterComponent(module: RouterModule, routes: RouteList, path: string, native = false): RouterComponent {
   if ('memoryHistory' in module) {
     const create = (module as unknown as {
-      createRouter: (config: { routes: RouteList; history: History }) => RouterComponent;
+      createRouter: (config: { routes: RouteList; history?: History }) => RouterComponent;
     }).createRouter;
-    return create({ routes, history });
+    return create({ routes, ...(native ? {} : { history: memoryHistory(module, path) }) });
   }
+  const history = memoryHistory(module, path);
   const create = module.createRouter as unknown as (config: {
     get: () => Location;
     set: Setter;
@@ -89,7 +73,7 @@ function createRouterComponent(module: RouterModule, routes: RouteList, path: st
     get: () => locationOf(history.get()),
     set: history.set,
     init: history.listen ?? (() => () => {}),
-    create: onCreate ?? (() => {}),
+    create: () => {},
     utils: {},
   });
 }
@@ -99,14 +83,29 @@ function MatchedRouter(props: {
   routes: RouteList;
   path: string;
   root?: (props: ParentProps) => unknown;
-  create?: (context: RouterContextType) => void;
+  native?: boolean;
   children: JSX.Element;
 }) {
-  const Router = createRouterComponent(props.module, props.routes, props.path, props.create);
   const isRouter2 = 'memoryHistory' in props.module;
+  if (props.native) {
+    const url = window.location.href;
+    const state = window.history.state;
+    window.history.replaceState(null, '', props.path);
+    onCleanup(() => window.history.replaceState(state, '', url));
+  }
+  const Router = props.native && !isRouter2
+    ? props.module.Router as RouterComponent
+    : createRouterComponent(props.module, props.routes, props.path, props.native);
+  if (isRouter2) {
+    return (
+      <Router>
+        {((route: ParentProps) => props.root ? props.root(route) : route.children) as unknown as JSX.Element}
+      </Router>
+    );
+  }
   return (
     <Router root={props.root}>
-      {isRouter2 ? props.children : (props.routes as unknown as JSX.Element)}
+      {props.routes as unknown as JSX.Element}
     </Router>
   );
 }
@@ -118,7 +117,7 @@ export function renderRouter(
     routes: RouteList;
     path?: string;
     root?: (props: ParentProps) => unknown;
-    create?: (context: RouterContextType) => void;
+    native?: boolean;
     render?: typeof render;
   },
 ) {
@@ -129,7 +128,7 @@ export function renderRouter(
       routes={options.routes}
       path={options.path ?? '/'}
       root={options.root}
-      create={options.create}
+      native={options.native}
     >
       {ui()}
     </MatchedRouter>

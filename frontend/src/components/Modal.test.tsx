@@ -127,9 +127,9 @@ describe('Modal', () => {
   });
 
   it('does not remount the children subtree on every reactive read of an unrelated signal', () => {
-    const mounted: { el?: HTMLElement } = {};
+    const mounted: { el?: HTMLElement; count: number } = { count: 0 };
     function Tracked() {
-      return <div ref={(el) => (mounted.el = el)}>payload</div>;
+      return <div ref={(el) => { mounted.el = el; mounted.count += 1; }}>payload</div>;
     }
     const [tick, setTick] = createSignal(0);
     render(() => {
@@ -142,10 +142,12 @@ describe('Modal', () => {
     });
     const firstNode = mounted.el;
     expect(firstNode).toBeDefined();
+    expect(mounted.count).toBe(1);
 
     setTick((t) => t + 1);
     setTick((t) => t + 1);
 
     expect(mounted.el).toBe(firstNode);
+    expect(mounted.count).toBe(1);
   });
 });

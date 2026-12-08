@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
 import * as Solid from 'solid-js';
 import { lazy, type Component, type ParentProps } from 'solid-js';
 import { Suspense } from 'solid-js/web';
-import { linkNavigation, renderRouter } from './test-router-adapter';
+import { renderRouter } from './test-router-adapter';
 import { Layout } from './App';
 import Retries from './pages/Retries';
 import Busy from './pages/Busy';
@@ -57,20 +57,16 @@ function RouteBoundary(props: ParentProps) {
 
 function mount(path: string, routePath: string, component: Component, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const view = renderRouter(
-    () => (
-      <>
-        <Toasts />
-      </>
-    ),
+    () => <div />,
     {
       routes: [{ path: routePath, component }],
       path,
       root: (props) => (
         <QueryClientProvider client={client}>
           <RouteBoundary>{props.children}</RouteBoundary>
+          <Toasts />
         </QueryClientProvider>
       ),
-      create: linkNavigation,
     },
   );
   return { client, ...view };
@@ -181,7 +177,7 @@ describe('optimistic actions', () => {
     answer({ status: 500, body: { error: 'boom' } });
 
     expect(await screen.findByText('Job1')).toBeInTheDocument();
-    await waitFor(() => expect(toasts().some((x) => x.kind === 'error')).toBe(true));
+    expect(await screen.findByRole('alert')).toHaveTextContent(t('toast.failed'));
   });
 
   // A poll sent after the click can be read before the server applied it. The
@@ -427,7 +423,7 @@ describe('navigation', () => {
       ],
       path: '/',
       root: Layout as (props: ParentProps) => unknown,
-      create: linkNavigation,
+      native: true,
     });
 
     fireEvent.click(await screen.findByRole('link', { name: t('nav.retries') }));
