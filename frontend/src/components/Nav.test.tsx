@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
 import type { ParentProps } from 'solid-js';
 import Nav from './Nav';
+import { renderRouter } from '../test-router-adapter';
 import { NAV_PANES, paneLabel } from '../navPanes';
 
 function client() {
@@ -17,14 +16,14 @@ function mockMeta() {
   });
 }
 
-// The nav lives in the router's root, so its links render inside a route
-// context — the same shape the app shell mounts it in.
+// The nav is rendered by the matched route component: that is the only place
+// router primitives like <A> have a route context in Router 1 and 2 alike.
 function Shell(props: ParentProps) {
   return (
-    <>
+    <QueryClientProvider client={client()}>
       <Nav open={false} onClose={() => {}} collapsed={false} onToggleCollapse={() => {}} />
       {props.children}
-    </>
+    </QueryClientProvider>
   );
 }
 
@@ -33,16 +32,10 @@ describe('nav rail', () => {
 
   it('renders exactly the pane inventory, in order', () => {
     vi.stubGlobal('fetch', mockMeta());
-    const history = createMemoryHistory();
-    history.set({ value: '/', replace: true });
 
-    const { container } = render(() => (
-      <QueryClientProvider client={client()}>
-        <MemoryRouter history={history} root={Shell}>
-          <Route path="*" component={() => <main>PAGE</main>} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    ));
+    const { container } = renderRouter(() => <Shell />, {
+      routes: [{ path: '*', component: Shell }],
+    });
 
     // The brand and GitHub links sit outside the list, and the extension tabs
     // are empty, so every link in the list is a shipped pane.
@@ -74,26 +67,22 @@ describe('nav rail', () => {
     });
     try {
       vi.resetModules();
-      const { render: renderFresh } = await import('@solidjs/testing-library');
-      const router = await import('@solidjs/router');
+      const { renderRouter: renderFresh } = await import('../test-router-adapter');
       const query = await import('@tanstack/solid-query');
       const { default: FreshNav } = await import('./Nav');
       const i18n = await import('../i18n');
       release();
       await i18n.ready;
 
-      const history = router.createMemoryHistory();
-      history.set({ value: '/', replace: true });
-      const { container } = renderFresh(() => (
+      const FreshShell = (props: ParentProps) => (
         <query.QueryClientProvider client={new query.QueryClient()}>
-          <router.MemoryRouter
-            history={history}
-            root={() => <FreshNav open={false} onClose={() => {}} collapsed={false} onToggleCollapse={() => {}} />}
-          >
-            <router.Route path="*" component={() => null} />
-          </router.MemoryRouter>
+          <FreshNav open={false} onClose={() => {}} collapsed={false} onToggleCollapse={() => {}} />
+          {props.children}
         </query.QueryClientProvider>
-      ));
+      );
+      const { container } = renderFresh(() => <FreshShell />, {
+        routes: [{ path: '*', component: FreshShell }],
+      });
 
       const labels = [...container.querySelectorAll('ul li a.wurk-navlink')].map((link) => link.textContent?.trim());
       expect(labels).toContain(de.nav.queues);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createSignal, Show, onMount, onCleanup } from 'solid-js';
+import { createSignal, Show, onCleanup } from 'solid-js';
 import { render, screen } from '@solidjs/testing-library';
 import Modal from './Modal';
 
@@ -127,10 +127,9 @@ describe('Modal', () => {
   });
 
   it('does not remount the children subtree on every reactive read of an unrelated signal', () => {
-    const mounts = vi.fn();
+    const mounted: { el?: HTMLElement; count: number } = { count: 0 };
     function Tracked() {
-      onMount(mounts);
-      return <div>payload</div>;
+      return <div ref={(el) => { mounted.el = el; mounted.count += 1; }}>payload</div>;
     }
     const [tick, setTick] = createSignal(0);
     render(() => {
@@ -141,10 +140,14 @@ describe('Modal', () => {
         </Modal>
       );
     });
+    const firstNode = mounted.el;
+    expect(firstNode).toBeDefined();
+    expect(mounted.count).toBe(1);
 
     setTick((t) => t + 1);
     setTick((t) => t + 1);
 
-    expect(mounts).toHaveBeenCalledTimes(1);
+    expect(mounted.el).toBe(firstNode);
+    expect(mounted.count).toBe(1);
   });
 });
