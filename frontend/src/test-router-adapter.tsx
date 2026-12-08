@@ -84,9 +84,13 @@ function MatchedRouter(props: {
   path: string;
   root?: (props: ParentProps) => unknown;
   native?: boolean;
+  useRouteChildren?: boolean;
   children: JSX.Element;
 }) {
   const isRouter2 = 'memoryHistory' in props.module;
+  const routes = props.useRouteChildren
+    ? [...props.routes, ...([props.children] as unknown[]).flat(Infinity) as RouteDefinition[]]
+    : props.routes;
   if (props.native) {
     const url = window.location.href;
     const state = window.history.state;
@@ -95,7 +99,7 @@ function MatchedRouter(props: {
   }
   const Router = props.native && !isRouter2
     ? props.module.Router as RouterComponent
-    : createRouterComponent(props.module, props.routes, props.path, props.native);
+    : createRouterComponent(props.module, routes, props.path, props.native);
   if (isRouter2) {
     return (
       <Router>
@@ -105,7 +109,7 @@ function MatchedRouter(props: {
   }
   return (
     <Router root={props.root}>
-      {props.routes as unknown as JSX.Element}
+      {routes as unknown as JSX.Element}
     </Router>
   );
 }
@@ -118,6 +122,7 @@ export function renderRouter(
     path?: string;
     root?: (props: ParentProps) => unknown;
     native?: boolean;
+    useRouteChildren?: boolean;
     render?: typeof render;
   },
 ) {
@@ -129,6 +134,7 @@ export function renderRouter(
       path={options.path ?? '/'}
       root={options.root}
       native={options.native}
+      useRouteChildren={options.useRouteChildren}
     >
       {ui()}
     </MatchedRouter>

@@ -1,12 +1,37 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@solidjs/testing-library';
+import { screen, fireEvent, cleanup, waitFor, within } from '@solidjs/testing-library';
 import appSource from './App.tsx?raw';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { A, MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
-import { Suspense, createSignal, type ParentProps } from 'solid-js';
+import { renderRouter } from './test-router-adapter';
+import { Route, useNavigate, type RouteDefinition } from '@solidjs/router';
+
+type RouteList = readonly RouteDefinition[];
+import * as Solid from 'solid-js';
+import { createSignal, type Component, type ParentProps } from 'solid-js';
 import { AppRoutes } from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { t } from './i18n';
+
+// Both routers expose useNavigate. The shell's links navigate in-app without
+// naming <A>, which Router 2 removed.
+const Link = (props: ParentProps<{ href: string }>) => {
+  const navigate = useNavigate();
+  return <a href={props.href} onClick={(event) => { event.preventDefault(); navigate(props.href); }}>{props.children}</a>;
+};
+
+// solid-js 1 exports Suspense from its root and has no Loading; solid-js 2
+// exports Loading instead. A structural boundary type reads both off the
+// namespace dynamically so neither version's removed export is imported.
+type RouteBoundaryComponent = Component<{ fallback: unknown; children?: unknown }>;
+const SolidBoundaries = Solid as unknown as {
+  Loading?: RouteBoundaryComponent;
+  Suspense?: RouteBoundaryComponent;
+};
+const RouteSuspense = (SolidBoundaries.Loading ?? SolidBoundaries.Suspense) as RouteBoundaryComponent;
+
+function RouteBoundary(props: ParentProps) {
+  return <RouteSuspense fallback={<div>loading</div>}>{props.children}</RouteSuspense>;
+}
 
 type Responder = (url: string) => { status: number; body: unknown } | undefined;
 
@@ -25,16 +50,16 @@ function stubFetch(respond: Responder = () => undefined) {
   return fetchMock;
 }
 
-// The real shell's ErrorBoundary + Suspense, plus links to navigate with.
+// The real shell's ErrorBoundary + route boundary, plus links to navigate with.
 function Shell(props: ParentProps) {
   return (
     <>
-      <A href="/queues">go-queues</A>
-      <A href="/busy">go-busy</A>
-      <A href="/boom">go-boom</A>
+      <Link href="/queues">go-queues</Link>
+      <Link href="/busy">go-busy</Link>
+      <Link href="/boom">go-boom</Link>
       <main>
         <ErrorBoundary>
-          <Suspense fallback={<div>loading</div>}>{props.children}</Suspense>
+          <RouteBoundary>{props.children}</RouteBoundary>
         </ErrorBoundary>
       </main>
     </>
@@ -50,19 +75,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderAt(path: string, extra?: () => unknown) {
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
+function renderAt(path: string, extra?: RouteList) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history} root={Shell}>
-        {extra?.() as never}
-        <AppRoutes />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderRouter(
+    () => <AppRoutes />,
+    {
+      routes: extra ?? [],
+      useRouteChildren: true,
+      path,
+      root: (props) => (
+        <QueryClientProvider client={client}>
+          <Shell>{props.children}</Shell>
+        </QueryClientProvider>
+      ),
+    },
+  );
 }
 
 const heading = (name: string) => screen.findByRole('heading', { level: 1, name }, { timeout: 5000 });
@@ -161,6 +189,16 @@ const fixtures: Record<string, unknown> = {
 };
 
 describe('routed page heading coverage', () => {
+  it('mounts supplied route declarations instead of the fallback route list', async () => {
+    renderRouter(() => <Route path="/probe" component={() => <h1>actual route</h1>} />, {
+      routes: [{ path: '/other', component: () => <h1>fallback route</h1> }],
+      path: '/probe',
+      useRouteChildren: true,
+    });
+    expect(await screen.findByRole('heading', { name: 'actual route' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'fallback route' })).not.toBeInTheDocument();
+  });
+
   it('covers each distinct routed page exactly once, ignoring aliases', () => {
     validateCoverage(appSource, headingCases);
   });
@@ -258,7 +296,7 @@ describe('Sidekiq path aliases (W12)', () => {
     );
     renderAt('/retries/1700000000.5-abc123def');
     expect(await heading(t('nav.retries'))).toBeInTheDocument();
-    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringContaining('substr=abc123def'));
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(expect.arrayContaining([expect.stringContaining('substr=abc123def')]));
     expect(screen.getByRole('searchbox')).toHaveValue('abc123def');
   });
 
@@ -271,7 +309,7 @@ describe('Sidekiq path aliases (W12)', () => {
     renderAt('/queues/emails');
     expect(await heading(t('nav.queues'))).toBeInTheDocument();
     await vi.waitFor(() =>
-      expect(fetchMock.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringContaining('/api/queues/emails?')),
+      expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(expect.arrayContaining([expect.stringContaining('/api/queues/emails?')])),
     );
   });
 
@@ -300,23 +338,19 @@ describe('route-level error recovery (W3)', () => {
     stubFetch((url) => (url.includes('/api/queues') ? { status: 200, body: [] } : undefined));
     // Throws after mounting, from a nested computation — the shape of a page
     // dereferencing an error payload once its query resolves.
-    renderAt('/boom', () => (
-      <Route
-        path="/boom"
-        component={() => {
-          const [broken, setBroken] = createSignal(false);
-          setTimeout(() => setBroken(true), 0);
-          return (
-            <div>
-              {(() => {
-                if (broken()) throw new Error('kaboom');
-                return 'fine';
-              })()}
-            </div>
-          );
-        }}
-      />
-    ));
+    const Boom: Component = () => {
+      const [broken, setBroken] = createSignal(false);
+      setTimeout(() => setBroken(true), 0);
+      return (
+        <div>
+          {(() => {
+            if (broken()) throw new Error('kaboom');
+            return 'fine';
+          })()}
+        </div>
+      );
+    };
+    renderAt('/boom', [{ path: '/boom', component: Boom }]);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(t('common.load_failed'));
     fireEvent.click(screen.getByText('go-queues'));
