@@ -184,7 +184,7 @@ class ForbiddenClaimsTest < Minitest::Test
 
   def test_shipped_pane_extraction_rejects_empty_or_unrecognized_navigation
     labels = { 'dashboard' => 'Dashboard' }
-    routes = '<Route path="/" />'
+    routes = "{ path: '/', component: Dashboard },"
 
     ['', 'const LINKS = [];', 'const LINKS = [{ destination: "/" }];'].each do |nav|
       assert_raises(Minitest::Assertion) { extract_panes(inline_panes(nav), labels, routes) }
@@ -466,7 +466,7 @@ class ForbiddenClaimsTest < Minitest::Test
   end
 
   def extract_panes(inventory, labels, app)
-    routes = app.scan(/<Route\s+path="([^"]+)"/).flatten
+    routes = app.scan(/\{ path: '([^']+)', component:/).flatten
 
     refute_empty routes, 'App.tsx routes must be extractable'
     panes = inventory.map do |path, key|

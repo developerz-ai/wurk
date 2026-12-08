@@ -25,7 +25,7 @@
     method = actions[params[:cmd].to_s]
     return render(json: { error: 'unknown action' }, status: :bad_request) unless method
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "frontend/src/hooks/useJobSetActions.ts#L26-L31"
+  anchor: "frontend/src/hooks/useJobSetActions.ts#L27-L32"
   fragment: |-
     export function entryKey(e: { score: number; jid: string }): string {
       return `${e.score}|${e.jid}`;
@@ -91,7 +91,7 @@
   fragment: |-
     REDIS_ERROR_CLASSES = [RedisClient::Error, ConnectionPool::TimeoutError].freeze
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "frontend/src/pages/Queues.tsx#L109-L116"
+  anchor: "frontend/src/pages/Queues.tsx#L110-L117"
   fragment: |-
     mutationFn: (jid: string) => post(`${basePath()}/api/queues/${encodeURIComponent(props.name)}/delete`, { jid }),
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
