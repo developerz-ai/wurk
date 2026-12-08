@@ -26,7 +26,7 @@
     "@solidjs/testing-library": "^0.8.10",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "daisyui": "^5.8.2",
     "jsdom": "^31.0.1",
     "oxlint": "^1.95.0",
