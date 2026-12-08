@@ -39,7 +39,7 @@ describe('Batches page', () => {
     const fetchMock = stubFetch((url) =>
       url.searchParams.get('dead') === '1' ? listing([batch('b-dead')]) : listing([batch('b-live')]),
     );
-    const history = renderPage('/batches', '/batches', Batches);
+    const { history } = renderPage('/batches', '/batches', Batches);
 
     await screen.findByText('import b-live');
     fireEvent.click(screen.getByRole('tab', { name: t('batches.dead') }));
@@ -87,7 +87,7 @@ describe('Batches page', () => {
       batches: [batch(`b-page-${n}`)],
     });
     const fetchMock = stubFetch((url) => pageOf(Number(url.searchParams.get('page') ?? 0)));
-    const history = renderPage('/batches', '/batches', Batches);
+    const { history } = renderPage('/batches', '/batches', Batches);
 
     await screen.findByText('import b-page-0');
     fireEvent.click(screen.getByRole('button', { name: t('actions.next') }));

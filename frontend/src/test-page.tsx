@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { render } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { createRouter, memoryHistory } from '@solidjs/router';
 import type { Component } from 'solid-js';
 import { Toasts } from './toast';
 
@@ -27,17 +27,16 @@ export function requests(fetchMock: ReturnType<typeof stubFetch>) {
     .filter(({ url }) => !url.pathname.endsWith('/api/meta'));
 }
 
-export function renderPage(path: string, routePath: string, page: Component) {
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
+/** Mount `page` at `routePath` (or each of several) on a memory history opened at `path`. */
+export function renderPage(path: string, routePath: string | string[], page: Component, { toasts = true } = {}) {
+  const history = memoryHistory(path);
+  const Router = createRouter({ routes: [{ path: routePath, component: page }], history });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(() => (
+  const view = render(() => (
     <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path={routePath} component={page} />
-      </MemoryRouter>
-      <Toasts />
+      <Router>{(route) => route.children}</Router>
+      {toasts ? <Toasts /> : null}
     </QueryClientProvider>
   ));
-  return history;
+  return { history, client, ...view };
 }

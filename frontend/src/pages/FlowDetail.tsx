@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
-import { useQuery } from '../query';
-import { onMount, For, Show, Switch, Match, type JSX } from 'solid-js';
-import { A, useParams } from '@solidjs/router';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useQuery, useMutation } from '../query';
+import { onSettled, For, Show, Switch, Match } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { useParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { formatNumber, relativeTime, truncate } from '../utils';
 import { SkeletonCards } from '../components/Skeleton';
@@ -214,7 +215,7 @@ function NodeTable(props: { nodes: FlowNodeData[] }) {
                 <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
                   {/* The node's batch is what carries its completion, and the
                       batch page is where its jobs already render. */}
-                  <A href={`/batches/${node.bid}`} title={node.jid}>{truncate(node.jid, 12)}</A>
+                  <a href={`/batches/${node.bid}`} title={node.jid}>{truncate(node.jid, 12)}</a>
                 </td>
                 <td style={{ color: node.error ? 'var(--danger)' : undefined }} title={node.error ?? ''}>
                   {node.error ? truncate(node.error, 48) : '—'}
@@ -234,7 +235,7 @@ export default function FlowDetail() {
   const qc = useQueryClient();
   const meta = useMeta();
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.flows')} — Wurk`;
   });
 
@@ -262,7 +263,7 @@ export default function FlowDetail() {
       <Match when={q.isPending}>
         <div>
           <div class="section-header" style={{ gap: '0.75rem' }}>
-            <A href="/flows" class="btn btn-sm">← {t('nav.flows')}</A>
+            <a href="/flows" class="btn btn-sm">← {t('nav.flows')}</a>
           </div>
           <div style={{ 'margin-top': '1rem' }}>
             <SkeletonCards count={8} />
@@ -279,7 +280,7 @@ export default function FlowDetail() {
           return (
             <div>
               <div class="section-header" style={{ gap: '0.75rem' }}>
-                <A href="/flows" class="btn btn-sm">← {t('nav.flows')}</A>
+                <a href="/flows" class="btn btn-sm">← {t('nav.flows')}</a>
                 <h1 class="page-title" style={{ margin: 0, 'font-family': 'monospace', 'font-size': '16px' }}>
                   {data().fid}
                 </h1>

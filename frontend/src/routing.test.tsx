@@ -3,34 +3,22 @@ import { screen, fireEvent, cleanup, waitFor, within } from '@solidjs/testing-li
 import appSource from './App.tsx?raw';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
 import { renderRouter } from './test-router-adapter';
-import { Route, useNavigate, type RouteDefinition } from '@solidjs/router';
-
-type RouteList = readonly RouteDefinition[];
-import * as Solid from 'solid-js';
-import { createSignal, type Component, type ParentProps } from 'solid-js';
-import { AppRoutes } from './App';
+import { useNavigate, type RouteDefinition } from '@solidjs/router';
+import { Loading, createSignal, type Component, type ParentProps } from 'solid-js';
+import { routes } from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { t } from './i18n';
 
-// Both routers expose useNavigate. The shell's links navigate in-app without
-// naming <A>, which Router 2 removed.
+type RouteList = readonly RouteDefinition[];
+
+// The shell's links navigate in-app, as the nav's anchors do.
 const Link = (props: ParentProps<{ href: string }>) => {
   const navigate = useNavigate();
   return <a href={props.href} onClick={(event) => { event.preventDefault(); navigate(props.href); }}>{props.children}</a>;
 };
 
-// solid-js 1 exports Suspense from its root and has no Loading; solid-js 2
-// exports Loading instead. A structural boundary type reads both off the
-// namespace dynamically so neither version's removed export is imported.
-type RouteBoundaryComponent = Component<{ fallback: unknown; children?: unknown }>;
-const SolidBoundaries = Solid as unknown as {
-  Loading?: RouteBoundaryComponent;
-  Suspense?: RouteBoundaryComponent;
-};
-const RouteSuspense = (SolidBoundaries.Loading ?? SolidBoundaries.Suspense) as RouteBoundaryComponent;
-
 function RouteBoundary(props: ParentProps) {
-  return <RouteSuspense fallback={<div>loading</div>}>{props.children}</RouteSuspense>;
+  return <Loading fallback={<div>loading</div>}>{props.children}</Loading>;
 }
 
 type Responder = (url: string) => { status: number; body: unknown } | undefined;
@@ -78,19 +66,15 @@ afterEach(() => {
 function renderAt(path: string, extra?: RouteList) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
-  return renderRouter(
-    () => <AppRoutes />,
-    {
-      routes: extra ?? [],
-      useRouteChildren: true,
-      path,
-      root: (props) => (
-        <QueryClientProvider client={client}>
-          <Shell>{props.children}</Shell>
-        </QueryClientProvider>
-      ),
-    },
-  );
+  return renderRouter({
+    routes: [...routes, ...(extra ?? [])],
+    path,
+    root: (props) => (
+      <QueryClientProvider client={client}>
+        <Shell>{props.children}</Shell>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 const heading = (name: string) => screen.findByRole('heading', { level: 1, name }, { timeout: 5000 });
@@ -102,31 +86,36 @@ function routeInventory(source: string) {
   for (const [, name, page] of source.matchAll(/const\s+(\w+)\s*=\s*lazy\(\(\)\s*=>\s*import\(['"]\.\/pages\/(\w+)['"]\)\);/g)) {
     imports.set(name!, page!);
   }
-  const routes = [...source.matchAll(/<Route\b/g)].map((match) => {
-    const declaration = source.slice(match.index).match(/^<Route\s+path="([^"]+)"\s+component=\{(\w+)\}\s*\/>/);
+  const table = source.match(/export const routes: RouteDefinition\[\] = \[\n([\s\S]*?)\n\];/)?.[1];
+  const declarations = (table ?? '').split('\n').filter((line) => line.trim());
+  const found = declarations.map((line) => {
+    const declaration = line.match(/^\s*\{ path: '([^']+)', component: (\w+) \},$/);
     if (!declaration) throw new Error('Unsupported Route declaration');
     const [, path, component] = declaration;
     const page = imports.get(component!);
     if (!page) throw new Error(`Unresolved Route component: ${component}`);
     return { path: path!, page };
   });
-  if (!routes.length) throw new Error('No Route declarations found');
-  return routes;
+  if (!found.length) throw new Error('No Route declarations found');
+  return found;
 }
+
+/** `source` with one more line in its route table. */
+const withRoute = (source: string, line: string) => source.replace(/\n\];/, `\n  ${line}\n];`);
 
 type HeadingCase = { page: string; url: string; title: string; settled: string };
 
 function validateCoverage(source: string, cases: readonly HeadingCase[]) {
-  const routes = routeInventory(source);
-  const pages = new Set(routes.map((route) => route.page));
+  const inventory = routeInventory(source);
+  const pages = new Set(inventory.map((route) => route.page));
   const seen = new Set<string>();
   for (const entry of cases) {
     if (seen.has(entry.page)) throw new Error(`Duplicate case: ${entry.page}`);
     if (!pages.has(entry.page)) throw new Error(`Stale case: ${entry.page}`);
     seen.add(entry.page);
     const pathname = entry.url.split('?')[0]!;
-    const matches = routes.filter(({ path }) => path !== '*' && new RegExp(`^${path.replace(/:[^/]+/g, '[^/]+')}$`).test(pathname));
-    const route = matches[0] ?? routes.find(({ path }) => path === '*');
+    const matches = inventory.filter(({ path }) => path !== '*' && new RegExp(`^${path.replace(/:[^/]+/g, '[^/]+')}$`).test(pathname));
+    const route = matches[0] ?? inventory.find(({ path }) => path === '*');
     if (route?.page !== entry.page) throw new Error(`Wrong representative URL: ${entry.page}`);
   }
   const missing = [...pages].filter((page) => !seen.has(page));
@@ -189,11 +178,13 @@ const fixtures: Record<string, unknown> = {
 };
 
 describe('routed page heading coverage', () => {
-  it('mounts supplied route declarations instead of the fallback route list', async () => {
-    renderRouter(() => <Route path="/probe" component={() => <h1>actual route</h1>} />, {
-      routes: [{ path: '/other', component: () => <h1>fallback route</h1> }],
+  it('mounts only the route the path matches', async () => {
+    renderRouter({
+      routes: [
+        { path: '/other', component: () => <h1>fallback route</h1> },
+        { path: '/probe', component: () => <h1>actual route</h1> },
+      ],
       path: '/probe',
-      useRouteChildren: true,
     });
     expect(await screen.findByRole('heading', { name: 'actual route' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'fallback route' })).not.toBeInTheDocument();
@@ -204,7 +195,7 @@ describe('routed page heading coverage', () => {
   });
 
   it('rejects an added page without an executed case', () => {
-    const source = appSource + `\nconst Added = lazy(() => import('./pages/Added'));\n<Route path="/added" component={Added} />`;
+    const source = withRoute(`const Added = lazy(() => import('./pages/Added'));\n${appSource}`, "{ path: '/added', component: Added },");
     expect(() => validateCoverage(source, headingCases)).toThrow('Missing cases: Added');
   });
 
@@ -213,11 +204,11 @@ describe('routed page heading coverage', () => {
   });
 
   it('rejects an unresolved route component', () => {
-    expect(() => validateCoverage(appSource.replace('component={Dashboard}', 'component={Unresolved}'), headingCases)).toThrow('Unresolved Route component: Unresolved');
+    expect(() => validateCoverage(appSource.replace('component: Dashboard', 'component: Unresolved'), headingCases)).toThrow('Unresolved Route component: Unresolved');
   });
 
   it('rejects unsupported route declarations and stale cases', () => {
-    expect(() => validateCoverage(appSource + '<Route {...extra} />', headingCases)).toThrow('Unsupported Route declaration');
+    expect(() => validateCoverage(withRoute(appSource, '{ ...extra },'), headingCases)).toThrow('Unsupported Route declaration');
     expect(() => validateCoverage(appSource, [...headingCases, { ...headingCases[0]!, page: 'Removed' }])).toThrow('Stale case: Removed');
   });
 

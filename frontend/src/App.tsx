@@ -1,8 +1,8 @@
-import { Router, Route } from '@solidjs/router';
+import { createRouter, type RouteDefinition, type RouterHistory } from '@solidjs/router';
 import { preloadPages, registerPages } from './pageChunks';
 import RouteProgress from './components/RouteProgress';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { Suspense, lazy, createSignal, createEffect, onCleanup, onMount, type ParentProps } from 'solid-js';
+import { Loading, lazy, createSignal, onSettled, type ParentProps } from 'solid-js';
 import { Show } from 'solid-js';
 import { useMeta } from './hooks/useMeta';
 import { basePath } from './basePath';
@@ -17,7 +17,7 @@ import Icon from './components/Icon';
 // Each page is a lazy chunk: the initial load ships only the shell + landing
 // page, and every other tab streams in on navigation behind the Suspense
 // skeleton in the layout. Keeps first paint small and fast. Solid's `lazy`
-// pairs with the layout's <Suspense> the same way React.lazy did.
+// pairs with the layout's <Loading> the same way React.lazy did.
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Queues = lazy(() => import('./pages/Queues'));
 const Retries = lazy(() => import('./pages/Retries'));
@@ -83,14 +83,14 @@ export function ReadOnlyBanner() {
 const NAV_COLLAPSED_KEY = 'wurk-nav-collapsed';
 
 // Root layout: the persistent shell (hamburger, main content, nav) that wraps
-// every route. Solid Router renders the matched route into `props.children`,
-// which lives inside the <Suspense> so lazy chunks fall back to the skeleton.
+// every route. The router renders the matched route into `props.children`,
+// which lives inside the <Loading> so lazy chunks fall back to the skeleton.
 export function Layout(props: ParentProps) {
   // The shell outlives every route, so owning the tick here gives the relative
   // labels on whichever page is mounted one interval between them — rather than
   // one per page, or one per cell in a table of hundreds.
   useLiveTick();
-  onMount(preloadPages);
+  onSettled(preloadPages);
 
   const [navOpen, setNavOpen] = createSignal(false);
   // Desktop-only: pin the rail collapsed (icons) or expanded (full), persisted
@@ -114,13 +114,13 @@ export function Layout(props: ParentProps) {
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true,
   );
 
-  createEffect(() => {
+  onSettled(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     if (!mq) return;
     const handler = () => setPrefersReducedMotion(mq.matches);
     mq.addEventListener('change', handler);
-    onCleanup(() => mq.removeEventListener('change', handler));
+    return () => mq.removeEventListener('change', handler);
   });
   const toggleCollapsed = () =>
     setCollapsed((c) => {
@@ -161,9 +161,9 @@ export function Layout(props: ParentProps) {
         >
           <RouteProgress />
           <ReadOnlyBanner />
-          <Errored>
+          <ErrorBoundary>
             <Loading fallback={<PageSkeleton />}>{props.children}</Loading>
-          </Errored>
+          </ErrorBoundary>
         </main>
 
         <Nav
@@ -179,46 +179,39 @@ export function Layout(props: ParentProps) {
   );
 }
 
-// The route table, separate from <Router> so tests can mount it in a
-// MemoryRouter. Besides Wurk's own paths it answers Sidekiq::Web's (/morgue,
+// The route table, separate from the router so tests can mount it on a memory
+// history. Besides Wurk's own paths it answers Sidekiq::Web's (/morgue,
 // /queues/:name, /retries/:key, /scheduled/:key, /morgue/:key,
 // /metrics/:klass) so bookmarks and links from a Sidekiq install keep landing
 // on the matching page.
-export function AppRoutes() {
-  return (
-    <>
-      <Route path="/" component={Dashboard} />
-      <Route path="/queues" component={Queues} />
-      <Route path="/queues/:name" component={Queues} />
-      <Route path="/retries" component={Retries} />
-      <Route path="/retries/:key" component={Retries} />
-      <Route path="/scheduled" component={Scheduled} />
-      <Route path="/scheduled/:key" component={Scheduled} />
-      <Route path="/dead" component={Dead} />
-      <Route path="/dead/:key" component={Dead} />
-      <Route path="/morgue" component={Dead} />
-      <Route path="/morgue/:key" component={Dead} />
-      <Route path="/busy" component={Busy} />
-      <Route path="/batches" component={Batches} />
-      <Route path="/batches/:bid" component={BatchDetail} />
-      <Route path="/flows" component={Flows} />
-      <Route path="/flows/:fid" component={FlowDetail} />
-      <Route path="/limiters" component={Limiters} />
-      <Route path="/cron" component={Cron} />
-      <Route path="/metrics" component={Metrics} />
-      <Route path="/metrics/:klass" component={Metrics} />
-      <Route path="/profiles" component={Profiles} />
-      <Route path="/search" component={Search} />
-      <Route path="/ext/:tab" component={Extension} />
-      <Route path="*" component={NotFound} />
-    </>
-  );
-}
+export const routes: RouteDefinition[] = [
+  { path: '/', component: Dashboard },
+  { path: '/queues', component: Queues },
+  { path: '/queues/:name', component: Queues },
+  { path: '/retries', component: Retries },
+  { path: '/retries/:key', component: Retries },
+  { path: '/scheduled', component: Scheduled },
+  { path: '/scheduled/:key', component: Scheduled },
+  { path: '/dead', component: Dead },
+  { path: '/dead/:key', component: Dead },
+  { path: '/morgue', component: Dead },
+  { path: '/morgue/:key', component: Dead },
+  { path: '/busy', component: Busy },
+  { path: '/batches', component: Batches },
+  { path: '/batches/:bid', component: BatchDetail },
+  { path: '/flows', component: Flows },
+  { path: '/flows/:fid', component: FlowDetail },
+  { path: '/limiters', component: Limiters },
+  { path: '/cron', component: Cron },
+  { path: '/metrics', component: Metrics },
+  { path: '/metrics/:klass', component: Metrics },
+  { path: '/profiles', component: Profiles },
+  { path: '/search', component: Search },
+  { path: '/ext/:tab', component: Extension },
+  { path: '*', component: NotFound },
+];
 
-export default function App() {
-  return (
-    <Router root={Layout} base={basePath()}>
-      <AppRoutes />
-    </Router>
-  );
+export default function App(props: { history?: RouterHistory }) {
+  const Router = createRouter({ routes, base: basePath(), history: props.history });
+  return <Router>{(route) => <Layout>{route.children}</Layout>}</Router>;
 }

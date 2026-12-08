@@ -1,4 +1,5 @@
-import { createSignal, createMemo, createUniqueId, For, Show, type JSX } from 'solid-js';
+import { createSignal, createMemo, createUniqueId, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
   type Datum,
   type TooltipRow,

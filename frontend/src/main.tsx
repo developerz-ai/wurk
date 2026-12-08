@@ -1,4 +1,4 @@
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 // Obsidian design system fonts, self-hosted in the bundle (no CDN / Node at
 // runtime). Geist for UI text + metrics, JetBrains Mono for labels/metadata.
 import '@fontsource/geist-sans/400.css';

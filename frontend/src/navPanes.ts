@@ -7,7 +7,6 @@ export interface NavPane {
   to: string;
   labelKey: string;
   icon: IconName;
-  end: boolean;
 }
 
 /**

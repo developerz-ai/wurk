@@ -1,4 +1,4 @@
-import { createEffect } from 'solid-js';
+import { createEffect, untrack } from 'solid-js';
 
 // Listing endpoints clamp `?page=` to their `max_page` and echo the page they
 // actually served (0-indexed). Follow it so the URL, the "Page X" label and any
@@ -12,9 +12,11 @@ export function useServedPage(
   data: () => { page?: number } | undefined,
   stale: () => boolean = () => false,
 ) {
-  createEffect(() => {
-    const served = data()?.page;
-    if (typeof served !== 'number' || stale()) return;
-    if (served + 1 < page()) setPage(served + 1);
-  });
+  createEffect(
+    () => (stale() ? undefined : data()?.page),
+    (served) => {
+      if (typeof served !== 'number') return;
+      if (served + 1 < untrack(page)) setPage(served + 1);
+    },
+  );
 }

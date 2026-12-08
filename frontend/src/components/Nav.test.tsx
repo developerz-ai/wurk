@@ -16,8 +16,8 @@ function mockMeta() {
   });
 }
 
-// The nav is rendered by the matched route component: that is the only place
-// router primitives like <A> have a route context in Router 1 and 2 alike.
+// The nav is rendered by the matched route component: the router's link state
+// needs a route context.
 function Shell(props: ParentProps) {
   return (
     <QueryClientProvider client={client()}>
@@ -33,9 +33,7 @@ describe('nav rail', () => {
   it('renders exactly the pane inventory, in order', () => {
     vi.stubGlobal('fetch', mockMeta());
 
-    const { container } = renderRouter(() => <Shell />, {
-      routes: [{ path: '*', component: Shell }],
-    });
+    const { container } = renderRouter({ routes: [{ path: '*', component: Shell }] });
 
     // The brand and GitHub links sit outside the list, and the extension tabs
     // are empty, so every link in the list is a shipped pane.
@@ -80,9 +78,7 @@ describe('nav rail', () => {
           {props.children}
         </query.QueryClientProvider>
       );
-      const { container } = renderFresh(() => <FreshShell />, {
-        routes: [{ path: '*', component: FreshShell }],
-      });
+      const { container } = renderFresh({ routes: [{ path: '*', component: FreshShell }] });
 
       const labels = [...container.querySelectorAll('ul li a.wurk-navlink')].map((link) => link.textContent?.trim());
       expect(labels).toContain(de.nav.queues);

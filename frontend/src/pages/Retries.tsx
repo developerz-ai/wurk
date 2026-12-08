@@ -1,4 +1,4 @@
-import { createSignal, onMount, For, Show, Switch, Match } from 'solid-js';
+import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { Pagination } from '../components/Pagination';
 import { activatable } from '../components/activatable';
 import { ArgsValue } from '../components/ArgsValue';
@@ -68,7 +68,7 @@ export default function Retries() {
   const prefetchDetail = usePrefetchJobDetail();
   const detailUrl = (key: string) => `${basePath()}/api/retries/${encodeURIComponent(key)}`;
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.retries')} — Wurk`;
   });
 

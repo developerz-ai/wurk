@@ -1,5 +1,6 @@
-import { createSignal, createUniqueId, createEffect, children, Show, type JSX } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { createSignal, createUniqueId, createEffect, children, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Portal } from '@solidjs/web';
 
 // A tooltip rendered into a body-level portal with position: fixed, so it
 // escapes the `overflow: auto` clipping of scroll containers (e.g. the table
@@ -19,8 +20,7 @@ export function Tooltip(props: { tip: string; children: JSX.Element }) {
 
   // Associate the trigger with the tooltip for screen readers.
   const trigger = children(() => props.children);
-  createEffect(() => {
-    const el = trigger();
+  createEffect(trigger, (el) => {
     if (el instanceof HTMLElement) el.setAttribute('aria-describedby', tipId);
   });
 

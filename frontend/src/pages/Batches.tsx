@@ -1,7 +1,7 @@
 import { keepPreviousData } from '@tanstack/solid-query';
 import { useQuery } from '../query';
-import { onMount, For, Switch, Match, Show } from 'solid-js';
-import { A, useSearchParams } from '@solidjs/router';
+import { onSettled, For, Switch, Match, Show } from 'solid-js';
+import { useSearchParams } from '@solidjs/router';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
 import { SortableTh } from '../components/SortableTh';
@@ -16,6 +16,7 @@ import { SkeletonTable } from '../components/Skeleton';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import { FilterBox } from '../components/FilterBox';
+import { ariaBool } from '../aria';
 
 interface Batch {
   bid: string;
@@ -59,7 +60,7 @@ export default function Batches() {
   const setDead = (on: boolean) => setSearch({ dead: on ? '1' : undefined, page: undefined });
   const setTag = (v: string) => setSearch({ tag: v || undefined, page: undefined });
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.batches')} — Wurk`;
   });
 
@@ -77,10 +78,10 @@ export default function Batches() {
   const controls = (
     <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '0.75rem', 'align-items': 'flex-start' }}>
       <div class="obs-seg" role="tablist" aria-label={t('nav.batches')}>
-        <button role="tab" aria-selected={!dead()} class={dead() ? '' : 'is-active'} onClick={() => setDead(false)}>
+        <button role="tab" aria-selected={ariaBool(!dead())} class={dead() ? '' : 'is-active'} onClick={() => setDead(false)}>
           {t('batches.active')}
         </button>
-        <button role="tab" aria-selected={dead()} class={dead() ? 'is-active' : ''} onClick={() => setDead(true)}>
+        <button role="tab" aria-selected={ariaBool(dead())} class={dead() ? 'is-active' : ''} onClick={() => setDead(true)}>
           {t('batches.dead')}
         </button>
       </div>
@@ -137,9 +138,9 @@ export default function Batches() {
                           return (
                             <tr>
                               <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                                <A href={`/batches/${batch.bid}`} title={batch.bid}>
+                                <a href={`/batches/${batch.bid}`} title={batch.bid}>
                                   {truncate(batch.bid, 14)}
-                                </A>
+                                </a>
                               </td>
                               <td title={batch.description ?? ''}>{truncate(batch.description ?? '—', 40)}</td>
                               <td>{formatNumber(batch.total)}</td>

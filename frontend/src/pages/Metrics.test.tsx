@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, waitFor, fireEvent } from '@solidjs/testing-library';
 import Metrics from './Metrics';
+import { renderPage } from '../test-page';
 import { t } from '../i18n';
 
 // Stub the hand-rolled SVG charts so chart logic (one series per queue/field,
@@ -32,17 +31,7 @@ vi.mock('../components/charts', () => {
 });
 
 function renderMetrics(path = '/metrics') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/metrics" component={Metrics} />
-        <Route path="/metrics/:klass" component={Metrics} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderPage(path, ['/metrics', '/metrics/:klass'], Metrics, { toasts: false });
 }
 
 // The Metrics toolbar's four range tabs, as the exact URLs they request.

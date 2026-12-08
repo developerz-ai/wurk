@@ -13,7 +13,10 @@ export function useResetPageOnEmpty(
   ready: () => boolean,
   empty: () => boolean,
 ) {
-  createEffect(() => {
-    if (page() > 1 && ready() && empty()) setPage(1);
-  });
+  createEffect(
+    () => page() > 1 && ready() && empty(),
+    (stale) => {
+      if (stale) setPage(1);
+    },
+  );
 }

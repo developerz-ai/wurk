@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@solidjs/testing-library';
-import { For } from 'solid-js';
+import { For, flush } from 'solid-js';
 import { TICK_MS, useLiveTick, __resetTick } from './tick';
 import { relativeTime } from './utils';
 
@@ -55,6 +55,7 @@ describe('shared live tick', () => {
 
     render(() => <Page rows={0} />);
     vi.advanceTimersByTime(60 * TICK_MS);
+    flush();
 
     expect(screen.getByTestId('cell')).toHaveTextContent('1 minute ago');
   });

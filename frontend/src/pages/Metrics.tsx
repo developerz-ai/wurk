@@ -1,5 +1,5 @@
 import { useQuery } from '../query';
-import { createSignal, createMemo, onMount, For, Show } from 'solid-js';
+import { createSignal, createMemo, onSettled, For, Show } from 'solid-js';
 import { useNavigate, useParams } from '@solidjs/router';
 import { AreaChart, BarChart, LineChart, type Datum } from '../components/charts';
 import { PageHeader } from '../components/PageHeader';
@@ -11,6 +11,7 @@ import { timeZone } from '../tz';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
+import { ariaBool } from '../aria';
 
 // Matches Wurk::Api::Serializers.metric_row — processed (every execution,
 // failures included, as Sidekiq counts it), failed, and runtime ms of the
@@ -168,7 +169,7 @@ export default function Metrics() {
   };
   const range = () => RANGES[rangeIdx()];
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.metrics')} — Wurk`;
   });
 
@@ -260,7 +261,7 @@ export default function Metrics() {
             {(r, i) => (
               <button
                 role="tab"
-                aria-selected={i() === rangeIdx()}
+                aria-selected={ariaBool(i() === rangeIdx())}
                 class={i() === rangeIdx() ? 'is-active' : ''}
                 onClick={() => setRangeIdx(i())}
               >

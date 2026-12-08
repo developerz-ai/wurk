@@ -1,7 +1,8 @@
-import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { For, Show, createEffect, createSignal } from 'solid-js';
+import { Portal } from '@solidjs/web';
 import { availableLocales, bundleFor, locale, setLocale, t } from '../i18n';
 import Icon from './Icon';
+import { ariaBool } from '../aria';
 
 // Endonyms: every language named in itself, never translated — a menu that
 // offers "German" to someone who can't read English is useless. Keyed by the
@@ -79,10 +80,12 @@ export default function LocalePicker() {
       // edge are unreachable, entries past the panel's edge only need a scroll.
       maxHeight: Math.max(up ? above : below, 0),
     });
-    // Solid renders the panel synchronously with the write above, so its refs
-    // are already assigned here.
-    items[activeIndex()]?.focus();
   };
+
+  // The panel's refs exist only once it has rendered, after the write in open().
+  createEffect(isOpen, (open) => {
+    if (open) items[activeIndex()]?.focus();
+  });
 
   const close = (refocus: boolean) => {
     setAnchor(null);
@@ -135,8 +138,8 @@ export default function LocalePicker() {
     open();
   };
 
-  createEffect(() => {
-    if (!isOpen()) return;
+  createEffect(isOpen, (open) => {
+    if (!open) return;
     const onPointerDown = (e: Event) => {
       const target = e.target as Node;
       if (!panel?.contains(target) && !trigger.contains(target)) close(false);
@@ -147,11 +150,11 @@ export default function LocalePicker() {
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('scroll', onViewportChange, true);
     window.addEventListener('resize', onViewportChange);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('resize', onViewportChange);
-    });
+    };
   });
 
   return (
@@ -161,7 +164,7 @@ export default function LocalePicker() {
         type="button"
         class="wurk-navlink locale-picker__trigger"
         aria-haspopup="menu"
-        aria-expanded={isOpen()}
+        aria-expanded={ariaBool(isOpen())}
         aria-label={t('nav.language_current', { name: currentLabel })}
         title={t('nav.language')}
         onClick={() => (isOpen() ? close(false) : open())}
@@ -194,7 +197,7 @@ export default function LocalePicker() {
                     ref={(el) => (items[i()] = el)}
                     type="button"
                     role="menuitemradio"
-                    aria-checked={code === active}
+                    aria-checked={ariaBool(code === active)}
                     class="locale-menu__item"
                     // `lang` so a screen reader pronounces the endonym in its own
                     // language; `<bdi>` keeps an RTL name from reordering the row.

@@ -1,6 +1,5 @@
 import { useQuery } from '../query';
 import { For, Show } from 'solid-js';
-import { A } from '@solidjs/router';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import { t } from '../i18n';
@@ -90,9 +89,9 @@ export function HealthNotices() {
               <Icon name={n.level === 'warning' ? 'triangle-exclamation' : 'circle-info'} />
               <span>{n.message}</span>
               <Show when={n.href}>
-                <A class="health-notice__link" href={n.href!}>
+                <a class="health-notice__link" href={n.href!}>
                   {t('dashboard.viewAll')} <Icon name="arrow-right" />
-                </A>
+                </a>
               </Show>
             </div>
           )}

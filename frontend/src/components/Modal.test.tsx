@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createSignal, Show, onCleanup } from 'solid-js';
+import { createSignal, flush, Show, onCleanup } from 'solid-js';
 import { render, screen } from '@solidjs/testing-library';
 import Modal from './Modal';
 
@@ -33,6 +33,8 @@ describe('Modal', () => {
     expect(screen.getByText('pid 1')).toBeInTheDocument();
 
     setProc({ pid: 2 });
+
+    flush();
     expect(screen.getByText('pid 2')).toBeInTheDocument();
   });
 
@@ -45,6 +47,8 @@ describe('Modal', () => {
     ));
 
     setOpen(false);
+
+    flush();
     expect(screen.getByText('payload')).toBeInTheDocument();
   });
 
@@ -58,12 +62,18 @@ describe('Modal', () => {
     ));
 
     setOpen(false);
+
+    flush();
     expect(screen.queryByText('payload')).not.toBeNull();
 
     vi.advanceTimersByTime(239);
+
+    flush();
     expect(screen.queryByText('payload')).not.toBeNull();
 
     vi.advanceTimersByTime(1);
+
+    flush();
     expect(screen.queryByText('payload')).toBeNull();
   });
 
@@ -86,10 +96,14 @@ describe('Modal', () => {
     // Modal's held/release timer only governs how long the already-resolved
     // DOM stays visible, not when the consumer's own reactive tree disposes.
     setOpen(false);
+    flush();
     setProc(null);
+    flush();
     expect(disposed).toHaveBeenCalledTimes(1);
 
     vi.advanceTimersByTime(240);
+
+    flush();
     expect(screen.queryByText('payload')).toBeNull();
   });
 
@@ -103,9 +117,14 @@ describe('Modal', () => {
     ));
 
     setOpen(false);
+
+    flush();
     vi.advanceTimersByTime(100);
+    flush();
     setOpen(true);
+    flush();
     vi.advanceTimersByTime(200);
+    flush();
 
     expect(screen.queryByText('payload')).not.toBeNull();
   });
@@ -121,6 +140,8 @@ describe('Modal', () => {
     ));
 
     setOpen(false);
+
+    flush();
     unmount();
 
     expect(clearSpy).toHaveBeenCalled();
@@ -145,7 +166,10 @@ describe('Modal', () => {
     expect(mounted.count).toBe(1);
 
     setTick((t) => t + 1);
+
+    flush();
     setTick((t) => t + 1);
+    flush();
 
     expect(mounted.el).toBe(firstNode);
     expect(mounted.count).toBe(1);

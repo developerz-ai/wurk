@@ -1,4 +1,5 @@
-import { children, createEffect, createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { children, createEffect, createSignal, onSettled, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { t } from '../i18n';
 import Icon from './Icon';
 
@@ -40,30 +41,36 @@ export default function Modal(props: ModalProps) {
     title: props.title,
     children: resolvedChildren(),
   });
-  createEffect(() => {
-    if (props.open) {
-      setHeld({ title: props.title, children: resolvedChildren() });
-    } else {
+  createEffect(
+    () => (props.open ? { title: props.title, children: resolvedChildren() } : null),
+    (content) => {
+      if (content) {
+        setHeld(content);
+        return;
+      }
       const timer = setTimeout(() => setHeld(null), EXIT_DURATION_MS);
-      onCleanup(() => clearTimeout(timer));
-    }
-  });
+      return () => clearTimeout(timer);
+    },
+  );
   const shown = () => (props.open ? { title: props.title, children: resolvedChildren() } : held());
 
-  createEffect(() => {
-    if (props.open && !dlg.open) dlg.showModal();
-    else if (!props.open && dlg.open) dlg.close();
-  });
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open && !dlg.open) dlg.showModal();
+      else if (!open && dlg.open) dlg.close();
+    },
+  );
 
   // Esc fires the native `cancel`; route it through onClose so app state stays
   // the source of truth.
-  onMount(() => {
+  onSettled(() => {
     const onCancel = (e: Event) => {
       e.preventDefault();
       props.onClose();
     };
     dlg.addEventListener('cancel', onCancel);
-    onCleanup(() => dlg.removeEventListener('cancel', onCancel));
+    return () => dlg.removeEventListener('cancel', onCancel);
   });
 
   return (

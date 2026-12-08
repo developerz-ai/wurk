@@ -64,9 +64,12 @@ function NativeExtension(props: { extName: string; indexPath: string; title: str
 
   onCleanup(() => controller?.abort());
 
-  createEffect(() => {
-    void load(props.indexPath.replace(/\/+$/, ''));
-  });
+  createEffect(
+    () => props.indexPath.replace(/\/+$/, ''),
+    (indexPath) => {
+      void load(indexPath);
+    },
+  );
 
   // Keep extension-internal navigation inside this page: anchors and forms
   // whose target resolves under our embed base are fetched instead of
@@ -125,28 +128,33 @@ function NativeExtension(props: { extName: string; indexPath: string; title: str
 
 function ShadowExtensionView(props: { html: string; onClick: (e: MouseEvent) => void; onSubmit: (e: Event) => void }) {
   let content!: HTMLDivElement;
+  let shadow: ShadowRoot | undefined;
+  // Listen before events cross the shadow boundary and their targets retarget
+  // to the host, hiding the actual link/form from delegation.
+  const click = (event: Event) => props.onClick(event as MouseEvent);
   const attach = (host: HTMLDivElement) => {
-    const shadow = host.attachShadow({ mode: 'open' });
+    shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
     style.textContent = extensionCss;
     content = document.createElement('div');
     content.className = 'ext-view';
     shadow.append(style, content);
-    // Listen before events cross the shadow boundary and their targets retarget
-    // to the host, hiding the actual link/form from delegation.
-    const click = (event: Event) => props.onClick(event as MouseEvent);
     shadow.addEventListener('click', click);
     shadow.addEventListener('submit', props.onSubmit);
-    onCleanup(() => {
-      shadow.removeEventListener('click', click);
-      shadow.removeEventListener('submit', props.onSubmit);
-    });
   };
-  createEffect(() => {
-    // Host-registered server HTML has Sidekiq::Web's trust model, not a sandbox.
-    // innerHTML keeps inline/src script tags inert; never recreate the scripts.
-    content.innerHTML = props.html;
+  // A ref callback has no owner to clean up for, so this is registered here.
+  onCleanup(() => {
+    shadow?.removeEventListener('click', click);
+    shadow?.removeEventListener('submit', props.onSubmit);
   });
+  createEffect(
+    () => props.html,
+    (html) => {
+      // Host-registered server HTML has Sidekiq::Web's trust model, not a sandbox.
+      // innerHTML keeps inline/src script tags inert; never recreate the scripts.
+      content.innerHTML = html;
+    },
+  );
   return <div class="card" data-extension-view ref={attach} />;
 }
 

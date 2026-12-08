@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, waitFor } from '@solidjs/testing-library';
 import FlowDetail, { layoutFlow } from './FlowDetail';
+import { renderPage } from '../test-page';
 import { basePath } from '../basePath';
 
 type Node = Parameters<typeof layoutFlow>[0][number];
@@ -59,16 +58,7 @@ function mockFetch(flow: unknown, onPost?: (url: string) => void) {
 
 function renderFlow(flow: unknown = FLOW, onPost?: (url: string) => void) {
   vi.stubGlobal('fetch', mockFetch(flow, onPost));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const history = createMemoryHistory();
-  history.set({ value: '/flows/flow-abc', replace: true });
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/flows/:fid" component={FlowDetail} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderPage('/flows/flow-abc', '/flows/:fid', FlowDetail, { toasts: false });
 }
 
 describe('layoutFlow', () => {

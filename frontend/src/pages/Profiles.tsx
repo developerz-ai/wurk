@@ -1,5 +1,5 @@
 import { useQuery } from '../query';
-import { onMount, For, Switch, Match, Show } from 'solid-js';
+import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { SkeletonTable } from '../components/Skeleton';
 import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
@@ -28,7 +28,7 @@ function fmtBytes(n: number): string {
 }
 
 export default function Profiles() {
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.profiles')} — Wurk`;
   });
 

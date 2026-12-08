@@ -1,4 +1,4 @@
-import { onCleanup, onMount, createSignal, type Accessor } from 'solid-js';
+import { onSettled, createSignal, type Accessor } from 'solid-js';
 import { basePath } from '../basePath';
 
 export interface StatsSnapshot {
@@ -124,14 +124,14 @@ export function __resetSSE(): void {
 export function useSSE(
   enabled = true,
 ): { stats: Accessor<StatsSnapshot | null>; statsAt: Accessor<number>; connected: Accessor<boolean> } {
-  onMount(() => {
+  onSettled(() => {
     if (!enabled) return;
     if (refs === 0) openStream();
     refs += 1;
-    onCleanup(() => {
+    return () => {
       refs -= 1;
       if (refs === 0) closeStream();
-    });
+    };
   });
 
   return { stats, statsAt, connected };

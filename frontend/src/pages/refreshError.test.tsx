@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import type { Component } from 'solid-js';
 import Queues from './Queues';
+import { renderPage } from '../test-page';
 import Busy from './Busy';
 import Limiters from './Limiters';
 import Flows from './Flows';
@@ -92,17 +91,7 @@ function mount(c: Case) {
       return { ok: true, status: 200, json: async () => c.payload(pathname) } as Response;
     }),
   );
-  const history = createMemoryHistory();
-  history.set({ value: c.path, replace: true });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path={c.route} component={c.page} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
-  return client;
+  return renderPage(c.path, c.route, c.page, { toasts: false }).client;
 }
 
 describe('a failed poll on a polled page', () => {

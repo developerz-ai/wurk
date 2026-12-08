@@ -1,6 +1,6 @@
 import { useQuery } from '../query';
-import { createSignal, createMemo, onMount, For, Show, Switch, Match } from 'solid-js';
-import { A, useSearchParams } from '@solidjs/router';
+import { createSignal, createMemo, onSettled, For, Show, Switch, Match } from 'solid-js';
+import { useSearchParams } from '@solidjs/router';
 import { AreaChart } from '../components/charts';
 import { PageHeader } from '../components/PageHeader';
 import { Skeleton, SkeletonCards, SkeletonTable } from '../components/Skeleton';
@@ -12,6 +12,7 @@ import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
 import { HealthNotices } from '../components/HealthNotices';
+import { ariaBool } from '../aria';
 
 interface StatsData {
   processed: number;
@@ -99,7 +100,7 @@ export default function Dashboard() {
   const [rangeIdx, setRangeIdx] = createSignal(rangeIndexForDays(searchParams.days)); // default 1h
   const range = () => RANGES[rangeIdx()];
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.dashboard')} — Wurk`;
   });
 
@@ -176,7 +177,7 @@ export default function Dashboard() {
             <Header />
             <HealthNotices />
             <div class="obs-metrics">
-              <A class="obs-card obs-metric obs-card--link" href="/metrics">
+              <a class="obs-card obs-metric obs-card--link" href="/metrics">
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.processed')}</span>
                   <Icon name="circle-check" class="obs-metric__icon" />
@@ -186,8 +187,8 @@ export default function Dashboard() {
                 </span>
                 <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'processed')} goodWhenUp />
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-metric obs-card--link" href="/retries">
+              </a>
+              <a class="obs-card obs-metric obs-card--link" href="/retries">
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.failed')}</span>
                   <Icon name="triangle-exclamation" class="obs-metric__icon" />
@@ -197,8 +198,8 @@ export default function Dashboard() {
                 </span>
                 <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'failed')} goodWhenUp={false} />
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-metric obs-card--link" href="/dead">
+              </a>
+              <a class="obs-card obs-metric obs-card--link" href="/dead">
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.expired')}</span>
                   <Icon name="ban" class="obs-metric__icon" />
@@ -208,8 +209,8 @@ export default function Dashboard() {
                 </span>
                 <span class="obs-metric__sub">{s().expired === 0 ? t('dashboard.stable_threshold') : t('dashboard.above_threshold')}</span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-metric obs-card--link" href="/busy">
+              </a>
+              <a class="obs-card obs-metric obs-card--link" href="/busy">
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.busy')}</span>
                   <Icon name="spinner" class="obs-metric__icon" />
@@ -219,7 +220,7 @@ export default function Dashboard() {
                 </span>
                 <span class="obs-metric__sub">{s().busy === 0 ? t('dashboard.system_idle') : t('dashboard.processing')}</span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
+              </a>
             </div>
 
             <div class="obs-card obs-panel">
@@ -234,7 +235,7 @@ export default function Dashboard() {
                       {(r, i) => (
                         <button
                           role="tab"
-                          aria-selected={i() === rangeIdx()}
+                          aria-selected={ariaBool(i() === rangeIdx())}
                           class={i() === rangeIdx() ? 'is-active' : ''}
                           onClick={() => setRangeIdx(i())}
                         >
@@ -284,42 +285,42 @@ export default function Dashboard() {
             </div>
 
             <div class="obs-stats">
-              <A class="obs-card obs-stat obs-card--link" href="/queues">
+              <a class="obs-card obs-stat obs-card--link" href="/queues">
                 <span class="obs-mono">{t('dashboard.enqueued')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().enqueued)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-stat obs-card--link" href="/retries">
+              </a>
+              <a class="obs-card obs-stat obs-card--link" href="/retries">
                 <span class="obs-mono">{t('dashboard.retries')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().retries)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-stat obs-card--link" href="/scheduled">
+              </a>
+              <a class="obs-card obs-stat obs-card--link" href="/scheduled">
                 <span class="obs-mono">{t('dashboard.scheduled')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().scheduled)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
-              <A class="obs-card obs-stat obs-card--link" href="/dead">
+              </a>
+              <a class="obs-card obs-stat obs-card--link" href="/dead">
                 <span class="obs-mono">{t('dashboard.dead')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().dead)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
-              </A>
+              </a>
             </div>
 
             <div class="obs-card obs-table">
               <div class="obs-table__head">
                 <h2 class="obs-table__title">{t('table.queues')}</h2>
-                <A class="obs-table__link" href="/queues">
+                <a class="obs-table__link" href="/queues">
                   {t('dashboard.viewAll')} <Icon name="arrow-right" />
-                </A>
+                </a>
               </div>
               <Show
                 when={s().queues.length > 0}

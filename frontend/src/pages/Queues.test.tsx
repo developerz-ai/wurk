@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import Queues from './Queues';
 import { t } from '../i18n';
 import { requests, renderPage, stubFetch } from '../test-page';
@@ -20,16 +18,7 @@ function renderQueues() {
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as Response);
     }),
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const history = createMemoryHistory();
-  history.set({ value: '/', replace: true });
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/" component={Queues} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderPage('/', '/', Queues, { toasts: false });
 }
 
 describe('Queues no-consumer badge', () => {
@@ -67,7 +56,7 @@ describe('queue page ?direction=asc', () => {
     });
     HTMLDialogElement.prototype.close = vi.fn();
     const fetchMock = stubFetch((url) => (url.pathname.endsWith('/api/queues') ? QUEUES : detail));
-    const history = renderPage('/queues/default?direction=asc', '/queues/:name', Queues);
+    const { history } = renderPage('/queues/default?direction=asc', '/queues/:name', Queues);
 
     const toggle = await screen.findByRole('button', { name: t('queues.oldest_first') });
     expect(toggle).toHaveAttribute('aria-pressed', 'true');

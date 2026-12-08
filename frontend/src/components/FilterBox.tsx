@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onCleanup } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import { t } from '../i18n';
 
 interface FilterBoxProps {
@@ -25,25 +25,21 @@ export function FilterBox(props: FilterBoxProps) {
   // and is ignored, so in-progress typing is never overwritten by its own
   // earlier emit.
   createEffect(
-    on(
-      () => props.value,
-      (value) => {
-        if (value === settled) return;
-        settled = value;
-        setInput(value);
-      },
-      { defer: true },
-    ),
+    () => props.value,
+    (value) => {
+      if (value === settled) return;
+      settled = value;
+      setInput(value);
+    },
   );
 
-  createEffect(() => {
-    const next = input();
+  createEffect(input, (next) => {
     const id = setTimeout(() => {
       if (next === settled) return;
       settled = next;
       props.onChange(next);
     }, DEBOUNCE_MS);
-    onCleanup(() => clearTimeout(id));
+    return () => clearTimeout(id);
   });
 
   return (

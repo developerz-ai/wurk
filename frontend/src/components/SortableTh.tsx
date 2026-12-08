@@ -1,4 +1,4 @@
-import { type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import type { SortState } from '../hooks/useSort';
 import type { IconName } from '../icons';
 import Icon from './Icon';

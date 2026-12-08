@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { flush } from 'solid-js';
 import { render, screen, fireEvent } from '@solidjs/testing-library';
 import { Toasts, notifyError, pushToast, dismissToast, toasts } from './toast';
 import { RequestError } from './http';
@@ -68,10 +69,12 @@ describe('toast timers', () => {
 
     const id = pushToast('early dismiss', 'error');
     dismissToast(id);
+    flush();
 
     expect(clearSpy).toHaveBeenCalled();
     // Advancing past the TTL must not re-dismiss (list stays empty, no throw).
     vi.advanceTimersByTime(10_000);
+    flush();
     expect(toasts()).toHaveLength(0);
   });
 
@@ -79,6 +82,7 @@ describe('toast timers', () => {
     vi.useFakeTimers();
 
     for (let i = 0; i < 20; i += 1) pushToast(`toast ${i}`, 'error');
+    flush();
 
     const current = toasts();
     expect(current).toHaveLength(5);

@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useMutation } from '../query';
 import { createSignal } from 'solid-js';
 import { basePath } from '../basePath';
 import { partialFailure, post } from '../http';

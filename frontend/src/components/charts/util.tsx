@@ -1,4 +1,5 @@
-import { createSignal, onCleanup, onMount, For, Show, type JSX } from 'solid-js';
+import { createSignal, onSettled, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { formatNumber } from '../../utils';
 
 // Shared primitives for the hand-rolled SVG charts that replace recharts. No
@@ -148,14 +149,14 @@ export function useSize(): { setRef: (el: HTMLDivElement) => void; size: () => {
   const setRef = (e: HTMLDivElement) => {
     el = e;
   };
-  onMount(() => {
+  onSettled(() => {
     const measure = () => {
       if (el) setSize({ w: el.clientWidth, h: el.clientHeight });
     };
     measure();
     const ro = new ResizeObserver(measure);
     if (el) ro.observe(el);
-    onCleanup(() => ro.disconnect());
+    return () => ro.disconnect();
   });
   return { setRef, size };
 }
