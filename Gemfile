@@ -24,7 +24,7 @@ group :development, :test do
   # on one key, clobber each other, and the merged report collapses far below
   # the 90% gate. cobertura 4.0 requires simplecov ~> 1.0, so it pins with it.
   gem 'simplecov', '~> 0.22', require: false
-  gem 'simplecov-cobertura', '~> 4.0', require: false
+  gem 'simplecov-cobertura', '~> 3.2', require: false
 
   gem 'benchmark-ips'
   gem 'memory_profiler'
