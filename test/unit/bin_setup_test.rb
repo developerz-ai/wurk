@@ -37,6 +37,10 @@ class BinSetupTest < Minitest::Test
     write_stub('bundle', 'printf "%s\\n" "bundle $*" >> "$CALLS"')
     write_stub('bun', <<~BASH)
       printf '%s\\n' "bun $*" >> "$CALLS"
+      if [ -n "${BUN_INSTALL_FAIL:-}" ] && [ "$1" = install ]; then
+        echo 'frozen lockfile install failed' >&2
+        exit 1
+      fi
       if [ -n "${BUN_BUILD_FAIL:-}" ] && [ "$1" = run ] && [ "$2" = build ]; then
         echo 'error: script "build" exited with code 1' >&2
         exit 1
@@ -89,12 +93,24 @@ class BinSetupTest < Minitest::Test
     assert_includes calls, 'redis up'
   end
 
+  def test_private_redis_is_provisioned_before_a_failed_install
+    _out, err, status = run_setup('BUN_INSTALL_FAIL' => '1')
+
+    refute_equal 0, status.exitstatus
+    assert_includes err, 'frozen lockfile install failed'
+    assert_includes calls, 'redis up'
+    assert_includes calls, 'bun install --frozen-lockfile'
+    assert_operator calls.index('redis up'), :<, calls.index('bun install --frozen-lockfile')
+    refute_includes calls, 'mise exec -- bin/rake frontend:build'
+  end
+
   def test_genuine_build_failure_still_fails_setup
     _out, err, status = run_setup('BUN_BUILD_FAIL' => '1')
 
     refute_equal 0, status.exitstatus
     assert_match(/error: script "build" exited with code 1/, err,
                  'a build failure must not be silenced or skipped')
+    assert_includes err, 'bin/rake frontend:build', 'setup must explain how to rerun the failed build'
     refute_includes err, 'exit 75', 'setup must not launder the failure into a precondition error'
   end
 

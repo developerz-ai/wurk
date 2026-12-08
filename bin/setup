@@ -45,7 +45,11 @@ if [ -d frontend ]; then
     }
     (cd frontend && with_mise bun install --frozen-lockfile)
     echo "==> dashboard bundle (bun + vite)"
-    with_mise bin/rake frontend:build
+    with_mise bin/rake frontend:build || {
+      status=$?
+      echo 'Dashboard build failed. Rerun: bin/rake frontend:build (or mise exec -- bin/rake frontend:build)' >&2
+      exit "$status"
+    }
   else
     echo "==> skipping frontend deps (bun not installed — install it before \`rake test\`, which builds the dashboard bundle)"
   fi
