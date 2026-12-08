@@ -3,7 +3,7 @@ import { screen, fireEvent, cleanup, waitFor, within } from '@solidjs/testing-li
 import appSource from './App.tsx?raw';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
 import { renderRouter } from './test-router-adapter';
-import { useNavigate, type RouteDefinition } from '@solidjs/router';
+import { Route, useNavigate, type RouteDefinition } from '@solidjs/router';
 
 type RouteList = readonly RouteDefinition[];
 import * as Solid from 'solid-js';
@@ -81,7 +81,8 @@ function renderAt(path: string, extra?: RouteList) {
   return renderRouter(
     () => <AppRoutes />,
     {
-      routes: extra?.length ? [...testRoutes(), ...extra] : testRoutes(),
+      routes: extra ?? [],
+      useRouteChildren: true,
       path,
       root: (props) => (
         <QueryClientProvider client={client}>
@@ -111,40 +112,6 @@ function routeInventory(source: string) {
   });
   if (!routes.length) throw new Error('No Route declarations found');
   return routes;
-}
-
-// Router 1 gets its route components from lazy JSX children; Router 2 gets
-// plain component functions. Both routes come from the validated inventory,
-// so a page added without a case still fails the guard below.
-const pageNameByComponent = new Map(
-  [...appSource.matchAll(/const\s+(\w+)\s*=\s*lazy\(\(\)\s*=>\s*import\(['"]\.\/pages\/(\w+)['"]\)\);/g)].map(([, name, page]) => [name!, page!]),
-);
-const pageModules: Record<string, { default: Component }> = {
-  Dashboard: { default: (await import('./pages/Dashboard')).default },
-  Queues: { default: (await import('./pages/Queues')).default },
-  Retries: { default: (await import('./pages/Retries')).default },
-  Scheduled: { default: (await import('./pages/Scheduled')).default },
-  Dead: { default: (await import('./pages/Dead')).default },
-  Busy: { default: (await import('./pages/Busy')).default },
-  Batches: { default: (await import('./pages/Batches')).default },
-  BatchDetail: { default: (await import('./pages/BatchDetail')).default },
-  Flows: { default: (await import('./pages/Flows')).default },
-  FlowDetail: { default: (await import('./pages/FlowDetail')).default },
-  Limiters: { default: (await import('./pages/Limiters')).default },
-  Cron: { default: (await import('./pages/Cron')).default },
-  Metrics: { default: (await import('./pages/Metrics')).default },
-  Profiles: { default: (await import('./pages/Profiles')).default },
-  Search: { default: (await import('./pages/Search')).default },
-  Extension: { default: (await import('./pages/Extension')).default },
-  NotFound: { default: (await import('./pages/NotFound')).default },
-};
-
-function testRoutes(): RouteList {
-  return routeInventory(appSource).map(({ path, page }) => {
-    const [name] = [...pageNameByComponent].find(([, value]) => value === page) ?? [];
-    if (!name) throw new Error(`Unresolved Route component: ${page}`);
-    return { path, component: pageModules[page]!.default };
-  });
 }
 
 type HeadingCase = { page: string; url: string; title: string; settled: string };
@@ -222,6 +189,16 @@ const fixtures: Record<string, unknown> = {
 };
 
 describe('routed page heading coverage', () => {
+  it('mounts supplied route declarations instead of the fallback route list', async () => {
+    renderRouter(() => <Route path="/probe" component={() => <h1>actual route</h1>} />, {
+      routes: [{ path: '/other', component: () => <h1>fallback route</h1> }],
+      path: '/probe',
+      useRouteChildren: true,
+    });
+    expect(await screen.findByRole('heading', { name: 'actual route' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'fallback route' })).not.toBeInTheDocument();
+  });
+
   it('covers each distinct routed page exactly once, ignoring aliases', () => {
     validateCoverage(appSource, headingCases);
   });
