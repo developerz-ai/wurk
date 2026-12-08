@@ -12,7 +12,7 @@ group :development, :test do
   # Gemfile.lock is gitignored: a floating rubocop plus `NewCops: enable` let an
   # upstream release redden main with no PR at fault (1.90, #450, #471). Bump
   # these deliberately (dependabot opens the PR) and fix new offenses in it.
-  gem 'rubocop', '~> 1.92.3', require: false
+  gem 'rubocop', '~> 1.93.0', require: false
   gem 'rubocop-minitest', '~> 0.41.0', require: false
   gem 'rubocop-rake', '~> 0.7.1', require: false
   # Pin to the 0.x line. SimpleCov 1.0 rewrote subprocess handling: the default
@@ -23,8 +23,8 @@ group :development, :test do
   # increment lives in the off-by-default Process._fork hook), so they collide
   # on one key, clobber each other, and the merged report collapses far below
   # the 90% gate. cobertura 4.0 requires simplecov ~> 1.0, so it pins with it.
-  gem 'simplecov', '~> 0.22', require: false
-  gem 'simplecov-cobertura', '~> 3.2', require: false
+  gem 'simplecov', '~> 1.3', require: false
+  gem 'simplecov-cobertura', '~> 4.0', require: false
 
   gem 'benchmark-ips'
   gem 'memory_profiler'
