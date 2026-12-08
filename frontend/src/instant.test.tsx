@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
+import { screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
-import { Suspense, lazy, type Component } from 'solid-js';
+import * as Solid from 'solid-js';
+import { lazy, type Component, type ParentProps } from 'solid-js';
+import { Suspense } from 'solid-js/web';
+import { linkNavigation, renderRouter } from './test-router-adapter';
 import { Layout } from './App';
 import Retries from './pages/Retries';
 import Busy from './pages/Busy';
@@ -13,9 +15,10 @@ import { useQuery } from './query';
 import { getJSON } from './http';
 import { resetOptimistic } from './optimistic';
 
-// Pages render inside the app's route <Suspense> (App.tsx). Every case here
-// mounts them under one, whose fallback must never show: a page draws its own
-// skeleton, a modal opens on the click, and polls and actions never blank it.
+// Pages render inside the app's route suspense boundary (App.tsx). Every case
+// here mounts them under a fallback marker that must never show: a page draws
+// its own skeleton, a modal opens on the click, and polls and actions never
+// blank it.
 
 const NOW = Math.floor(Date.now() / 1000);
 const FALLBACK = 'ROUTE-SUSPENSE-FALLBACK';
@@ -42,19 +45,34 @@ function stub() {
   return fetchMock;
 }
 
+// Solid 1 and Solid 2 both have a route-level async boundary (the latter calls
+// it Loading). Its fallback is only for unresolved chunks, never for data reads:
+// that is what the FALLBACK-never-shows assertions below check.
+function RouteBoundary(props: ParentProps) {
+  const Loading = (Solid as unknown as { Loading?: typeof Suspense }).Loading;
+  return Loading
+    ? <Loading fallback={<div>{FALLBACK}</div>}>{props.children}</Loading>
+    : <Suspense fallback={<div>{FALLBACK}</div>}>{props.children}</Suspense>;
+}
+
 function mount(path: string, routePath: string, component: Component, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
-  const view = render(() => (
-    <QueryClientProvider client={client}>
-      <Suspense fallback={<div>{FALLBACK}</div>}>
-        <MemoryRouter history={history}>
-          <Route path={routePath} component={component} />
-        </MemoryRouter>
-      </Suspense>
-      <Toasts />
-    </QueryClientProvider>
-  ));
+  const view = renderRouter(
+    () => (
+      <>
+        <Toasts />
+      </>
+    ),
+    {
+      routes: [{ path: routePath, component }],
+      path,
+      root: (props) => (
+        <QueryClientProvider client={client}>
+          <RouteBoundary>{props.children}</RouteBoundary>
+        </QueryClientProvider>
+      ),
+      create: linkNavigation,
+    },
+  );
   return { client, ...view };
 }
 
@@ -402,14 +420,15 @@ describe('navigation', () => {
     stub();
     let loadChunk!: (m: { default: Component }) => void;
     const Slow = lazy(() => new Promise<{ default: Component }>((res) => (loadChunk = res)));
-    const history = createMemoryHistory();
-    history.set({ value: '/', replace: true });
-    render(() => (
-      <MemoryRouter history={history} root={Layout}>
-        <Route path="/" component={() => <div>OLD PAGE</div>} />
-        <Route path="/retries" component={Slow} />
-      </MemoryRouter>
-    ));
+    renderRouter(() => <div />, {
+      routes: [
+        { path: '/', component: () => <div>OLD PAGE</div> },
+        { path: '/retries', component: Slow },
+      ],
+      path: '/',
+      root: Layout as (props: ParentProps) => unknown,
+      create: linkNavigation,
+    });
 
     fireEvent.click(await screen.findByRole('link', { name: t('nav.retries') }));
 

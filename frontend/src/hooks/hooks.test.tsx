@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderHook, waitFor } from '@solidjs/testing-library';
-import { MemoryRouter, Route, createMemoryHistory, useLocation } from '@solidjs/router';
-import type { JSX } from 'solid-js';
+import { useLocation } from '@solidjs/router';
+import { routerWrapper } from '../test-router-adapter';
 import { useSort, type Accessors } from './useSort';
 import { useSelection } from './useSelection';
 import { usePageParam } from './usePageParam';
@@ -85,20 +85,6 @@ describe('useSelection', () => {
     expect(result.count()).toBe(0);
   });
 });
-
-function routerWrapper(path: string) {
-  return (props: { children: JSX.Element }) => {
-    const history = createMemoryHistory();
-    history.set({ value: path, replace: true });
-    // Router primitives (useSearchParams/useLocation) require a matched Route,
-    // not just the Router context — mount the hook harness inside a wildcard one.
-    return (
-      <MemoryRouter history={history}>
-        <Route path="*" component={() => <>{props.children}</>} />
-      </MemoryRouter>
-    );
-  };
-}
 
 describe('usePageParam', () => {
   it('reads ?page from the URL', () => {
