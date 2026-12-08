@@ -1,4 +1,4 @@
-import { batch, createComputed, createMemo, createSignal, on, onCleanup } from 'solid-js';
+import { createMemo, createSignal, on, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import {
   QueryObserver,
@@ -50,25 +50,20 @@ export function useQuery<TQueryFnData = unknown, TError = DefaultError, TData = 
 
   const apply = (result: QueryObserverResult<TData, TError>) => {
     const { data: next, ...rest } = result;
-    batch(() => {
-      setState(rest as Partial<QueryObserverResult<TData, TError>>);
+    setState(rest as Partial<QueryObserverResult<TData, TError>>);
       setData(() => next);
-    });
   };
 
   const unsubscribe = observer.subscribe(apply);
   onCleanup(unsubscribe);
 
-  createComputed(
-    on(
-      defaulted,
-      (o) => {
-        observer.setOptions(o);
-        apply(observer.getOptimisticResult(o));
-      },
-      { defer: true },
-    ),
-  );
+  createMemo(
+    () => {
+      observer.setOptions(defaulted());
+      apply(observer.getOptimisticResult(defaulted()));
+    },
+    { defer: true },
+  ),
 
   return new Proxy(state, {
     get: (target, prop) => (prop === 'data' ? data() : Reflect.get(target, prop)),

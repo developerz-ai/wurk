@@ -18,12 +18,13 @@
     "@fontsource/geist-sans": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fortawesome/fontawesome-free": "^7.3.1",
-    "@solidjs/router": "^1.0.3",
-    "@tanstack/solid-query": "^5.108.4",
-    "solid-js": "^1.9.19"
+    "@solidjs/router": "2.0.1",
+    "@solidjs/web": "2.0.5",
+    "@tanstack/solid-query": "6.0.0-rc.6",
+    "solid-js": "2.0.5"
   },
   "devDependencies": {
-    "@solidjs/testing-library": "^0.8.10",
+    "@solidjs/testing-library": "1.0.0-rc.2",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
@@ -34,7 +35,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
-    "vite-plugin-solid": "^2.11.17",
+    "vite-plugin-solid": "3.0.0-next.27",
     "vitest": "^5.1.1"
   }
 }

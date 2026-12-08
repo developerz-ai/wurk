@@ -4,13 +4,13 @@ import { t } from '../i18n';
 // Catches render/lazy-load failures so a single broken route (most commonly a
 // `ChunkLoadError` when a client on an old index.html requests a code-split
 // chunk that a fresh deploy has already replaced) shows a recoverable message
-// instead of a blank white screen. Wraps the route <Suspense> in App.tsx.
+// instead of a blank white screen. Wraps the route <Loading> in App.tsx.
 //
 // No reset wiring needed for navigation: @solidjs/router calls Solid's
 // resetErrorBoundaries() on every route transition, so leaving the broken page
 // clears this fallback (pinned by routing.test.tsx). The reload button covers
 // the stale-chunk case, where only a fresh index.html helps.
-export default function ErrorBoundary(props: ParentProps) {
+export default function Errored(props: ParentProps) {
   return (
     <SolidErrorBoundary
       fallback={(err: Error) => {

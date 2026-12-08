@@ -161,9 +161,9 @@ export function Layout(props: ParentProps) {
         >
           <RouteProgress />
           <ReadOnlyBanner />
-          <ErrorBoundary>
-            <Suspense fallback={<PageSkeleton />}>{props.children}</Suspense>
-          </ErrorBoundary>
+          <Errored>
+            <Loading fallback={<PageSkeleton />}>{props.children}</Loading>
+          </Errored>
         </main>
 
         <Nav
