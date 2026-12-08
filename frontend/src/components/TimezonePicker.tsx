@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import { browserZone, setTimeZone, storedZone, supportedZones, timeZone } from '../tz';
 import Modal from './Modal';
 import Icon from './Icon';
+import { ariaBool } from '../aria';
 
 interface Entry {
   /** The zone to persist, or null for the entry that clears the override. */
@@ -66,8 +67,8 @@ export default function TimezonePicker() {
 
   // The dialog opens onto its filter — this list is long enough that typing is
   // the way in, not scrolling.
-  createEffect(() => {
-    if (isOpen()) filter?.focus();
+  createEffect(isOpen, (open) => {
+    if (open) filter?.focus();
   });
 
   const onFilterKeyDown = (e: KeyboardEvent) => {
@@ -116,7 +117,7 @@ export default function TimezonePicker() {
         type="button"
         class="wurk-navlink timezone-picker__trigger"
         aria-haspopup="dialog"
-        aria-expanded={isOpen()}
+        aria-expanded={ariaBool(isOpen())}
         aria-label={t('nav.timezone_current', { name: timeZone })}
         title={t('timezone.shown_in', { name: timeZone })}
         onClick={() => setIsOpen(true)}
@@ -157,7 +158,7 @@ export default function TimezonePicker() {
                 <button
                   type="button"
                   role="option"
-                  aria-selected={entry.selected}
+                  aria-selected={ariaBool(entry.selected)}
                   class="timezone-picker__option"
                   onClick={() => choose(entry.zone)}
                 >

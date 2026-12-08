@@ -1,11 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import Retries from './Retries';
 import { t } from '../i18n';
-import { Toasts, dismissToast, toasts } from '../toast';
-import { requests, stubFetch } from '../test-page';
+import { dismissToast, toasts } from '../toast';
+import { requests, renderPage, stubFetch } from '../test-page';
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -35,18 +33,7 @@ function stub(handler: Handler) {
 }
 
 function renderRetries(path = '/retries') {
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/retries" component={Retries} />
-      </MemoryRouter>
-      <Toasts />
-    </QueryClientProvider>
-  ));
-  return history;
+  return renderPage(path, '/retries', Retries).history;
 }
 
 const retryRequests = (fetchMock: ReturnType<typeof stub>) =>

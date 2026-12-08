@@ -1,6 +1,6 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
-import { useQuery } from '../query';
-import { onMount, For, Switch, Match, Show } from 'solid-js';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useQuery, useMutation } from '../query';
+import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
 import { SortableTh } from '../components/SortableTh';
@@ -65,7 +65,7 @@ export default function Limiters() {
   const readOnly = () => meta.data?.read_only ?? false;
   const [page, setPage] = usePageParam();
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.limiters')} — Wurk`;
   });
 

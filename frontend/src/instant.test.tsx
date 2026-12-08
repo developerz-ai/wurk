@@ -1,9 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import * as Solid from 'solid-js';
-import { lazy, type Component, type ParentProps } from 'solid-js';
-import { Suspense } from 'solid-js/web';
+import { Loading, lazy, type Component, type ParentProps } from 'solid-js';
 import { renderRouter } from './test-router-adapter';
 import { Layout } from './App';
 import Retries from './pages/Retries';
@@ -45,30 +43,24 @@ function stub() {
   return fetchMock;
 }
 
-// Solid 1 and Solid 2 both have a route-level async boundary (the latter calls
-// it Loading). Its fallback is only for unresolved chunks, never for data reads:
-// that is what the FALLBACK-never-shows assertions below check.
+// The route-level async boundary. Its fallback is only for unresolved chunks,
+// never for data reads: that is what the FALLBACK-never-shows assertions below
+// check.
 function RouteBoundary(props: ParentProps) {
-  const Loading = (Solid as unknown as { Loading?: typeof Suspense }).Loading;
-  return Loading
-    ? <Loading fallback={<div>{FALLBACK}</div>}>{props.children}</Loading>
-    : <Suspense fallback={<div>{FALLBACK}</div>}>{props.children}</Suspense>;
+  return <Loading fallback={<div>{FALLBACK}</div>}>{props.children}</Loading>;
 }
 
 function mount(path: string, routePath: string, component: Component, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-  const view = renderRouter(
-    () => <div />,
-    {
-      routes: [{ path: routePath, component }],
-      path,
-      root: (props) => (
-        <QueryClientProvider client={client}>
-          <RouteBoundary>{props.children}</RouteBoundary>
-          <Toasts />
-        </QueryClientProvider>
-      ),
-    },
-  );
+  const view = renderRouter({
+    routes: [{ path: routePath, component }],
+    path,
+    root: (props) => (
+      <QueryClientProvider client={client}>
+        <RouteBoundary>{props.children}</RouteBoundary>
+        <Toasts />
+      </QueryClientProvider>
+    ),
+  });
   return { client, ...view };
 }
 
@@ -416,13 +408,13 @@ describe('navigation', () => {
     stub();
     let loadChunk!: (m: { default: Component }) => void;
     const Slow = lazy(() => new Promise<{ default: Component }>((res) => (loadChunk = res)));
-    renderRouter(() => <div />, {
+    renderRouter({
       routes: [
         { path: '/', component: () => <div>OLD PAGE</div> },
         { path: '/retries', component: Slow },
       ],
       path: '/',
-      root: Layout as (props: ParentProps) => unknown,
+      root: Layout,
       native: true,
     });
 

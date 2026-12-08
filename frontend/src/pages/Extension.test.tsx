@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, waitFor } from '@solidjs/testing-library';
 import Extension from './Extension';
+import { renderPage } from '../test-page';
 import mainScss from '../styles/main.scss?raw';
 
 function shadow() {
@@ -50,16 +49,7 @@ function mockFetch(meta: unknown, extHtml: string) {
 }
 
 function renderAt(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/ext/:tab" component={Extension} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderPage(path, '/ext/:tab', Extension, { toasts: false });
 }
 
 describe('Extension', () => {

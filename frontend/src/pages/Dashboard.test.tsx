@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, waitFor } from '@solidjs/testing-library';
 import Dashboard, { rangeIndexForDays } from './Dashboard';
 import { t } from '../i18n';
 import { requests, renderPage, stubFetch } from '../test-page';
@@ -34,16 +32,7 @@ function mockFetch(stats: 'ok' | 'error' | 'empty') {
 }
 
 function renderDashboard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const history = createMemoryHistory();
-  history.set({ value: '/', replace: true });
-  return render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/" component={Dashboard} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  return renderPage('/', '/', Dashboard, { toasts: false });
 }
 
 /**

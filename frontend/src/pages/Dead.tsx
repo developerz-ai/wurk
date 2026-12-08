@@ -1,4 +1,4 @@
-import { createSignal, onMount, For, Show, Switch, Match } from 'solid-js';
+import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { Pagination } from '../components/Pagination';
 import { activatable } from '../components/activatable';
 import { ArgsValue } from '../components/ArgsValue';
@@ -61,7 +61,7 @@ export default function Dead() {
   const prefetchDetail = usePrefetchJobDetail();
   const detailUrl = (key: string) => `${basePath()}/api/dead/${encodeURIComponent(key)}`;
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.dead')} — Wurk`;
   });
 

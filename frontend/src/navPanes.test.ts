@@ -28,7 +28,7 @@ const LOCALE_BUNDLES = import.meta.glob('./i18n/*.json', {
 
 /** Every path the router mounts, parsed out of App.tsx's route table. */
 function routedPaths(): string[] {
-  return [...(APP ?? '').matchAll(/<Route[^>]*\spath="([^"]+)"/g)].map(([, path]) => path);
+  return [...(APP ?? '').matchAll(/\bpath: '([^']+)'/g)].map(([, path]) => path);
 }
 
 /** A dotted key path into a translation bundle, e.g. "nav.queues". */
@@ -58,11 +58,6 @@ describe('nav pane inventory', () => {
   it('keeps destinations unique', () => {
     const destinations = NAV_PANES.map((pane) => pane.to);
     expect(new Set(destinations).size).toBe(destinations.length);
-  });
-
-  it('marks the dashboard link as the only exact match', () => {
-    expect(NAV_PANES.filter((pane) => pane.end).map((pane) => pane.to)).toEqual(['/']);
-    for (const pane of NAV_PANES) expect(pane.end).toBe(pane.to === '/');
   });
 
   it('gives every pane a shipped icon', () => {

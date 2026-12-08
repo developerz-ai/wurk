@@ -135,7 +135,8 @@ export function optimistic<V>(qc: QueryClient, patches: (vars: V) => Patch[], re
           }
         });
       }
-      for (const key of refresh) void qc.invalidateQueries({ queryKey: key });
+      // A failure rolled its edits back, so the cache is already what the server has.
+      if (!error) for (const key of refresh) void qc.invalidateQueries({ queryKey: key });
     },
   };
 }

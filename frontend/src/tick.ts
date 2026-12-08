@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js';
+import { createSignal, onSettled } from 'solid-js';
 
 // One interval for the whole app, driving every relative label on screen.
 // Relative times are read per cell and a single table can render hundreds of
@@ -33,13 +33,13 @@ function stopTimer(): void {
 
 /** Owns the shared timer for as long as the calling component stays mounted. */
 export function useLiveTick(): void {
-  onMount(() => {
+  onSettled(() => {
     if (refs === 0) timer = setInterval(() => setTick((n) => n + 1), TICK_MS);
     refs += 1;
-    onCleanup(() => {
+    return () => {
       refs -= 1;
       if (refs === 0) stopTimer();
-    });
+    };
   });
 }
 

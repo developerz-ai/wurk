@@ -1,4 +1,5 @@
-import { Index, type JSX } from 'solid-js';
+import { For } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { t } from '../i18n';
 
 // Content-shaped loading placeholders. Prefer these over a lone spinner: they
@@ -43,15 +44,15 @@ function SkeletonText(props: { width?: Size; style?: JSX.CSSProperties }) {
 export function SkeletonTable(props: { rows?: number; cols?: number }) {
   return (
     <div class="skeleton-table" role="status" aria-busy="true" aria-label={t('common.loading')}>
-      <Index each={Array.from({ length: props.rows ?? 6 })}>
+      <For each={Array.from({ length: props.rows ?? 6 })} keyed={false}>
         {() => (
           <div class="skeleton-table__row">
-            <Index each={Array.from({ length: props.cols ?? 4 })}>
+            <For each={Array.from({ length: props.cols ?? 4 })} keyed={false}>
               {() => <span class="skeleton skeleton-table__cell" aria-hidden="true" />}
-            </Index>
+            </For>
           </div>
         )}
-      </Index>
+      </For>
     </div>
   );
 }
@@ -60,14 +61,14 @@ export function SkeletonTable(props: { rows?: number; cols?: number }) {
 export function SkeletonCards(props: { count?: number }) {
   return (
     <div class="skeleton-cards" role="status" aria-busy="true" aria-label={t('common.loading')}>
-      <Index each={Array.from({ length: props.count ?? 4 })}>
+      <For each={Array.from({ length: props.count ?? 4 })} keyed={false}>
         {() => (
           <div class="skeleton-card">
             <SkeletonText width="45%" />
             <Skeleton height="1.6rem" width="60%" />
           </div>
         )}
-      </Index>
+      </For>
     </div>
   );
 }

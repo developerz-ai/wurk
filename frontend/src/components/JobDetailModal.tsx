@@ -1,4 +1,5 @@
-import { For, Show, createMemo, type JSX } from 'solid-js';
+import { For, Show, createMemo } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { useQueryClient } from '@tanstack/solid-query';
 import { prefetch, useQuery } from '../query';
 import { Skeleton } from './Skeleton';

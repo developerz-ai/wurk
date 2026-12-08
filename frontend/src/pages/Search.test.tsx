@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@solidjs/testing-library';
-import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import Search from './Search';
+import { renderPage } from '../test-page';
 import { t } from '../i18n';
 
 const NOW = Date.now() / 1000;
@@ -43,17 +42,7 @@ function mockFetch(searchBody: unknown) {
 }
 
 function renderSearch(path = '/search') {
-  const history = createMemoryHistory();
-  history.set({ value: path, replace: true });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const result = render(() => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter history={history}>
-        <Route path="/search" component={Search} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
-  return { ...result, history };
+  return renderPage(path, '/search', Search, { toasts: false });
 }
 
 describe('Search', () => {

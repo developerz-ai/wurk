@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
-import { prefetch, useQuery } from '../query';
+import { useQueryClient } from '@tanstack/solid-query';
+import { prefetch, useQuery, useMutation } from '../query';
 import { processesQuery } from '../routeQueries';
 import { optimistic, type OptimisticContext } from '../optimistic';
-import { createMemo, createSignal, onMount, For, Show, Switch, Match, type JSX } from 'solid-js';
+import { createMemo, createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
 import { PageHeader } from '../components/PageHeader';
@@ -17,6 +18,7 @@ import { basePath } from '../basePath';
 import { getJSON, post } from '../http';
 import { notifyError } from '../toast';
 import Icon from '../components/Icon';
+import { ariaBool } from '../aria';
 
 interface Process {
   identity: string;
@@ -225,7 +227,7 @@ function QueueChips(props: { queues: string[]; open: boolean; onToggle: () => vo
         <button
           type="button"
           class="busy-queues__toggle"
-          aria-expanded={open()}
+          aria-expanded={ariaBool(open())}
           onClick={(e) => {
             e.stopPropagation();
             props.onToggle();
@@ -449,7 +451,7 @@ export default function Busy() {
   const qc = useQueryClient();
   const [selected, setSelected] = createSignal<string | null>(null);
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.busy')} — Wurk`;
   });
 
@@ -506,7 +508,7 @@ export default function Busy() {
     for (const g of hosts()) if (g.node) counts.set(g.node, (counts.get(g.node) ?? 0) + g.processes.length);
     return counts;
   });
-  const nodes = createMemo(() => [...nodeCounts().keys()].sort((a, b) => a.localeCompare(b)), undefined, {
+  const nodes = createMemo(() => [...nodeCounts().keys()].sort((a, b) => a.localeCompare(b)), {
     equals: (a, b) => a.length === b.length && a.every((n, i) => n === b[i]),
   });
   // A filter or grouping outlives the node it named only as long as that node
@@ -541,7 +543,7 @@ export default function Busy() {
   const hostByName = createMemo(() => new Map(hosts().map((g) => [g.key, g])));
   // A row a poll just dropped can be read once more before its card is
   // disposed; it keeps its last value for that read.
-  const latest = <T,>(read: () => T | undefined) => createMemo<T>((prev) => read() ?? prev, read() as T);
+  const latest = <T,>(read: () => T | undefined) => createMemo<T>((prev) => (read() ?? prev) as T);
   const card = (identity: string, hostname?: string) => {
     const proc = latest(() => procById().get(identity));
     const host = hostname ? latest(() => hostByName().get(hostname)) : undefined;
@@ -624,7 +626,7 @@ export default function Busy() {
                   <button
                     type="button"
                     class="chip"
-                    aria-pressed={nodeFilter() === null}
+                    aria-pressed={ariaBool(nodeFilter() === null)}
                     onClick={() => setNodeFilter(null)}
                   >
                     {t('busy.all_nodes')}
@@ -634,7 +636,7 @@ export default function Busy() {
                       <button
                         type="button"
                         class="chip"
-                        aria-pressed={nodeFilter() === node}
+                        aria-pressed={ariaBool(nodeFilter() === node)}
                         onClick={() => setNodeFilter(nodeFilter() === node ? null : node)}
                       >
                         <Icon name="server" /> {node} <span class="busy-nodes__count">{nodeCounts().get(node)}</span>

@@ -1,4 +1,3 @@
-import { A } from '@solidjs/router';
 import { For, Show } from 'solid-js';
 import { t } from '../i18n';
 import { NAV_PANES, paneLabel } from '../navPanes';
@@ -12,6 +11,7 @@ import Icon from './Icon';
 import { useQueryClient } from '@tanstack/solid-query';
 import { prefetchRoute } from '../routeQueries';
 import { preloadPage } from '../pageChunks';
+import { ariaBool } from '../aria';
 
 interface NavProps {
   open: boolean;
@@ -63,7 +63,7 @@ export default function Nav(props: NavProps) {
         />
       </Show>
       <nav
-        classList={{
+        class={{
           'wurk-nav': true,
           'wurk-nav--open': props.open,
           'wurk-nav--collapsed': props.collapsed,
@@ -83,9 +83,8 @@ export default function Nav(props: NavProps) {
         }}
       >
         <div class="nav-brand-wrap" style={{ padding: '1.25rem 1rem 0.75rem' }}>
-          <A
+          <a
             href="/"
-            end
             onClick={handleNavClick}
             aria-label={t('nav.home_label')}
             style={{
@@ -152,7 +151,7 @@ export default function Nav(props: NavProps) {
                 {connected() ? t('nav.status_active') : t('nav.status_inactive')}
               </span>
             </span>
-          </A>
+          </a>
         </div>
 
         <div style={{ height: '1px', background: 'var(--border)', margin: '0 1rem 0.5rem' }} />
@@ -161,19 +160,17 @@ export default function Nav(props: NavProps) {
           <For each={NAV_PANES}>
             {(link) => (
               <li>
-                <A
+                <a
                   href={link.to}
-                  end={link.end}
                   onClick={handleNavClick}
                   onPointerEnter={() => warm(link.to)}
                   onFocus={() => warm(link.to)}
                   title={paneLabel(link)}
                   class="wurk-navlink"
-                  activeClass="active"
                 >
                   <Icon name={link.icon} class="wurk-navlink__icon" />
                   <span class="nav-label">{paneLabel(link)}</span>
-                </A>
+                </a>
               </li>
             )}
           </For>
@@ -196,16 +193,15 @@ export default function Nav(props: NavProps) {
                     server-rendered view, or an iframe for bare tabs[]= tabs).
                     Registered index paths end in "/" ("locks/"); strip it so the
                     route param round-trips to the same tab. */}
-                <A
+                <a
                   href={`/ext/${tab.path.replace(/\/+$/, '')}`}
                   onClick={handleNavClick}
                   title={tab.name}
                   class="wurk-navlink"
-                  activeClass="active"
                 >
                   <Icon name="puzzle-piece" class="wurk-navlink__icon" />
                   <span class="nav-label">{tab.name}</span>
-                </A>
+                </a>
               </li>
             )}
           </For>
@@ -219,7 +215,7 @@ export default function Nav(props: NavProps) {
           onClick={() => props.onToggleCollapse()}
           class="nav-collapse-toggle"
           aria-label={props.collapsed ? t('nav.expand') : t('nav.collapse')}
-          aria-expanded={!props.collapsed}
+          aria-expanded={ariaBool(!props.collapsed)}
           title={props.collapsed ? t('nav.expand') : t('nav.collapse')}
           style={{
             display: 'flex',
@@ -276,8 +272,8 @@ export default function Nav(props: NavProps) {
 
       <style>{`
         .wurk-nav { width: var(--nav-width); transition: width var(--dur-page) var(--ease-emphasized); }
-        /* Base nav-item chrome (was an inline style function under React; Solid's
-           <A> toggles the .active class, so the active look lives in CSS now). */
+        /* Base nav-item chrome (was an inline style function under React; the
+           router marks the current link with data-active, so the active look lives in CSS). */
         .wurk-navlink {
           display: flex;
           align-items: center;
@@ -295,7 +291,7 @@ export default function Nav(props: NavProps) {
         }
         /* Text stays white for every item; the active one is marked by a subtle
            dark raised pill + hairline, not a bright white box. */
-        .wurk-navlink.active {
+        .wurk-navlink[data-active] {
           color: var(--accent);
           background: var(--surface-strong);
           box-shadow: inset 0 0 0 1px var(--border);
@@ -382,7 +378,7 @@ export default function Nav(props: NavProps) {
           /* The link/button never fills — the round glyph container carries the
              highlight instead of a boxy pill. */
           .wurk-nav--collapsed .wurk-navlink:hover,
-          .wurk-nav--collapsed .wurk-navlink.active {
+          .wurk-nav--collapsed .wurk-navlink[data-active] {
             background: transparent !important;
             box-shadow: none !important;
           }
@@ -390,7 +386,7 @@ export default function Nav(props: NavProps) {
             background: var(--surface-hover);
             color: var(--accent);
           }
-          .wurk-nav--collapsed .wurk-navlink.active .wurk-navlink__icon {
+          .wurk-nav--collapsed .wurk-navlink[data-active] .wurk-navlink__icon {
             background: var(--surface-strong);
             box-shadow: inset 0 0 0 1px var(--border);
             color: var(--accent);

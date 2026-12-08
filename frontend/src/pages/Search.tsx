@@ -1,5 +1,5 @@
 import { useQuery } from '../query';
-import { createEffect, createSignal, onCleanup, onMount, untrack, For, Show } from 'solid-js';
+import { createEffect, createSignal, onSettled, untrack, For, Show } from 'solid-js';
 import { useSearchParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { PageHeader } from '../components/PageHeader';
@@ -81,20 +81,22 @@ export default function Search() {
   const [input, setInput] = createSignal((sp.q as string) ?? '');
   const [term, setTerm] = createSignal(input().trim());
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.search')} — Wurk`;
   });
 
   // Debounce the raw input into the term that drives the query + URL, so a burst
   // of keystrokes issues one request against the final value, not one each.
-  createEffect(() => {
-    const next = input().trim();
-    const id = setTimeout(() => {
-      setTerm(next);
-      setSp({ q: next || undefined });
-    }, DEBOUNCE_MS);
-    onCleanup(() => clearTimeout(id));
-  });
+  createEffect(
+    () => input().trim(),
+    (next) => {
+      const id = setTimeout(() => {
+        setTerm(next);
+        setSp({ q: next || undefined });
+      }, DEBOUNCE_MS);
+      return () => clearTimeout(id);
+    },
+  );
 
   // Resync the field + results when the URL query changes on its own — back/
   // forward navigation or an external link drops a new ?q= that must drive the
@@ -102,13 +104,15 @@ export default function Search() {
   // input().trim() for our own writes, so compare (input untracked, so this only
   // reacts to sp.q) and adopt the URL value only when it actually diverges —
   // otherwise we'd clobber mid-typing text with its own trimmed form.
-  createEffect(() => {
-    const q = (sp.q as string) ?? '';
-    if (q !== untrack(() => input().trim())) {
-      setInput(q);
-      setTerm(q.trim());
-    }
-  });
+  createEffect(
+    () => (sp.q as string) ?? '',
+    (q) => {
+      if (q !== untrack(() => input().trim())) {
+        setInput(q);
+        setTerm(q.trim());
+      }
+    },
+  );
 
   const active = () => term().length >= MIN_CHARS;
 

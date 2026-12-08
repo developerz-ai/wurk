@@ -1,4 +1,4 @@
-import { createSignal, onMount, For, Show, Switch, Match } from 'solid-js';
+import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { Pagination } from '../components/Pagination';
 import { activatable } from '../components/activatable';
 import { ArgsValue } from '../components/ArgsValue';
@@ -53,7 +53,7 @@ export default function Scheduled() {
   const { single, bulk, all, sweep, swept } = useJobSetActions('scheduled');
   const pending = () => single.isPending || bulk.isPending || all.isPending || sweep.isPending;
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.scheduled')} — Wurk`;
   });
 

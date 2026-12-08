@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
 import type { ParentProps } from 'solid-js';
 import Nav from './components/Nav';
 import { ReadOnlyBanner } from './App';
 import Retries from './pages/Retries';
+import { renderPage } from './test-page';
+import { renderRouter } from './test-router-adapter';
 
 function client() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -31,17 +32,19 @@ describe('routing + nav', () => {
   }
 
   function renderApp() {
-    const history = createMemoryHistory();
-    history.set({ value: '/', replace: true });
-    return render(() => (
-      <QueryClientProvider client={client()}>
-        <MemoryRouter history={history} root={Shell}>
-          <Route path="/" component={() => <main>DASHBOARD PAGE</main>} />
-          <Route path="/queues" component={() => <main>QUEUES PAGE</main>} />
-          <Route path="/retries" component={() => <main>RETRIES PAGE</main>} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    ));
+    const qc = client();
+    return renderRouter({
+      routes: [
+        { path: '/', component: () => <main>DASHBOARD PAGE</main> },
+        { path: '/queues', component: () => <main>QUEUES PAGE</main> },
+        { path: '/retries', component: () => <main>RETRIES PAGE</main> },
+      ],
+      root: (props) => (
+        <QueryClientProvider client={qc}>
+          <Shell>{props.children}</Shell>
+        </QueryClientProvider>
+      ),
+    });
   }
 
   it('swaps the page and marks the nav link active on navigation', async () => {
@@ -56,7 +59,8 @@ describe('routing + nav', () => {
     fireEvent.click(queuesLink);
 
     expect(await screen.findByText('QUEUES PAGE')).toBeInTheDocument();
-    expect(queuesLink).toHaveClass('active');
+    expect(queuesLink).toHaveAttribute('data-active');
+    expect(dashLink).not.toHaveAttribute('data-active');
     expect(queuesLink).toHaveAttribute('aria-current', 'page');
     // The home link only matches "/" exactly, so it drops active off the root.
     expect(dashLink).not.toHaveAttribute('aria-current');
@@ -123,18 +127,8 @@ describe('Retries bulk-action flow', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   function renderRetries() {
-    const history = createMemoryHistory();
-    history.set({ value: '/retries', replace: true });
-    const qc = client();
-    const spy = vi.spyOn(qc, 'invalidateQueries');
-    render(() => (
-      <QueryClientProvider client={qc}>
-        <MemoryRouter history={history}>
-          <Route path="/retries" component={Retries} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    ));
-    return { spy };
+    const { client: qc } = renderPage('/retries', '/retries', Retries, { toasts: false });
+    return { spy: vi.spyOn(qc, 'invalidateQueries') };
   }
 
   it('selects a row and POSTs a bulk retry, then re-fetches the set', async () => {

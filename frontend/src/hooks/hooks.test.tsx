@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { flush } from 'solid-js';
 import { renderHook, waitFor } from '@solidjs/testing-library';
 import { useLocation } from '@solidjs/router';
 import { routerWrapper } from '../test-router-adapter';
@@ -31,10 +32,12 @@ describe('useSort', () => {
     expect(result.sorted().map((r) => r.name)).toEqual(['banana', 'apple', 'cherry']);
 
     result.toggle('n');
+    flush();
     expect(result.sort()).toEqual({ key: 'n', dir: 'asc' });
     expect(result.sorted().map((r) => r.n)).toEqual([1, 2, 10]); // numeric, not lexicographic
 
     result.toggle('n');
+    flush();
     expect(result.sort()).toEqual({ key: 'n', dir: 'desc' });
     expect(result.sorted().map((r) => r.n)).toEqual([10, 2, 1]);
   });
@@ -43,12 +46,17 @@ describe('useSort', () => {
     const { result } = renderHook(() => useSort(() => DATA, ACC));
 
     result.toggle('name');
+    flush();
     expect(result.sorted().map((r) => r.name)).toEqual(['apple', 'banana', 'cherry']);
 
     result.toggle('opt'); // asc: 3, 5, null
+
+    flush();
     expect(result.sorted().map((r) => r.opt)).toEqual([3, 5, null]);
 
     result.toggle('opt'); // desc: 5, 3, null — null stays last
+
+    flush();
     expect(result.sorted().map((r) => r.opt)).toEqual([5, 3, null]);
   });
 });
@@ -59,10 +67,12 @@ describe('useSelection', () => {
     expect(result.count()).toBe(0);
 
     result.toggle('a');
+    flush();
     expect(result.count()).toBe(1);
     expect(result.selected().has('a')).toBe(true);
 
     result.toggle('a');
+    flush();
     expect(result.count()).toBe(0);
   });
 
@@ -71,17 +81,23 @@ describe('useSelection', () => {
     const keys = ['a', 'b', 'c'];
 
     result.toggleAll(keys);
+    flush();
     expect(result.count()).toBe(3);
 
     result.toggleAll(keys); // all on → clear
+
+    flush();
     expect(result.count()).toBe(0);
 
     // Partial selection is not "all on", so toggleAll fills the rest in.
     result.toggle('a');
+    flush();
     result.toggleAll(keys);
+    flush();
     expect(result.count()).toBe(3);
 
     result.clear();
+    flush();
     expect(result.count()).toBe(0);
   });
 });

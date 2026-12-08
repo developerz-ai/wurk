@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 import { FilterBox } from './FilterBox';
 
 const DEBOUNCE_MS = 250;
@@ -27,6 +27,7 @@ describe('FilterBox', () => {
     fireEvent.input(input, { target: { value: 'ab' } });
     expect(onChange).not.toHaveBeenCalled();
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
 
     expect(onChange.mock.calls).toEqual([['ab']]);
   });
@@ -36,8 +37,11 @@ describe('FilterBox', () => {
     const { input, onChange, setValue } = renderBox('customer:1');
 
     setValue('');
+
+    flush();
     expect(input.value).toBe('');
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
 
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -47,10 +51,12 @@ describe('FilterBox', () => {
 
     fireEvent.input(input, { target: { value: 'ab' } });
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
     // The owner now holds 'ab'; the user is already past it.
     fireEvent.input(input, { target: { value: 'abc' } });
     expect(input.value).toBe('abc');
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
 
     expect(onChange.mock.calls).toEqual([['ab'], ['abc']]);
     expect(input.value).toBe('abc');
@@ -61,9 +67,12 @@ describe('FilterBox', () => {
 
     fireEvent.input(input, { target: { value: 'ab' } });
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
     setValue('');
+    flush();
     fireEvent.input(input, { target: { value: 'ab' } });
     vi.advanceTimersByTime(DEBOUNCE_MS);
+    flush();
 
     expect(onChange.mock.calls).toEqual([['ab'], ['ab']]);
   });

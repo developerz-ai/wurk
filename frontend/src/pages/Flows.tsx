@@ -1,6 +1,5 @@
 import { useQuery } from '../query';
-import { onMount, For, Switch, Match, Show } from 'solid-js';
-import { A } from '@solidjs/router';
+import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
 import { SortableTh } from '../components/SortableTh';
@@ -53,7 +52,7 @@ const SORT: Accessors<FlowRow> = {
 export default function Flows() {
   const [page, setPage] = usePageParam();
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.flows')} — Wurk`;
   });
 
@@ -116,9 +115,9 @@ export default function Flows() {
                         return (
                           <tr>
                             <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                              <A href={`/flows/${flow.fid}`} title={flow.fid}>
+                              <a href={`/flows/${flow.fid}`} title={flow.fid}>
                                 {truncate(flow.fid, 14)}
-                              </A>
+                              </a>
                             </td>
                             <td><FlowStateBadge state={flow.state} /></td>
                             <td>{formatNumber(flow.total)}</td>

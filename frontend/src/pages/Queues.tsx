@@ -1,8 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
-import { useQuery } from '../query';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useQuery, useMutation } from '../query';
 import { queuesQuery } from '../routeQueries';
 import { optimistic, statsPatch, type OptimisticContext, type Patch } from '../optimistic';
-import { createSignal, onMount, For, Show, Switch, Match } from 'solid-js';
+import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { useNavigate, useParams, useSearchParams } from '@solidjs/router';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
@@ -25,6 +25,7 @@ import { basePath } from '../basePath';
 import { getJSON, post } from '../http';
 import { notifyError } from '../toast';
 import Icon from '../components/Icon';
+import { ariaBool } from '../aria';
 
 interface QueueSummary {
   name: string;
@@ -153,7 +154,7 @@ function QueueJobs(props: { name: string }) {
                 type="button"
                 class="btn btn-sm btn-ghost"
                 style={{ 'margin-inline-start': 'auto' }}
-                aria-pressed={asc()}
+                aria-pressed={ariaBool(asc())}
                 onClick={toggleDirection}
               >
                 <Icon name={asc() ? 'arrow-up-short-wide' : 'arrow-down-wide-short'} />{' '}
@@ -245,7 +246,7 @@ export default function Queues() {
   const readOnly = () => meta.data?.read_only ?? false;
   const qc = useQueryClient();
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.queues')} — Wurk`;
   });
 

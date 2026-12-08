@@ -1,15 +1,15 @@
 [
-  { "to": "/", "labelKey": "nav.dashboard", "icon": "gauge-high", "end": true },
-  { "to": "/queues", "labelKey": "nav.queues", "icon": "layer-group", "end": false },
-  { "to": "/retries", "labelKey": "nav.retries", "icon": "rotate-right", "end": false },
-  { "to": "/scheduled", "labelKey": "nav.scheduled", "icon": "clock", "end": false },
-  { "to": "/dead", "labelKey": "nav.dead", "icon": "skull", "end": false },
-  { "to": "/busy", "labelKey": "nav.busy", "icon": "gears", "end": false },
-  { "to": "/batches", "labelKey": "nav.batches", "icon": "table-cells-large", "end": false },
-  { "to": "/flows", "labelKey": "nav.flows", "icon": "diagram-project", "end": false },
-  { "to": "/limiters", "labelKey": "nav.limiters", "icon": "gauge", "end": false },
-  { "to": "/cron", "labelKey": "nav.cron", "icon": "stopwatch", "end": false },
-  { "to": "/metrics", "labelKey": "nav.metrics", "icon": "chart-line", "end": false },
-  { "to": "/profiles", "labelKey": "nav.profiles", "icon": "fire", "end": false },
-  { "to": "/search", "labelKey": "nav.search", "icon": "magnifying-glass", "end": false }
+  { "to": "/", "labelKey": "nav.dashboard", "icon": "gauge-high" },
+  { "to": "/queues", "labelKey": "nav.queues", "icon": "layer-group" },
+  { "to": "/retries", "labelKey": "nav.retries", "icon": "rotate-right" },
+  { "to": "/scheduled", "labelKey": "nav.scheduled", "icon": "clock" },
+  { "to": "/dead", "labelKey": "nav.dead", "icon": "skull" },
+  { "to": "/busy", "labelKey": "nav.busy", "icon": "gears" },
+  { "to": "/batches", "labelKey": "nav.batches", "icon": "table-cells-large" },
+  { "to": "/flows", "labelKey": "nav.flows", "icon": "diagram-project" },
+  { "to": "/limiters", "labelKey": "nav.limiters", "icon": "gauge" },
+  { "to": "/cron", "labelKey": "nav.cron", "icon": "stopwatch" },
+  { "to": "/metrics", "labelKey": "nav.metrics", "icon": "chart-line" },
+  { "to": "/profiles", "labelKey": "nav.profiles", "icon": "fire" },
+  { "to": "/search", "labelKey": "nav.search", "icon": "magnifying-glass" }
 ]

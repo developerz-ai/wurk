@@ -1,7 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/solid-query';
-import { useQuery } from '../query';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useQuery, useMutation } from '../query';
 import { optimistic, type OptimisticContext } from '../optimistic';
-import { onMount, createSignal, For, Switch, Match, Show } from 'solid-js';
+import { onSettled, createSignal, For, Switch, Match, Show } from 'solid-js';
 import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
 import { PageHeader } from '../components/PageHeader';
@@ -48,7 +48,7 @@ export default function Cron() {
   const readOnly = () => meta.data?.read_only ?? false;
   const [historyLoop, setHistoryLoop] = createSignal<CronLoop | null>(null);
 
-  onMount(() => {
+  onSettled(() => {
     document.title = `${t('nav.cron')} — Wurk`;
   });
 

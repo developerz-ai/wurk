@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { flush } from 'solid-js';
 import { renderHook, waitFor, cleanup } from '@solidjs/testing-library';
 import { useSSE, __resetSSE, type StatsSnapshot } from './useSSE';
 
@@ -80,10 +81,13 @@ describe('useSSE', () => {
     const es = StubEventSource.instances[0];
 
     es.onopen?.();
+
+    flush();
     expect(result.connected()).toBe(true);
 
     es.readyState = 2;
     es.onerror?.();
+    flush();
     expect(result.connected()).toBe(false);
   });
 
@@ -94,12 +98,18 @@ describe('useSSE', () => {
     vi.useFakeTimers();
     const es = StubEventSource.instances[0];
     es.onopen?.();
+    flush();
 
     es.onerror?.(); // server ended the stream; browser is reconnecting
+
+    flush();
     vi.advanceTimersByTime(1000);
+    flush();
     expect(result.connected()).toBe(true);
     es.onopen?.();
+    flush();
     vi.advanceTimersByTime(10_000);
+    flush();
     expect(result.connected()).toBe(true);
     vi.useRealTimers();
   });
@@ -111,11 +121,16 @@ describe('useSSE', () => {
     vi.useFakeTimers();
     const es = StubEventSource.instances[0];
     es.onopen?.();
+    flush();
 
     es.onerror?.();
+
+    flush();
     vi.advanceTimersByTime(4999);
+    flush();
     expect(result.connected()).toBe(true);
     vi.advanceTimersByTime(1);
+    flush();
     expect(result.connected()).toBe(false);
     vi.useRealTimers();
   });
@@ -128,6 +143,7 @@ describe('useSSE', () => {
 
     const before = Date.now();
     es.emit('stats', { data: JSON.stringify(SNAPSHOT) });
+    flush();
     expect(result.stats()).toEqual(SNAPSHOT);
     // Stamped on the client clock, for consumers weighing it against a poll.
     expect(result.statsAt()).toBeGreaterThanOrEqual(before);
@@ -149,9 +165,11 @@ describe('useSSE', () => {
     await waitFor(() => expect(StubEventSource.instances).toHaveLength(1));
     const es = StubEventSource.instances[0];
     es.onopen?.();
+    flush();
     expect(result.connected()).toBe(true);
 
     cleanup();
+    flush();
     expect(es.closed).toBe(true);
     expect(result.connected()).toBe(false);
   });
@@ -197,6 +215,7 @@ describe('useSSE', () => {
 
       StubEventSource.instances[0].onerror?.();
       vi.advanceTimersByTime(60_000);
+      flush();
       expect(StubEventSource.instances).toHaveLength(1);
       expect(StubEventSource.instances[0].closed).toBe(false);
     });
@@ -214,22 +233,33 @@ describe('useSSE', () => {
 
       // First retry honours the server's `Retry-After: 3`, then doubles.
       fail(0);
+      flush();
       vi.advanceTimersByTime(2999);
+      flush();
       expect(StubEventSource.instances).toHaveLength(1);
       vi.advanceTimersByTime(1);
+      flush();
       expect(StubEventSource.instances).toHaveLength(2);
 
       fail(1);
+
+      flush();
       vi.advanceTimersByTime(5999);
+      flush();
       expect(StubEventSource.instances).toHaveLength(2);
       vi.advanceTimersByTime(1);
+      flush();
       expect(StubEventSource.instances).toHaveLength(3);
 
       StubEventSource.instances[2].onopen?.();
+
+      flush();
       expect(result.connected()).toBe(true);
       fail(2);
+      flush();
       expect(result.connected()).toBe(false);
       vi.advanceTimersByTime(3000);
+      flush();
       expect(StubEventSource.instances).toHaveLength(4);
     });
 
@@ -243,7 +273,9 @@ describe('useSSE', () => {
         const es = StubEventSource.instances[i];
         es.readyState = 2;
         es.onerror?.();
+        flush();
         vi.advanceTimersByTime(30_000);
+        flush();
         expect(StubEventSource.instances).toHaveLength(i + 2);
       }
     });
@@ -258,6 +290,7 @@ describe('useSSE', () => {
       StubEventSource.instances[0].onerror?.();
       dispose();
       vi.advanceTimersByTime(60_000);
+      flush();
       expect(StubEventSource.instances).toHaveLength(1);
     });
   });
