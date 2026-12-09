@@ -24,6 +24,7 @@
     "solid-js": "^2.0.5"
   },
   "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
     "@solidjs/testing-library": "1.0.0-rc.2",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
@@ -35,7 +36,6 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
-    "vite-plugin-solid": "3.0.0-next.27",
     "vitest": "^5.1.2"
   }
 }
