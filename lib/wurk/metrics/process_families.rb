@@ -3,7 +3,6 @@
 require_relative 'histogram'
 require_relative 'pool_registry'
 require_relative 'process_counters'
-require_relative 'cron'
 
 module Wurk
   module Metrics

@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require_relative '../../metrics/cron'
-
 module Wurk
   module SidekiqCron
     class Job

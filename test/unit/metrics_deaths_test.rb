@@ -12,10 +12,11 @@ class MetricsDeathsTest < Wurk::Test::UnitCase
   def setup
     super
     @pool = Wurk.configuration.redis_pool
+    clear_deaths
   end
 
   def teardown
-    @pool.with { |c| c.call('UNLINK', Wurk::Keys::STAT_DEATHS) }
+    clear_deaths
   ensure
     super
   end
@@ -89,6 +90,10 @@ class MetricsDeathsTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def clear_deaths
+    @pool.with { |c| c.call('UNLINK', Wurk::Keys::STAT_DEATHS) }
+  end
 
   def read
     Deaths.samples(@pool.with { |c| c.call('HGETALL', Wurk::Keys::STAT_DEATHS) })

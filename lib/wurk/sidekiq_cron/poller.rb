@@ -2,7 +2,6 @@
 
 require_relative '../component'
 require_relative '../timer_loop'
-require_relative '../metrics/cron'
 
 module Wurk
   module SidekiqCron

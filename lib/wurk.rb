@@ -72,7 +72,7 @@ Wurk::LazyLoader.register(
   Wurk::Metrics,
   Query: 'metrics/query', DashboardSeries: 'metrics/dashboard_series', Rollup: 'metrics/rollup',
   QueueRollup: 'metrics/queue_rollup', Flusher: 'metrics/flusher', Prometheus: 'metrics/prometheus',
-  Exposition: 'metrics/exposition', ProcessFamilies: 'metrics/process_families'
+  Exposition: 'metrics/exposition', ProcessFamilies: 'metrics/process_families', Cron: 'metrics/cron'
 )
 Wurk::LazyLoader.register(
   Wurk::Fetcher,
