@@ -72,12 +72,12 @@ class SentryInstallTest < Wurk::Test::UnitCase
       end
 
       config = Wurk::Configuration.new
-      Wurk::Sentry.install!(config) if ARGV.fetch(0) == 'before'
+      2.times { Wurk::Sentry.install!(config) } if ARGV.fetch(0) == 'before'
       Sentry.init do |sdk_config|
         sdk_config.dsn = 'http://k@localhost/1'
         sdk_config.rails.skippable_job_adapters = ['Host::QueueAdapter']
       end
-      Wurk::Sentry.install!(config)
+      2.times { Wurk::Sentry.install!(config) } if ARGV.fetch(0) == 'after'
       print Sentry.configuration.rails.skippable_job_adapters.join(',')
     RUBY
 
