@@ -1,18 +1,18 @@
 ---
 - entry: 'Quiet does not step the leader down; full shutdown does'
-  anchor: lib/wurk/launcher.rb#L136-L146
+  anchor: lib/wurk/launcher.rb#L134-L144
   fragment: |-
     @managers.each(&:quiet)
     @poller&.terminate
     # The cron poller is intentionally NOT terminated here: a TSTP-quieted
 
 - entry: 'Quiet does not step the leader down; full shutdown does'
-  anchor: lib/wurk/launcher.rb#L355-L367
+  anchor: lib/wurk/launcher.rb#L353-L365
   fragment: |-
     teardown_step('leader') { @leader&.stop }
 
 - entry: 'Quiet does not step the leader down; full shutdown does'
-  anchor: lib/wurk/leader.rb#L190-L200
+  anchor: lib/wurk/leader.rb#L191-L201
   fragment: |-
     return unless thread.nil? || thread.join(TimerLoop::JOIN_TIMEOUT)
     @mutex.synchronize { @thread = nil }
@@ -126,7 +126,7 @@
     @token = redis_call { |c| next_token(c) }
 
 - entry: '`Leader#token` exposes a fencing token Ent deliberately omits'
-  anchor: lib/wurk/leader.rb#L330-L333
+  anchor: lib/wurk/leader.rb#L331-L334
   fragment: |-
     acquire
     rescue StandardError => e

@@ -105,13 +105,11 @@ module Wurk
     #      together makes one keyspace pass; a swarm child's SIGKILLed sibling
     #      is recovered by the parent, not by this sweep.
     #   5. write the `config.periodic` registrations (Ent registers loops on
-    #      startup), then start the periodic loops. None of them ticks at
-    #      zero — TimerLoop#run waits an interval before its first yield,
-    #      Scheduled::Poller waits INITIAL_WAIT, and Leader waits
-    #      DEFAULT_INITIAL_WAIT — so starting them last costs a few thread
-    #      spawns and nothing else. Both leader-
-    #      gated pollers are also safe to start before leadership settles: a
-    #      non-leader tick just returns early.
+    #      startup), then start the periodic loops. Native sidekiq-cron can
+    #      wake immediately when leadership is acquired; other TimerLoop
+    #      consumers retain their first interval, Scheduled::Poller waits
+    #      INITIAL_WAIT, and Leader waits DEFAULT_INITIAL_WAIT. Both cron
+    #      pollers still gate every tick on leadership.
     #   6. start the health probe server LAST so the listener doesn't
     #      accept k8s probes until the rest of the launcher is up.
     #
@@ -593,7 +591,8 @@ module Wurk
         ttl: @config[:leader_ttl] || Wurk::Leader::DEFAULT_TTL,
         renew_interval: @config[:leader_renew_interval] || Wurk::Leader::DEFAULT_RENEW_INTERVAL,
         follower_interval: @config[:leader_follower_interval] || Wurk::Leader::DEFAULT_FOLLOWER_INTERVAL,
-        initial_wait: @config[:leader_initial_wait] || Wurk::Leader::DEFAULT_INITIAL_WAIT
+        initial_wait: @config[:leader_initial_wait] || Wurk::Leader::DEFAULT_INITIAL_WAIT,
+        on_acquired: @sidekiq_cron_poller && -> { @sidekiq_cron_poller.leadership_gained }
       )
     end
 

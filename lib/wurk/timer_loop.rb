@@ -25,13 +25,13 @@ module Wurk
     def initialize(interval)
       @interval = interval
       @done = false
+      @pending_wake = false
       @mutex = ::Mutex.new
       @sleeper = ::ConditionVariable.new
     end
 
-    # Waits one interval, then yields repeatedly (waiting between calls)
-    # until #terminate is called. Matches the existing components' "don't
-    # tick immediately on boot" behavior.
+    # Waits between calls until #terminate, unless an explicit wake is
+    # pending. Components that never wake retain their delayed first tick.
     def run
       wait
       until @done
@@ -43,6 +43,7 @@ module Wurk
     def terminate
       @mutex.synchronize do
         @done = true
+        @pending_wake = false
         @sleeper.signal
       end
     end
@@ -54,9 +55,20 @@ module Wurk
       @mutex.synchronize { @done = false }
     end
 
+    # Remember the wake even when the loop is between its tick and wait.
+    def wake
+      @mutex.synchronize do
+        return if @done
+
+        @pending_wake = true
+        @sleeper.signal
+      end
+    end
+
     def wait
       @mutex.synchronize do
-        @sleeper.wait(@mutex, @interval) unless @done
+        @sleeper.wait(@mutex, @interval) unless @done || @pending_wake
+        @pending_wake = false
       end
     end
   end

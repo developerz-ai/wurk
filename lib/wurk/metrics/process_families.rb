@@ -33,6 +33,7 @@ module Wurk
         def render(out, swarm: nil)
           counters(out)
           scheduler(out)
+          cron(out)
           redis_pools(out)
           job_durations(out)
           swarm_restarts(out, swarm) if swarm
@@ -55,6 +56,24 @@ module Wurk
           promoted = ProcessCounters.labelled(:scheduler_promoted)
           family(out, 'wurk_scheduler_promoted_total', 'Jobs this process promoted from the retry and schedule sets.',
                  'counter', Scheduled::SETS.map { |set| [{ 'set' => set }, promoted.fetch(set, 0)] })
+        end
+
+        def cron(out)
+          scheduler = Cron::SCHEDULER
+          outcomes = Cron::OUTCOMES.map do |outcome|
+            [{ 'scheduler' => scheduler, 'outcome' => outcome },
+             ProcessCounters.value([:cron_enqueue_outcomes, [scheduler, outcome]])]
+          end
+          family(out, 'wurk_cron_enqueue_outcomes_total',
+                 'Cron enqueue API decisions in this process; acceptance is not durable delivery.', 'counter', outcomes)
+          errors = Cron::PHASES.map do |phase|
+            [{ 'scheduler' => scheduler, 'phase' => phase }, ProcessCounters.value([:cron_errors, [scheduler, phase]])]
+          end
+          family(out, 'wurk_cron_errors_total', 'Cron errors in this process; push acceptance may be unknown.',
+                 'counter', errors)
+          family(out, 'wurk_cron_missed_grace_total',
+                 'Missed-slot observations suppressing repeats of the last observed miss per entry.',
+                 'counter', [[{ 'scheduler' => scheduler }, ProcessCounters.value([:cron_missed_grace, scheduler])]])
         end
 
         def redis_pools(out)
