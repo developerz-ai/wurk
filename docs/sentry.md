@@ -6,8 +6,10 @@ event to the job that produced it, and reports each failing job **once** rather
 than once per retry.
 
 It is opt-in and inert by default. `sentry-ruby` is **not** a runtime dependency
-of the gem — every call site is guarded, so loading this file in an app without
-sentry-ruby (or before `Sentry.init` has run) does nothing.
+of the gem. `require "wurk/sentry"` does not load or initialize the SDK. Explicit
+`install!` loads `sentry-ruby` when available to register its configuration hooks;
+a missing optional SDK remains inert, while an SDK dependency/load failure raises.
+Reporting stays disabled until the host calls `Sentry.init`.
 
 ---
 
@@ -257,6 +259,11 @@ The first two are retry signals, and `install!` excludes them. The `NameError` i
 real failure, so it is reported once per attempt. To hear it once, fix or discard
 the job; excluding `NameError` would hide it everywhere else in the app too.
 
+For wrapped Active Job payloads, Wurk names the transaction after the wrapped job
+class. When sentry-rails is present, `install!` adds the Wurk and Sidekiq adapters
+to its Active Job exclusion list so Wurk owns retry-aware reporting for those
+jobs. The host application's existing adapter exclusions are preserved.
+
 A process that never calls `install!` (the web process, or a `Sentry.init` that
 runs before Wurk's initializer) can exclude the same signals itself:
 
@@ -404,7 +411,10 @@ Issue history stays grouped per job class — only the transaction prefix change
 **No events at all.** Check `Wurk::Sentry.enabled?` inside a job: it is `false`
 until `Sentry.init` has run. Initializer order matters — `Sentry.init` must
 happen before the first job runs, not before `install!` (the guard is evaluated
-per call, not at install time).
+per call, not at install time). `install!` preserves the host's exception and
+adapter exclusions after each SDK initialization, including when sentry-rails
+adds its configuration between installation and `Sentry.init`. Load sentry-rails
+before `Sentry.init`, as its configuration is constructed during that call.
 
 **Events, but no `wurk` context.** Something is capturing the exception before
 the middleware — usually an `ActiveJob` `rescue_from`, or `sentry-rails`

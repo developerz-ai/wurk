@@ -69,6 +69,16 @@ class SentryMiddlewareTest < Wurk::Test::UnitCase
     assert_equal 'Wurk/MyJob', FakeSentry.last_scope.transaction_name
   end
 
+  def test_names_a_wrapped_terminal_job_without_capturing_arguments
+    wrapped = terminal_job('class' => 'Wurk::ActiveJob::Wrapper', 'wrapped' => 'GenerateReportJob')
+
+    assert_raises_boom(wrapped)
+
+    assert_equal 'Wurk/GenerateReportJob', FakeSentry.last_scope.transaction_name
+    assert_equal 1, FakeSentry.captured.size
+    refute_includes FakeSentry.last_scope.contexts[:wurk].keys, 'args'
+  end
+
   def test_transaction_source_is_task
     run_job(job) { :ok }
 

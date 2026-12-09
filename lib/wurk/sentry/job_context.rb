@@ -27,7 +27,7 @@ module Wurk
       end
 
       def transaction_name(job)
-        "#{TRANSACTION_PREFIX}#{job['class']}"
+        "#{TRANSACTION_PREFIX}#{job['wrapped'] || job['class']}"
       end
 
       def tags(job, queue)
