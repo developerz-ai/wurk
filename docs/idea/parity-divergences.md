@@ -670,13 +670,13 @@ resetting it.
 **Wurk:** quiet is cluster-global and one-way, signalled with `TSTP`
 (`lib/wurk/swarm.rb:224-231`, `lib/wurk/api/swarm.rb:37`
 `QUIET_SIGNAL = 'TSTP'`, `lib/wurk/cli.rb:66-68`). `Launcher#quiet`
-(`lib/wurk/launcher.rb:136-146`) quiets every manager and the scheduled
+(`lib/wurk/launcher.rb:134-144`) quiets every manager and the scheduled
 poller, deliberately leaves the cron poller running, and never touches
 `@leader` — the renewal loop keeps renewing the lock every 15s while held
-(`lib/wurk/leader.rb:190-200`) straight through a quiet. Leadership ends only
+(`lib/wurk/leader.rb:191-201`) straight through a quiet. Leadership ends only
 on full shutdown: `Launcher#stop` → `release_components` →
-`redis_teardown_steps` (`lib/wurk/launcher.rb:355-367`, `@leader&.stop`)
-→ `Leader#stop` (`lib/wurk/leader.rb:190-200`), which joins the campaign
+`redis_teardown_steps` (`lib/wurk/launcher.rb:353-365`, `@leader&.stop`)
+→ `Leader#stop` (`lib/wurk/leader.rb:191-201`), which joins the campaign
 thread and then CAS-releases `dear-leader`.
 
 **Spec:** Ent §6.2 steps the leader down immediately on USR1 quiet (since
@@ -691,13 +691,13 @@ leader still enqueues), which enqueues only under the single cluster leader —
 keeping the renewal makes `leader?` stay truthful on the quieted process
 instead of evicting and re-campaigning through every quiet. The failure Ent's
 2.2.3 change guards is covered anyway: a leader that cannot renew steps down
-on campaign loss or campaign error (`lib/wurk/leader.rb:190-200,281-286`). Full
+on campaign loss or campaign error (`lib/wurk/leader.rb:191-201,281-286`). Full
 shutdown releases the lock deliberately, periodic loops stopped before the
 CAS release, rather than waiting out the TTL.
 
-**Anchor:** `lib/wurk/launcher.rb:136-146` (`#quiet`),
-`lib/wurk/launcher.rb:355-367` (`#redis_teardown_steps`),
-`lib/wurk/leader.rb:190-200` (`#stop` join + release); pinned by
+**Anchor:** `lib/wurk/launcher.rb:134-144` (`#quiet`),
+`lib/wurk/launcher.rb:353-365` (`#redis_teardown_steps`),
+`lib/wurk/leader.rb:191-201` (`#stop` join + release); pinned by
 `test/unit/launcher_test.rb` (`test_quiet_does_not_terminate_periodic_poller`,
 `test_quiet_does_not_stop_the_cluster_leader`,
 `test_stop_stops_the_cluster_leader`).
@@ -1555,7 +1555,7 @@ unchanged, and the readers are new methods.
 and stores the result on `#token` (`lib/wurk/leader.rb:120`, key constant at
 `lib/wurk/leader.rb:40`), so a new leader's token is strictly greater than
 every prior leader's; a re-gain after a step-down pulls a fresh token and
-re-fires `:leader` (`lib/wurk/leader.rb:330-333`).
+re-fires `:leader` (`lib/wurk/leader.rb:331-334`).
 
 **Spec:** Ent §6 — the lock is best-effort coordination, not a strict mutex,
 and "*no fencing tokens exposed to the user*"
@@ -1569,7 +1569,7 @@ transitions only, never on renewals, so behavior that worked before is
 unchanged.
 
 **Anchor:** `lib/wurk/leader.rb:40`, `lib/wurk/leader.rb:120`,
-`lib/wurk/leader.rb:330-333`; Ent §6 ([Ent §6 Leader Election — best-effort lock, no user fencing token](../target/sidekiq-ent.md#6-leader-election)).
+`lib/wurk/leader.rb:331-334`; Ent §6 ([Ent §6 Leader Election — best-effort lock, no user fencing token](../target/sidekiq-ent.md#6-leader-election)).
 
 ## `Sidekiq::Web` outside Rails serves Wurk's SPA dashboard, not upstream's ERB pages
 
