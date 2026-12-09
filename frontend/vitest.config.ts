@@ -1,10 +1,10 @@
 import { defineConfig } from 'vitest/config';
-import solid from 'vite-plugin-solid';
+import solid from '@solidjs/vite-plugin';
 
 // Dedicated test config — kept out of vite.config.ts so the build's
 // manifest-generator plugin (apply: "build") never runs under the test runner.
 //
-// SolidJS compiles JSX at build time via vite-plugin-solid; the same plugin
+// SolidJS compiles JSX at build time via @solidjs/vite-plugin; the same plugin
 // runs here so component tests exercise the real compiled reactive output.
 // `conditions: ['development', 'browser']` pins Solid's dev build (dev warnings
 // + client render) the way @solidjs/testing-library expects.
