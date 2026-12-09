@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../../metrics/cron'
+
 module Wurk
   module SidekiqCron
     class Job
@@ -18,6 +20,20 @@ module Wurk
 
           added = redis { |conn| conn.zadd(job_enqueued_key, slot.to_f.to_s, slot.iso8601) }
           [true, 1].include?(added)
+        end
+
+        # Observation never claims a slot: an earlier in-grace probe must
+        # retain sidekiq-cron's existing behavior after a clock adjustment.
+        def missed_slot(time)
+          return unless enabled?
+
+          grace = SidekiqCron.configuration.reschedule_grace_period.to_i
+          slot = recent_slot(time)
+          return unless slot && time.to_i - slot.to_i > grace
+          return if @last_enqueue_time && @last_enqueue_time.to_i >= slot.to_i
+          return if redis { |conn| conn.zscore(job_enqueued_key, slot.iso8601) }
+
+          slot
         end
 
         def remove_previous_enqueues(time)
@@ -44,6 +60,7 @@ module Wurk
         def skip_unknown_class
           message = "[sidekiq-cron] class #{@klass} is not defined in this process entry=#{@name} " \
                     'occurrence skipped; retire the entry to stop the reports'
+          Wurk::Metrics::Cron.outcome('unknown_class')
           ::Sidekiq.logger.warn(message)
 
           key = [@namespace, @name]
@@ -57,17 +74,15 @@ module Wurk
 
         def enqueue!(time = ::Time.now.utc)
           @last_enqueue_time = time
-          klass_const = constantize(@klass.to_s)
-          jid = if klass_const.nil?
-                  ::Sidekiq::Client.push(@active_job ? active_job_message : sidekiq_worker_message)
-                elsif is_active_job?(klass_const)
-                  provider_job_id(enqueue_active_job(klass_const))
-                else
-                  enqueue_sidekiq_worker(klass_const)
-                end
-          save_last_enqueue_time
-          add_jid_history(jid)
-          ::Sidekiq.logger.debug { "enqueued #{@name}: #{@message}" }
+          jid = push_with_observation
+          Wurk::Metrics::Cron.outcome(jid.nil? ? 'refused' : 'accepted')
+          context = "[sidekiq-cron] entry=#{@name.inspect} namespace=#{@namespace.inspect}"
+          if jid.nil?
+            ::Sidekiq.logger.warn("#{context} enqueue refused; no JID returned")
+          else
+            ::Sidekiq.logger.debug { "#{context} enqueue accepted" }
+          end
+          persist_attempt(jid)
           jid
         end
 
@@ -140,6 +155,28 @@ module Wurk
 
         private
 
+        def push_with_observation
+          klass_const = constantize(@klass.to_s)
+          if klass_const.nil?
+            ::Sidekiq::Client.push(@active_job ? active_job_message : sidekiq_worker_message)
+          elsif is_active_job?(klass_const)
+            provider_job_id(enqueue_active_job(klass_const))
+          else
+            enqueue_sidekiq_worker(klass_const)
+          end
+        rescue StandardError
+          Wurk::Metrics::Cron.error('push')
+          raise
+        end
+
+        def persist_attempt(jid)
+          save_last_enqueue_time
+          add_jid_history(jid)
+        rescue StandardError
+          Wurk::Metrics::Cron.error('bookkeeping')
+          raise
+        end
+
         def active_job_setting(own, setting, fallback = '')
           return own.to_s unless own.to_s.empty?
           return fallback unless defined?(::ActiveJob::Base) && ::ActiveJob::Base.respond_to?(setting)
@@ -155,9 +192,13 @@ module Wurk
         # The newest occurrence, or nil when it is older than the grace period
         # (the gem's `past_scheduled_time?`). Measured to the newest one only, so
         # the search never needs to look back further than the grace.
+        def recent_slot(time)
+          schedule.previous_time(time, SidekiqCron.configuration.reschedule_grace_period.to_i + 60)
+        end
+
         def due_slot(time)
           grace = SidekiqCron.configuration.reschedule_grace_period.to_i
-          slot = schedule.previous_time(time, grace + 60)
+          slot = recent_slot(time)
           slot if slot && time.to_i - slot.to_i <= grace
         end
       end

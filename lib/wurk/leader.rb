@@ -43,9 +43,9 @@ module Wurk
     DEFAULT_FOLLOWER_INTERVAL = 60
     # Delay before the campaign's first `SET NX EX`, so a booting process
     # spends its opening Redis round trips on fetching jobs rather than on a
-    # leadership CAS. Every leader-gated consumer (cron, both rollups,
-    # history) waits out a 30-60s interval before its own first tick, so
-    # nothing observes the gap. Tune with `config[:leader_initial_wait]`;
+    # leadership CAS. Native sidekiq-cron wakes on acquisition so the next
+    # polling interval cannot push a due occurrence past its grace.
+    # Tune with `config[:leader_initial_wait]`;
     # 0 campaigns immediately.
     DEFAULT_INITIAL_WAIT = 1
     # Followers spread out over this many seconds past the lease's end, so a
@@ -76,8 +76,9 @@ module Wurk
                    renew_interval: DEFAULT_RENEW_INTERVAL,
                    follower_interval: DEFAULT_FOLLOWER_INTERVAL,
                    initial_wait: DEFAULT_INITIAL_WAIT,
-                   pool: nil, owner: nil)
+                   pool: nil, owner: nil, on_acquired: nil)
       @config = config
+      @on_acquired = on_acquired
       @key = key
       @ttl = ttl
       @renew_interval = renew_interval
@@ -85,8 +86,7 @@ module Wurk
       @initial_wait = initial_wait.to_f
       @pool = pool
       @owner = owner || cluster_identity
-      @held = false
-      @token = nil
+      step_down
       @lease_remaining = nil
       @campaign_failed = false
       @thread = nil
@@ -118,6 +118,7 @@ module Wurk
       if transition == :gained
         Metrics::ProcessCounters.increment(:leader_acquired)
         @token = redis_call { |c| next_token(c) }
+        invoke_hook(@on_acquired) if @on_acquired
         dispatch_leader_event
       end
       true

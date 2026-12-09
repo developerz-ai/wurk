@@ -402,17 +402,21 @@ or `args` keeps a hand-disabled entry disabled. `load_from_hash!` deletes the
 `source: schedule` entries the hash no longer names, as the gem does; an entry
 created at runtime (`source: dynamic`) is kept.
 
-**Exactly once.** The poller runs in every process and only the cluster leader's
-ticks do anything (`dear-leader`, like the loops). The guarantee is the gem's
-own: before pushing, a poller `ZADD`s the occurrence to the entry's `:enqueued`
-set, and only the one that added it pushes. The native code adds the same
-member the gem does, so during a rollout where old pods run the gem's poller
-and new pods run this one, each occurrence is still pushed once.
+**One claim per occurrence.** The poller runs in every process. The native
+poller wakes on lease acquisition and checks leadership again before scanning
+for due entries. Before pushing, a poller adds the occurrence to the entry's
+`:enqueued` set with `ZADD`. Only the poller that adds the member attempts the
+push. Native and gem pollers use the same member during a mixed rollout.
 `test/ecosystem/sidekiq-cron/interop.rb` runs the real gem and the native code
 against one Redis in CI: status set through either is seen by the other, both
 compute the same occurrence for every schedule shape tested (zones with and
 without DST, both 2026 US clock changes), and both pollers ticking through one
 minute push one job.
+
+A nil JID records a refused push. A refusal or push error leaves the slot
+claimed. The poller also reports recently expired, unclaimed occurrences it
+observes beyond the configured grace period. These observations are local to
+the polling process and do not trigger a backfill.
 
 **An unloadable class is skipped, not pushed.** The same guard applies to native
 sidekiq-cron entries: if the class named by a fired entry cannot be loaded in the
