@@ -6,8 +6,10 @@ event to the job that produced it, and reports each failing job **once** rather
 than once per retry.
 
 It is opt-in and inert by default. `sentry-ruby` is **not** a runtime dependency
-of the gem — every call site is guarded, so loading this file in an app without
-sentry-ruby (or before `Sentry.init` has run) does nothing.
+of the gem. `require "wurk/sentry"` does not load or initialize the SDK. Explicit
+`install!` loads `sentry-ruby` when available to register its configuration hooks;
+a missing optional SDK remains inert, while an SDK dependency/load failure raises.
+Reporting stays disabled until the host calls `Sentry.init`.
 
 ---
 
@@ -409,7 +411,10 @@ Issue history stays grouped per job class — only the transaction prefix change
 **No events at all.** Check `Wurk::Sentry.enabled?` inside a job: it is `false`
 until `Sentry.init` has run. Initializer order matters — `Sentry.init` must
 happen before the first job runs, not before `install!` (the guard is evaluated
-per call, not at install time).
+per call, not at install time). `install!` preserves the host's exception and
+adapter exclusions after each SDK initialization, including when sentry-rails
+adds its configuration between installation and `Sentry.init`. Load sentry-rails
+before `Sentry.init`, as its configuration is constructed during that call.
 
 **Events, but no `wurk` context.** Something is capturing the exception before
 the middleware — usually an `ActiveJob` `rescue_from`, or `sentry-rails`

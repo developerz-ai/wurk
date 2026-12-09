@@ -58,6 +58,56 @@ class SentryInstallTest < Wurk::Test::UnitCase
     assert_equal 'true', out
   end
 
+  def test_install_before_sdk_load_preserves_exclusions_after_init
+    script = <<~RUBY
+      require 'wurk/sentry'
+      raise 'require must remain opt-in' if defined?(::Sentry)
+      Wurk::Sentry.install!(Wurk::Configuration.new)
+      require 'sentry-ruby'
+      Sentry.init do |config|
+        config.dsn = 'http://k@localhost/1'
+        config.background_worker_threads = 0
+        config.auto_session_tracking = false
+        config.excluded_exceptions = ['Host::IgnoredError']
+      end
+      signals = [Wurk::JobRetry::Handled.new, Wurk::JobRetry::Skip.new, Wurk::Shutdown.new]
+      print signals.map { |error| Sentry.configuration.exception_class_allowed?(error) }.inspect,
+            Sentry.configuration.exception_class_allowed?(RuntimeError.new),
+            Sentry.configuration.excluded_exceptions.include?('Host::IgnoredError')
+    RUBY
+    out, status = Open3.capture2e({ 'COVERAGE' => nil }, 'bundle', 'exec', 'ruby', '-Ilib', '-e', script)
+
+    assert_predicate status, :success?, out
+    assert_equal '[false, false, false]truetrue', out
+  end
+
+  def test_install_survives_a_later_rails_configuration_and_reinitialization
+    script = <<~RUBY
+      require 'sentry-ruby'
+      require 'wurk/sentry'
+      Sentry.init { |config| config.background_worker_threads = 0 }
+      2.times { Wurk::Sentry.install!(Wurk::Configuration.new) }
+      Sentry.close
+      # sentry-rails adds its configuration after SDK load through this hook.
+      class Sentry::Configuration
+        attr_reader :rails
+        after(:initialize) { @rails = Struct.new(:skippable_job_adapters).new([]) }
+      end
+      Sentry.init do |config|
+        config.background_worker_threads = 0
+        config.excluded_exceptions = ['Host::IgnoredError']
+        config.rails.skippable_job_adapters = ['Host::QueueAdapter']
+      end
+      print Sentry.configuration.rails.skippable_job_adapters.join(','),
+            Wurk::Sentry::CONTROL_FLOW_ERRORS.all? { |name| Sentry.configuration.excluded_exceptions.include?(name) }
+    RUBY
+    out, status = Open3.capture2e({ 'COVERAGE' => nil }, 'bundle', 'exec', 'ruby', '-Ilib', '-e', script)
+
+    assert_predicate status, :success?, out
+    assert_equal 'Host::QueueAdapter,ActiveJob::QueueAdapters::WurkAdapter,ActiveJob::QueueAdapters::SidekiqAdaptertrue',
+                 out
+  end
+
   def test_adds_wurk_adapters_without_replacing_host_exclusions
     script = <<~RUBY
       require 'sentry-ruby'
@@ -111,6 +161,71 @@ class SentryInstallTest < Wurk::Test::UnitCase
 
     assert_predicate status, :success?, out
     assert_equal '[false, false, false]true', out
+  end
+
+  def test_optional_sdk_absence_is_inert_but_an_internal_load_error_escapes
+    script = <<~RUBY
+      require 'wurk/sentry'
+      original_require = Kernel.instance_method(:require)
+      Kernel.define_method(:require) do |path|
+        if path == 'sentry-ruby'
+          error = LoadError.new('synthetic SDK load failure')
+          missing_path = ARGV.fetch(0)
+          error.define_singleton_method(:path) { missing_path }
+          raise error
+        end
+        original_require.bind_call(self, path)
+      end
+      begin
+        Wurk::Sentry.install!(Wurk::Configuration.new)
+        print 'installed:', Wurk::Sentry.enabled? ? 'enabled' : 'inert'
+      rescue LoadError => error
+        print 'failed:', error.path
+      end
+    RUBY
+    { 'sentry-ruby' => 'installed:inert',
+      'sentry/sdk_dependency' => 'failed:sentry/sdk_dependency' }.each do |path, expected|
+      out, status = Open3.capture2e({ 'COVERAGE' => nil }, 'bundle', 'exec', 'ruby', '-Ilib', '-e', script, path)
+
+      assert_predicate status, :success?, out
+      assert_equal expected, out
+    end
+  end
+
+  def test_repeated_install_keeps_one_sdk_configuration_hook
+    script = <<~RUBY
+      require 'sentry-ruby'
+      require 'wurk/sentry'
+      hooks = Sentry::Configuration.callbacks[:configured][:after]
+      before = hooks.length
+      config = Wurk::Configuration.new
+      3.times { Wurk::Sentry.install!(config) }
+      Sentry.init { |sdk_config| sdk_config.background_worker_threads = 0 }
+      2.times { Wurk::Sentry.install!(config) }
+      print hooks.length - before
+    RUBY
+    out, status = Open3.capture2e({ 'COVERAGE' => nil }, 'bundle', 'exec', 'ruby', '-Ilib', '-e', script)
+
+    assert_predicate status, :success?, out
+    assert_equal '1', out
+  end
+
+  def test_fake_sdk_fixture_restores_an_already_loaded_sdk_constant
+    base = Class.new do
+      def setup; end
+      def teardown; end
+    end
+    fixture = Class.new(base) { include SentryConstantSwap }.new
+    sdk = Module.new
+    with_sentry_constant(sdk) do
+      fixture.setup
+
+      assert_same FakeSentry, ::Sentry
+      fixture.teardown
+
+      assert Object.const_defined?(:Sentry), 'the fixture must preserve a preexisting SDK'
+      assert_same sdk, ::Sentry
+    end
   end
 
   def test_excluded_exceptions_is_frozen
@@ -177,34 +292,23 @@ class SentryInstallTest < Wurk::Test::UnitCase
   # =====================================================================
 
   def test_disabled_when_sentry_ruby_is_absent
-    refute_predicate Wurk::Sentry, :enabled?
+    with_sentry_constant(nil) { refute_predicate Wurk::Sentry, :enabled? }
   end
 
   def test_disabled_when_a_foreign_sentry_constant_exists
-    # A `Sentry` constant that isn't the SDK must not be mistaken for one.
-    Object.const_set(:Sentry, Module.new)
-
-    refute_predicate Wurk::Sentry, :enabled?
-  ensure
-    Object.send(:remove_const, :Sentry)
+    with_sentry_constant(Module.new) { refute_predicate Wurk::Sentry, :enabled? }
   end
 
   def test_disabled_before_sentry_init_runs
     FakeSentry.reset!(initialized: false)
-    Object.const_set(:Sentry, FakeSentry)
 
-    refute_predicate Wurk::Sentry, :enabled?
-  ensure
-    Object.send(:remove_const, :Sentry)
+    with_sentry_constant(FakeSentry) { refute_predicate Wurk::Sentry, :enabled? }
   end
 
   def test_enabled_once_sentry_is_initialized
     FakeSentry.reset!
-    Object.const_set(:Sentry, FakeSentry)
 
-    assert_predicate Wurk::Sentry, :enabled?
-  ensure
-    Object.send(:remove_const, :Sentry)
+    with_sentry_constant(FakeSentry) { assert_predicate Wurk::Sentry, :enabled? }
   end
 
   # =====================================================================
@@ -234,5 +338,17 @@ class SentryInstallTest < Wurk::Test::UnitCase
 
     assert_predicate status, :success?, out
     assert_equal 'RedisClient::CommandErrorRedisClient::ReadOnlyError', out
+  end
+
+  private
+
+  def with_sentry_constant(replacement)
+    previous = Object.const_get(:Sentry) if Object.const_defined?(:Sentry)
+    Object.send(:remove_const, :Sentry) if Object.const_defined?(:Sentry)
+    Object.const_set(:Sentry, replacement) unless replacement.nil?
+    yield
+  ensure
+    Object.send(:remove_const, :Sentry) if Object.const_defined?(:Sentry)
+    Object.const_set(:Sentry, previous) if previous
   end
 end

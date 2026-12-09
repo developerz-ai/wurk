@@ -22,9 +22,9 @@ module Wurk
   # (The `ecosystem/sidekiq-shim/` git source is the escape hatch for gems
   # you must keep; see docs/sentry.md.)
   #
-  # `sentry-ruby` is **not** a runtime dependency — it is never required here,
-  # and every call site is guarded by {enabled?}. Loading this file in an app
-  # without sentry-ruby, or before `Sentry.init` has run, is a no-op.
+  # `sentry-ruby` is **not** a runtime dependency. Loading this file does not
+  # load the SDK; explicit {install!} loads it when available so configuration
+  # hooks survive initializer order. Reporting stays inert until `Sentry.init`.
   #
   # See docs/sentry.md.
   module Sentry
@@ -66,11 +66,11 @@ module Wurk
       def install!(config = Wurk.configuration, filter_transport_errors: true, filtered_error_classes: nil,
                    report_after_attempts: nil)
         validate_attempts!(report_after_attempts)
+        load_optional_sdk
         config.server_middleware.add(Middleware, report_after_attempts)
         install_error_handler(config, filter_transport_errors, filtered_error_classes, report_after_attempts)
         install_death_handler(config)
-        exclude_control_flow_errors
-        exclude_active_job_adapters
+        install_sdk_exclusions
         config
       end
 
@@ -104,34 +104,39 @@ module Wurk
         handlers << DeathHandler.new
       end
 
-      # The worker integration owns these failures after retry policy decides
-      # whether to report. Keep the Rails plugin from reporting a second copy.
-      def exclude_active_job_adapters
-        names = ACTIVE_JOB_ADAPTERS
-        if enabled? && ::Sentry.respond_to?(:configuration)
-          sdk_config = ::Sentry.configuration
-          sdk_config.rails.skippable_job_adapters |= names if sdk_config.respond_to?(:rails) && sdk_config.rails
-        elsif defined?(::Sentry::Configuration) && ::Sentry::Configuration.respond_to?(:after)
-          # Rails initializes its config before the host's Sentry.init block.
-          # Add after that block so its adapter list remains the starting point.
-          ::Sentry::Configuration.after(:configured) do
-            rails.skippable_job_adapters |= names if respond_to?(:rails) && rails
-          end
-        end
+      # Explicit installation can precede the host's SDK require. Load the
+      # optional dependency without initializing it or hiding a broken SDK.
+      def load_optional_sdk
+        return if defined?(::Sentry)
+
+        require 'sentry-ruby'
+      rescue ::LoadError => e
+        raise unless e.path == 'sentry-ruby'
       end
 
-      # A subscriber on `Rails.error` (sentry-rails) captures whatever crosses
-      # the reloader, including the retry machinery's signals, without passing
-      # through the handler above. `Sentry.init` builds a new Configuration, so
-      # before it has run the only place to reach that one is its init hook.
-      def exclude_control_flow_errors
-        names = CONTROL_FLOW_ERRORS
-        if enabled? && ::Sentry.respond_to?(:configuration)
-          sdk_config = ::Sentry.configuration
-          sdk_config.excluded_exceptions |= names
-        elsif defined?(::Sentry::Configuration) && ::Sentry::Configuration.respond_to?(:after)
-          ::Sentry::Configuration.after(:initialize) { self.excluded_exceptions |= names }
-        end
+      def install_sdk_exclusions
+        register_configuration_hook if defined?(::Sentry::Configuration) && ::Sentry::Configuration.respond_to?(:after)
+        apply_sdk_exclusions(::Sentry.configuration) if enabled? && ::Sentry.respond_to?(:configuration)
+      end
+
+      # Keep one hook on the SDK class, including when install! first meets an
+      # already initialized SDK. A later init builds a fresh Configuration.
+      def register_configuration_hook
+        sdk_class = ::Sentry::Configuration
+        return if @configured_sdk_class.equal?(sdk_class)
+
+        apply = method(:apply_sdk_exclusions)
+        sdk_class.after(:configured) { apply.call(self) }
+        @configured_sdk_class = sdk_class
+      end
+
+      # Run after the host's init block and after Rails adds its configuration;
+      # host exclusions remain the starting point, never a replacement target.
+      def apply_sdk_exclusions(sdk_config)
+        sdk_config.excluded_exceptions |= CONTROL_FLOW_ERRORS
+        return unless sdk_config.respond_to?(:rails) && sdk_config.rails
+
+        sdk_config.rails.skippable_job_adapters |= ACTIVE_JOB_ADAPTERS
       end
     end
   end

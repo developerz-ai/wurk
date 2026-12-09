@@ -85,14 +85,16 @@ end
 module SentryConstantSwap
   def setup
     super
+    @previous_sentry_defined = Object.const_defined?(:Sentry)
+    @previous_sentry = Object.const_get(:Sentry) if @previous_sentry_defined
+    Object.send(:remove_const, :Sentry) if @previous_sentry_defined
     FakeSentry.reset!
     Object.const_set(:Sentry, FakeSentry)
   end
 
   def teardown
-    if Object.const_defined?(:Sentry) && Object.const_get(:Sentry).equal?(FakeSentry)
-      Object.send(:remove_const, :Sentry)
-    end
+    Object.send(:remove_const, :Sentry) if Object.const_defined?(:Sentry)
+    Object.const_set(:Sentry, @previous_sentry) if @previous_sentry_defined
   ensure
     super
   end
