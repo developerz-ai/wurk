@@ -58,6 +58,42 @@ class SentryInstallTest < Wurk::Test::UnitCase
     assert_equal 'true', out
   end
 
+  def test_adds_wurk_adapters_without_replacing_host_exclusions
+    script = <<~RUBY
+      require 'sentry-ruby'
+      require 'wurk/sentry'
+
+      class Sentry::Configuration
+        attr_reader :rails
+
+        after(:initialize) do
+          @rails = Struct.new(:skippable_job_adapters).new([])
+        end
+      end
+
+      config = Wurk::Configuration.new
+      Wurk::Sentry.install!(config) if ARGV.fetch(0) == 'before'
+      Sentry.init do |sdk_config|
+        sdk_config.dsn = 'http://k@localhost/1'
+        sdk_config.rails.skippable_job_adapters = ['Host::QueueAdapter']
+      end
+      Wurk::Sentry.install!(config)
+      print Sentry.configuration.rails.skippable_job_adapters.join(',')
+    RUBY
+
+    expected = %w[
+      Host::QueueAdapter
+      ActiveJob::QueueAdapters::WurkAdapter
+      ActiveJob::QueueAdapters::SidekiqAdapter
+    ].join(',')
+    %w[before after].each do |order|
+      out, status = Open3.capture2e({ 'COVERAGE' => nil }, 'bundle', 'exec', 'ruby', '-Ilib', '-e', script, order)
+
+      assert_predicate status, :success?, out
+      assert_equal expected, out
+    end
+  end
+
   # The documented snippet for a `Sentry.init` that never meets install!.
   def test_excluded_exceptions_drops_the_retry_signals_in_the_real_sdk
     script = <<~RUBY

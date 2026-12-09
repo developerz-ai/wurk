@@ -257,6 +257,11 @@ The first two are retry signals, and `install!` excludes them. The `NameError` i
 real failure, so it is reported once per attempt. To hear it once, fix or discard
 the job; excluding `NameError` would hide it everywhere else in the app too.
 
+For wrapped Active Job payloads, Wurk names the transaction after the wrapped job
+class. When sentry-rails is present, `install!` adds the Wurk and Sidekiq adapters
+to its Active Job exclusion list so Wurk owns retry-aware reporting for those
+jobs. The host application's existing adapter exclusions are preserved.
+
 A process that never calls `install!` (the web process, or a `Sentry.init` that
 runs before Wurk's initializer) can exclude the same signals itself:
 

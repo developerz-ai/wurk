@@ -31,6 +31,10 @@ module Wurk
     # Sentry matches an excluded name by ancestry, so Handled also covers
     # `JobRetry::Skip`, its subclass.
     CONTROL_FLOW_ERRORS = %w[Wurk::JobRetry::Handled Wurk::Shutdown].freeze
+    ACTIVE_JOB_ADAPTERS = %w[
+      ActiveJob::QueueAdapters::WurkAdapter
+      ActiveJob::QueueAdapters::SidekiqAdapter
+    ].freeze
 
     class << self
       # The retry machinery's own signals, for a Sentry setup that does not run
@@ -66,6 +70,7 @@ module Wurk
         install_error_handler(config, filter_transport_errors, filtered_error_classes, report_after_attempts)
         install_death_handler(config)
         exclude_control_flow_errors
+        exclude_active_job_adapters
         config
       end
 
@@ -97,6 +102,22 @@ module Wurk
         handlers = config.death_handlers
         handlers.reject! { |handler| handler.is_a?(DeathHandler) }
         handlers << DeathHandler.new
+      end
+
+      # The worker integration owns these failures after retry policy decides
+      # whether to report. Keep the Rails plugin from reporting a second copy.
+      def exclude_active_job_adapters
+        names = ACTIVE_JOB_ADAPTERS
+        if enabled? && ::Sentry.respond_to?(:configuration)
+          sdk_config = ::Sentry.configuration
+          sdk_config.rails.skippable_job_adapters |= names if sdk_config.respond_to?(:rails) && sdk_config.rails
+        elsif defined?(::Sentry::Configuration) && ::Sentry::Configuration.respond_to?(:after)
+          # Rails initializes its config before the host's Sentry.init block.
+          # Add after that block so its adapter list remains the starting point.
+          ::Sentry::Configuration.after(:configured) do
+            rails.skippable_job_adapters |= names if respond_to?(:rails) && rails
+          end
+        end
       end
 
       # A subscriber on `Rails.error` (sentry-rails) captures whatever crosses
