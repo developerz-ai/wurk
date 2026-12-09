@@ -14,18 +14,35 @@ module Wurk
 
       def self.outcome(outcome)
         ProcessCounters.increment([:cron_enqueue_outcomes, [SCHEDULER, outcome]])
-        Statsd.increment('cron.enqueue_outcomes', tags: ["scheduler:#{SCHEDULER}", "outcome:#{outcome}"])
+        emit('cron.enqueue_outcomes', tags: ["scheduler:#{SCHEDULER}", "outcome:#{outcome}"])
       end
 
       def self.error(phase)
         ProcessCounters.increment([:cron_errors, [SCHEDULER, phase]])
-        Statsd.increment('cron.errors', tags: ["scheduler:#{SCHEDULER}", "phase:#{phase}"])
+        emit('cron.errors', tags: ["scheduler:#{SCHEDULER}", "phase:#{phase}"])
+      end
+
+      # Diagnostics must never turn an accepted/refused enqueue into a new
+      # failure. Reporting a broken sink through that same logger can recurse.
+      def self.log(logger, level, *, &)
+        logger.public_send(level, *, &)
+      rescue StandardError
+        nil
       end
 
       def self.missed
         ProcessCounters.increment([:cron_missed_grace, SCHEDULER])
-        Statsd.increment('cron.missed_grace', tags: ["scheduler:#{SCHEDULER}"])
+        emit('cron.missed_grace', tags: ["scheduler:#{SCHEDULER}"])
       end
+
+      # The SDK also reports its own failures; that error handler/logger can
+      # raise too. Keep this boundary local to cron's optional exporter.
+      def self.emit(metric, tags:)
+        Statsd.increment(metric, tags: tags)
+      rescue StandardError
+        nil
+      end
+      private_class_method :emit
     end
   end
 end

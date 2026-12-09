@@ -22,6 +22,8 @@ module Wurk
 
         # Observation never claims a slot: an earlier in-grace probe must
         # retain sidekiq-cron's existing behavior after a clock adjustment.
+        # Pure candidate lookup. The poller batches Redis claim checks after
+        # it has attempted every due enqueue in the registry.
         def missed_slot(time)
           return unless enabled?
 
@@ -29,7 +31,6 @@ module Wurk
           slot = recent_slot(time)
           return unless slot && time.to_i - slot.to_i > grace
           return if @last_enqueue_time && @last_enqueue_time.to_i >= slot.to_i
-          return if redis { |conn| conn.zscore(job_enqueued_key, slot.iso8601) }
 
           slot
         end
@@ -59,7 +60,7 @@ module Wurk
           message = "[sidekiq-cron] class #{@klass} is not defined in this process entry=#{@name} " \
                     'occurrence skipped; retire the entry to stop the reports'
           Wurk::Metrics::Cron.outcome('unknown_class')
-          ::Sidekiq.logger.warn(message)
+          Wurk::Metrics::Cron.log(::Sidekiq.logger, :warn, message)
 
           key = [@namespace, @name]
           return unless self.class.unknown_worker_classes.add?(key)
@@ -74,13 +75,8 @@ module Wurk
           @last_enqueue_time = time
           jid = push_with_observation
           Wurk::Metrics::Cron.outcome(jid.nil? ? 'refused' : 'accepted')
-          context = "[sidekiq-cron] entry=#{@name.inspect} namespace=#{@namespace.inspect}"
-          if jid.nil?
-            ::Sidekiq.logger.warn("#{context} enqueue refused; no JID returned")
-          else
-            ::Sidekiq.logger.debug { "#{context} enqueue accepted" }
-          end
           persist_attempt(jid)
+          log_enqueue_outcome(jid)
           jid
         end
 
@@ -152,6 +148,15 @@ module Wurk
         end
 
         private
+
+        def log_enqueue_outcome(jid)
+          context = "[sidekiq-cron] entry=#{@name.inspect} namespace=#{@namespace.inspect}"
+          if jid.nil?
+            Wurk::Metrics::Cron.log(::Sidekiq.logger, :warn, "#{context} enqueue refused; no JID returned")
+          else
+            Wurk::Metrics::Cron.log(::Sidekiq.logger, :debug) { "#{context} enqueue accepted" }
+          end
+        end
 
         def push_with_observation
           klass_const = constantize(@klass.to_s)

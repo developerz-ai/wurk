@@ -71,7 +71,8 @@ module Wurk
           end
           family(out, 'wurk_cron_errors_total', 'Cron errors in this process; push acceptance may be unknown.',
                  'counter', errors)
-          family(out, 'wurk_cron_missed_grace_total', 'Missed-slot observations deduplicated per poller lifetime.',
+          family(out, 'wurk_cron_missed_grace_total',
+                 'Missed-slot observations suppressing repeats of the last observed miss per entry.',
                  'counter', [[{ 'scheduler' => scheduler }, ProcessCounters.value([:cron_missed_grace, scheduler])]])
         end
 

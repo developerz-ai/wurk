@@ -41,8 +41,8 @@ class SidekiqCronTest
     Time.define_singleton_method(:now, original)
   end
 
-  def w05_create(slot, name: 'generic_daily')
-    w05_time(slot - 1) { Sidekiq::Cron::Job.create(entry('name' => name, 'cron' => '0 12 * * * UTC')) }
+  def w05_create(slot, name: 'generic_daily', args: [10])
+    w05_time(slot - 1) { Sidekiq::Cron::Job.create(entry('name' => name, 'cron' => '0 12 * * * UTC', 'args' => args)) }
     Sidekiq::Cron::Job.find(name)
   end
 
@@ -171,7 +171,8 @@ class SidekiqCronTest
 
   def test_w08_acceptance_does_not_log_arguments_and_counts_once_per_claim
     slot = Time.utc(2030, 1, 1, 12)
-    job = w05_create(slot)
+    argument = 'synthetic-private-argument-8b206a'
+    job = w05_create(slot, args: [argument])
     Wurk::Metrics::ProcessCounters.reset!
     w05_log do |output|
       w05_time(slot + 10) do
@@ -182,6 +183,7 @@ class SidekiqCronTest
       assert_equal 1, queued('low')
       assert_equal 1, Wurk::Metrics::ProcessCounters.value([:cron_enqueue_outcomes, %w[sidekiq_cron accepted]])
       refute_match(/"args"|\{.*retry/, output.string)
+      refute_includes output.string, argument
       assert_match(/enqueue accepted/, output.string)
     end
   end
@@ -233,6 +235,7 @@ class SidekiqCronTest
   end
 
   def test_w05_disabled_claimed_and_not_due_entries_do_not_warn
+    Sidekiq::Cron.configure { |config| config.reschedule_grace_period = 60 }
     slot = Time.utc(2030, 1, 1, 12)
     claimed = w05_create(slot, name: 'claimed')
     w05_create(slot, name: 'disabled').disable!
@@ -242,6 +245,7 @@ class SidekiqCronTest
     w05_log do |output|
       poller = Wurk::SidekiqCron::Poller.new(Wurk.configuration)
       poller.enqueue(slot - 1)
+      poller.enqueue(slot + 61)
       poller.enqueue(slot + 301)
 
       refute_match(/missed grace/, output.string)

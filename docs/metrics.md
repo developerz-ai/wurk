@@ -464,7 +464,7 @@ Alongside the families listed in [deployment](deployment.md), the health listene
 | `wurk_leader_acquired_total` | Times the process serving the scrape became leader | `changes`/`increase`; a flapping leader shows here |
 | `wurk_cron_enqueue_outcomes_total{scheduler=,outcome=}` | Native cron push outcomes by `outcome` (`accepted`, `refused`, or `unknown_class`) | Process counter. Acceptance includes reliable-push buffering and can precede a bookkeeping error |
 | `wurk_cron_errors_total{scheduler=,phase=}` | Native cron errors by `phase` (`push` or `bookkeeping`) | Process counter. A push exception can have an ambiguous result |
-| `wurk_cron_missed_grace_total{scheduler=}` | Recently expired unclaimed occurrences observed by a native cron poller | Process counter. Several leaders can observe the same slot during a failover |
+| `wurk_cron_missed_grace_total{scheduler=}` | Recently expired unclaimed occurrences observed by a native cron poller | Process counter. Only repeats of the last observed missed slot per entry are suppressed; clock rollback after a newer miss or a failover can count a slot again |
 | `wurk_scheduler_promoted_total{set=}` | Jobs this process promoted from `retry` / `schedule` | `rate`; a sample of one child |
 | `wurk_scheduler_lag_seconds{set=}` | How far past due the earliest `retry` / `schedule` member is; 0 when nothing is due | cluster value, `max`; alert when it keeps growing |
 | `wurk_client_buffer_dropped_total` | Jobs `reliable_push` dropped from its outage buffer (cap reached) | `increase > 0` means lost jobs |

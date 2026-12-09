@@ -415,8 +415,11 @@ minute push one job.
 
 A nil JID records a refused push. A refusal or push error leaves the slot
 claimed. The poller also reports recently expired, unclaimed occurrences it
-observes beyond the configured grace period. These observations are local to
-the polling process and do not trigger a backfill.
+observes beyond the configured grace period, after attempting the due jobs.
+Claim checks use bounded pipelines, and repeats of each entry's last observed
+miss are suppressed before reading Redis. Only that last slot is remembered:
+observing a newer miss and then moving the clock back can count the older one
+again. These are local observations, not unique occurrence counts or a backfill.
 
 **An unloadable class is skipped, not pushed.** The same guard applies to native
 sidekiq-cron entries: if the class named by a fired entry cannot be loaded in the
