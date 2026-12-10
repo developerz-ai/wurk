@@ -10,7 +10,8 @@ module WurkSoak
   # and one that ran anyway shows up as accepted-despite-error.
   class Producer
     # kind => relative weight. Batch pushes 4 jobs in 2 nested batches.
-    MIX = { plain: 30, scheduled: 10, retry: 5, unique: 10, limited: 10, iterable: 5, batch: 10, tracked: 5 }.freeze
+    MIX = { plain: 30, scheduled: 10, retry: 5, unique: 10, limited: 10, iterable: 5, batch: 10, tracked: 5,
+            native_until: 5, native_runtime: 5, no_retry: 5 }.freeze
     WORK_MS = 0..40
 
     def initialize(rate:, rng: Random.new)
@@ -36,6 +37,8 @@ module WurkSoak
       end
     end
 
+    def push_no_retry = push(NoRetryJob, [work])
+
     def push_plain = push(PlainJob, [work])
     def push_tracked = push(TrackedJob, [work])
     def push_retry = push(RetryJob, [work])
@@ -54,6 +57,20 @@ module WurkSoak
       jid = guarded(UniqueJob) { Wurk::Client.push('class' => UniqueJob, 'args' => args, 'at' => at) }
       Ledger.record('push', jid, 'unique') if jid
       Ledger.record(jid ? 'uniq_leak' : 'uniq_rej', jid || args.last, 'unique')
+    end
+
+    def push_native_until
+      args = [250, SecureRandom.hex(8)]
+      at = Time.now.to_f + 2
+      push(NativeUntilJob, args, 'at' => at)
+      jid = guarded(NativeUntilJob) { Wurk::Client.push('class' => NativeUntilJob, 'args' => args, 'at' => at) }
+      Ledger.record('push', jid, 'native_until') if jid
+      Ledger.record(jid ? 'uniq_leak' : 'uniq_rej', jid || args.last, 'native_until')
+    end
+
+    def push_native_runtime
+      args = [250, SecureRandom.hex(8)]
+      2.times { push(NativeRuntimeJob, args) }
     end
 
     # Outer batch: 2 jobs plus a nested child batch of 2. Each :success

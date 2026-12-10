@@ -23,7 +23,7 @@ module WurkSoak
 
     # Kinds that reach their queue through the `schedule`/`retry` sorted sets,
     # where the poller's 60s lease can promote a member twice.
-    ZSET_KINDS = %w[scheduled retry limited unique].freeze
+    ZSET_KINDS = %w[scheduled retry limited unique native_until native_runtime].freeze
     SCHEDULER_LEASE = 60.0
     # How far before a first completion an outage may start and still have
     # swallowed that completion's ACK (the fetcher's read timeout, rounded up).
@@ -60,12 +60,16 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters
+                  :outages, :counters, :commits, :handoffs, :handoff_errors, :native_events
 
       def initialize(path)
         @path = path
         @offset = 0
         @partial = +''
+        @commits = Hash.new { |hash, jid| hash[jid] = [] }
+        @handoffs = {}
+        @handoff_errors = []
+        @native_events = []
         @pushes = {}
         @push_errs = {}
         @runs = Hash.new { |h, k| h[k] = [] }
@@ -107,6 +111,11 @@ module WurkSoak
         when 'batch_err' then @batch_errs[evt.id] = evt
         when 'run' then @runs[evt.id] << evt
         when 'done' then @dones[evt.id] << evt
+        when 'commit' then @commits[evt.id] << evt
+        when 'handoff'
+          @handoff_errors << evt.id if @handoffs.key?(evt.id) && @handoffs[evt.id] != evt.extra
+          @handoffs[evt.id] = evt.extra
+        when 'body_start', 'body_finish' then @native_events << evt
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
         when 'chaos' then @chaos << evt
@@ -117,8 +126,53 @@ module WurkSoak
 
       # Pushed jids with no completion yet, and batches whose :success has not
       # run. The drain loop waits for both to empty.
-      def pending_jids = @pushes.keys.reject { |jid| @dones.key?(jid) }
+      def pending_jids
+        @pushes.keys.reject { |jid| @dones.key?(jid) || @pushes.key?(@handoffs[jid]) }
+      end
+
       def pending_batches = @batches.keys.reject { |bid| @callbacks.key?(bid) }
+    end
+
+    # File append order measures body overlap without trusting skewed wall clocks.
+    # An unmatched start is unknown: a pre-signal chaos log does not prove death.
+    class NativeAttempts
+      def initialize(book)
+        @book = book
+        @active = Hash.new { |hash, digest| hash[digest] = {} }
+        @bodies = Hash.new(0)
+        @overlaps = []
+        @invalid = []
+        @attempts = 0
+      end
+
+      def to_h
+        @book.native_events.each { |event| observe(event) }
+        { attempts: @attempts, missing_evidence: missing_evidence,
+          overlaps: @overlaps, unfinished: @active.values.flat_map(&:keys).sort, invalid: @invalid.uniq.sort }
+      end
+
+      private
+
+      def observe(event)
+        digest, jid = event.extra.split('|', 2)
+        holders = @active[digest]
+        if event.event == 'body_start'
+          @attempts += 1
+          @bodies[jid] += 1 if jid
+          @overlaps << [holders.keys.first, event.id, digest] unless holders.empty?
+          @invalid << event.id if holders.key?(event.id) || digest == '-'
+          holders[event.id] = event
+        elsif !holders.delete(event.id)
+          @invalid << event.id
+        end
+      end
+
+      def missing_evidence
+        @book.runs.filter_map do |jid, runs|
+          native_runs = runs.count { |event| %w[native_until native_runtime].include?(event.kind) }
+          jid if native_runs > @bodies[jid]
+        end.sort
+      end
     end
 
     # Judges a fully ingested Book. `dead` maps jid => error_message for every
@@ -140,6 +194,8 @@ module WurkSoak
           push_errors: { total: @book.push_errs.size,
                          accepted_anyway: @book.push_errs.keys.count { |j| @book.dones.key?(j) } },
           unique: { rejected: @book.counters['uniq_rej'], leaked: @book.counters['uniq_leak'] },
+          no_retry: no_retry_report, native: native_report,
+          rescheduled: { count: @book.handoffs.size, invalid: invalid_handoffs },
           halted_pushes: @book.counters['halted'], lossy_drops: @book.drops.size,
           cron: cron_report, batches: batch_report, chaos: chaos_counts
         }
@@ -151,7 +207,62 @@ module WurkSoak
       # broken batch promise; neither is an at-least-once window.
       def balanced?(lost, dups)
         lost.empty? && dups[:unattributed].empty? && unledgered.empty? && batch_report[:missing].empty? &&
-          batch_report[:out_of_order].empty? && @book.counters['uniq_leak'].zero?
+          batch_report[:out_of_order].empty? && @book.counters['uniq_leak'].zero? &&
+          workload_invariants_satisfied?
+      end
+
+      def workload_invariants_satisfied?
+        no_retry_report[:over_attempt_limit].empty? && no_retry_report[:missing_commits].empty? &&
+          native_report.values_at(:overlaps, :unfinished, :invalid, :missing_evidence).all?(&:empty?) &&
+          invalid_handoffs.empty?
+      end
+
+      def no_retry_report
+        @no_retry_report ||= begin
+          jobs = @book.pushes.select { |_, event| event.kind == 'no_retry' }.keys
+          { jobs: jobs.size, max_starts: jobs.map { |id| @book.runs[id].size }.max || 0,
+            over_attempt_limit: jobs.select { |id| @book.runs[id].size > 4 }.sort,
+            missing_commits: jobs.select do |id|
+              @book.dones.key?(id) && @book.commits[id].size < @book.dones[id].size
+            end.sort }
+        end
+      end
+
+      def native_report = @native_report ||= NativeAttempts.new(@book).to_h
+
+      def invalid_handoffs
+        @invalid_handoffs ||= begin
+          edges = @book.handoffs
+          invalid = @book.handoff_errors.dup
+          edges.each do |source, target|
+            unless (@book.pushes[source] || @book.push_errs[source])&.kind == 'native_runtime' &&
+                   @book.pushes[target]&.kind == 'native_runtime'
+              invalid << source
+            end
+          end
+          (invalid + handoff_cycle_members(edges)).uniq.sort
+        end
+      end
+
+      def handoff_cycle_members(edges)
+        invalid = []
+        visited = {}
+        edges.each_key do |start|
+          path = []
+          positions = {}
+          node = start
+          while edges.key?(node) && !visited[node]
+            if positions.key?(node)
+              invalid.concat(path[positions[node]..])
+              break
+            end
+            positions[node] = path.size
+            path << node
+            node = edges.fetch(node)
+          end
+          path.each { |id| visited[id] = true }
+        end
+        invalid
       end
 
       # A jid completed more than once, each extra completion explained by a

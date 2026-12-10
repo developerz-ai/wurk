@@ -5,6 +5,7 @@
 # children carry a real Rails app's heap, not just Wurk's.
 require File.expand_path('../../test/dummy/config/environment', __dir__) if ENV['SOAK_APP'] == 'dummy'
 require 'wurk'
+require 'wurk/unique_jobs'
 require_relative 'ledger'
 
 module WurkSoak
@@ -34,9 +35,13 @@ module WurkSoak
       jid = job['jid']
       return Ledger.record('drop', jid, kind) if @lossy.positive? && rand(@lossy).zero?
 
+      attempt = SecureRandom.hex(12) if %w[native_until native_runtime].include?(kind)
+      Ledger.record('body_start', attempt, kind, "#{job.fetch('lock_digest')}|#{jid}") if attempt
       Ledger.record('run', jid, kind)
       yield
       Ledger.record('done', jid, kind)
+    ensure
+      Ledger.record('body_finish', attempt, kind, "#{job.fetch('lock_digest')}|#{jid}") if attempt
     end
   end
 
@@ -97,6 +102,49 @@ module WurkSoak
     sidekiq_options queue: QUEUE, unique_for: 600
   end
 
+  # Only the native runtime workload uses this supported client override.
+  # A reschedule returns a fresh jid: record its acceptance before retiring its predecessor.
+  class RescheduleClient < Wurk::Client
+    def push(item)
+      predecessor = Wurk::Context.current.fetch(:jid) if item['rescheduled']
+      jid = super
+      if predecessor && jid && WurkSoak.ledger?
+        Ledger.record('push', jid, 'native_runtime')
+        Ledger.record('handoff', predecessor, 'native_runtime', jid)
+      end
+      jid
+    end
+  end
+
+  class NativeUntilJob
+    include Sidekiq::Job
+    include Work
+
+    sidekiq_options queue: QUEUE, lock: :until_executed, on_conflict: :reject,
+                    lock_ttl: 60, lock_args_method: ->(args) { [args.last] }
+  end
+
+  class NativeRuntimeJob
+    include Sidekiq::Job
+    include Work
+
+    sidekiq_options queue: QUEUE, lock: :while_executing, on_conflict: :reschedule,
+                    lock_ttl: 60, lock_timeout: 0, schedule_in: 1,
+                    lock_args_method: ->(args) { [args.last] }, client_class: RescheduleClient
+  end
+
+  class NoRetryJob
+    include Sidekiq::Job
+    include Work
+
+    sidekiq_options queue: QUEUE, retry: false
+
+    def perform(*)
+      super
+      Ledger.record('commit', jid, 'no_retry') if WurkSoak.ledger?
+    end
+  end
+
   # Fails its first attempt, then succeeds from the retry set.
   class RetryJob
     include Sidekiq::Job
@@ -141,13 +189,20 @@ module WurkSoak
   KINDS = {
     PlainJob => 'plain', ScheduledJob => 'scheduled', RetryJob => 'retry', UniqueJob => 'unique',
     LimitedJob => 'limited', IterableJob => 'iterable', BatchJob => 'batch', CronJob => 'cron',
-    TrackedJob => 'tracked'
+    TrackedJob => 'tracked', NativeUntilJob => 'native_until', NativeRuntimeJob => 'native_runtime',
+    NoRetryJob => 'no_retry'
   }.transform_keys(&:name).freeze
 end
 
 Sidekiq::Enterprise.unique!
 
+Wurk.configure_client do |config|
+  config.client_middleware { |chain| chain.add Wurk::UniqueJobs::Middleware::Client }
+end
+
 Wurk.configure_server do |config|
+  config.client_middleware { |chain| chain.add Wurk::UniqueJobs::Middleware::Client }
+  config.server_middleware { |chain| chain.add Wurk::UniqueJobs::Middleware::Server }
   config.server_middleware { |chain| chain.add WurkSoak::LedgerMiddleware }
   if ENV['SOAK_CRON'] == '1'
     config.periodic { |mgr| mgr.register('* * * * *', 'WurkSoak::CronJob', queue: WurkSoak::QUEUE, args: [0]) }
