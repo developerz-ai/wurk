@@ -1,0 +1,125 @@
+# frozen_string_literal: true
+
+require_relative 'docker_command'
+require_relative 'redis_server'
+
+module WurkSoak
+  # Native DFS images are snapshot durability, never Redis AOF durability.
+  class DragonflyServer < RedisServer
+    IMAGE = 'docker.dragonflydb.io/dragonflydb/dragonfly:v1.38.0'
+    BASENAME = 'wurk-soak'
+
+    def initialize(dir:, proxy: true, rewind: true, image: IMAGE)
+      super(dir:, aof: false, proxy:, rewind:)
+      @image = image
+      @container_owner = SecureRandom.hex(16)
+      @container_name = "wurk-soak-dragonfly-#{SecureRandom.hex(8)}"
+    end
+
+    def start
+      @create_attempted = false
+      verify_docker_environment
+      prepare_owned_rewind_directory if @rewind_enabled
+      FileUtils.mkdir_p(@dir)
+      create_owned_container
+      docker('start', @container_id)
+      state = owned_container.fetch('State')
+      raise 'owned Dragonfly container did not start' unless state.fetch('Running')
+
+      @pid = state.fetch('Pid')
+      wait_ready
+      @proxy ||= PartitionProxy.new(upstream_port: @port).start if @use_proxy
+      self
+    rescue StandardError
+      recover_created_container if @create_attempted && !@container_id
+      kill(:KILL) if @container_id
+      raise
+    end
+
+    def snapshot_format = 'dragonfly-dfs'
+    def snapshot_files = ["#{BASENAME}-summary.dfs", "#{BASENAME}-0000.dfs"]
+    def persistence_guarantee = 'native_snapshot_no_aof'
+
+    def with_store_full
+      raise ArgumentError, 'Dragonfly native snapshot lane does not implement memory-pressure configuration'
+    end
+
+    private
+
+    def rewind_persistence?(_aof) = true
+
+    def verify_docker_environment
+      if ENV['DOCKER_HOST'] && !ENV.fetch('DOCKER_HOST').start_with?('unix://')
+        raise ArgumentError, 'Dragonfly soak requires a local Unix-socket Docker daemon'
+      end
+
+      host = JSON.parse(docker('context', 'inspect')).fetch(0).fetch('Endpoints').fetch('docker').fetch('Host')
+      raise ArgumentError, 'Dragonfly soak requires a local Docker context' unless host.start_with?('unix://')
+
+      docker('image', 'inspect', @image)
+    end
+
+    def create_owned_container
+      @create_attempted = true
+      @container_id = docker('create', '--pull', 'never', '--name', @container_name,
+                             '--label', "wurk.soak.owner=#{@container_owner}",
+                             '--user', "#{Process.uid}:#{Process.gid}", '--memory', '384m', '--cpus', '1',
+                             '--pids-limit', '64',
+                             '--publish', "127.0.0.1:#{@port}:6379",
+                             '--mount', "type=bind,source=#{File.expand_path(@dir)},target=/data",
+                             @image, '--maxmemory=256mb', '--proactor_threads=1', '--dir=/data',
+                             "--dbfilename=#{BASENAME}",
+                             '--df_snapshot_format=true').strip
+      raise 'Docker did not return an owned container ID' unless @container_id.match?(/\A[0-9a-f]{64}\z/)
+    end
+
+    def recover_created_container
+      identifiers = docker('ps', '--all', '--no-trunc', '--filter', "name=^/#{@container_name}$",
+                           '--filter', "label=wurk.soak.owner=#{@container_owner}", '--format', '{{.ID}}').split
+      raise 'owned Dragonfly name has multiple containers' if identifiers.size > 1
+
+      @container_id = identifiers.first
+    end
+
+    def bootstrap_restored_store
+      connection = client
+      server = connection.call('INFO', 'server')
+      persistence = connection.call('INFO', 'persistence')
+      unless server.include?('dragonfly_version:') && persistence.include?('loading:0')
+        raise 'restored native Dragonfly image is not loaded'
+      end
+    ensure
+      connection&.close
+    end
+
+    def kill(signal)
+      return unless @container_id
+
+      state = owned_container.fetch('State')
+      begin
+        File.write(File.join(@dir, 'dragonfly.log'), docker('logs', @container_id))
+      ensure
+        begin
+          docker('kill', '--signal', signal.to_s, @container_id) if state.fetch('Running')
+        ensure
+          docker('rm', '--force', @container_id)
+        end
+      end
+    ensure
+      @container_id = nil
+      @pid = nil
+    end
+
+    def owned_container
+      record = JSON.parse(docker('inspect', @container_id)).fetch(0)
+      owner = record.fetch('Config').fetch('Labels').fetch('wurk.soak.owner')
+      unless record.fetch('Id') == @container_id && owner == @container_owner
+        raise ArgumentError, 'Dragonfly container ownership changed'
+      end
+
+      record
+    end
+
+    def docker(*) = DockerCommand.new.call(*)
+  end
+end

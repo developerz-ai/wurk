@@ -26,7 +26,9 @@ module WurkSoak
       @rewind_enabled = rewind
       @rewind_receipts = []
       @use_proxy = proxy
-      raise ArgumentError, 'rewind requires a fenced owned proxy and AOF' if rewind && (!proxy || !aof)
+      if rewind && (!proxy || !rewind_persistence?(aof))
+        raise ArgumentError, 'rewind requires a fenced owned proxy and supported backend persistence'
+      end
 
       @dir = dir
       @aof = aof
@@ -76,6 +78,9 @@ module WurkSoak
     def alive? = !@pid.nil?
 
     def client = RedisClient.config(url: control_url, timeout: 5).new_client
+    def snapshot_format = 'redis-rdb'
+    def snapshot_files = %w[dump.rdb]
+    def persistence_guarantee = 'aof_appendfsync_always'
 
     # Set a limit that rejects new writes without evicting resident jobs.
     # The direct control connection is the process this harness started.
@@ -116,7 +121,7 @@ module WurkSoak
       before = inventory
       cutover = true
       retained = install_snapshot(snapshot)
-      receipt = build_rewind_receipt(snapshot, before, inventory, retained)
+      receipt = snapshot.receipt(before:, after: inventory, retained:, durability: persistence_guarantee)
       artifact = snapshot_storage.persist_receipt(receipt)
       receipt['artifact'] = artifact
       @rewind_receipts << receipt
@@ -127,6 +132,8 @@ module WurkSoak
     end
 
     private
+
+    def rewind_persistence?(aof) = aof
 
     def restore_memory_config(control, settings)
       if settings
@@ -148,17 +155,9 @@ module WurkSoak
       retained = snapshot_storage.replace_generation(snapshot)
       @restoring_rdb = true
       start
-      bootstrap_restored_aof
+      bootstrap_restored_store
       @restoring_rdb = false
       retained
-    end
-
-    def build_rewind_receipt(snapshot, before, after, retained)
-      { 'snapshot_id' => snapshot.id, 'snapshot_sha256' => snapshot.sha256,
-        'age_seconds_lower_bound' => monotonic - snapshot.taken_at,
-        'age_seconds_upper_bound' => monotonic - snapshot.capture_started_at,
-        'retained_generation' => retained, 'before' => before, 'restored' => after,
-        **RewindReport.inventory_difference(before.fetch('entries'), after.fetch('entries')) }
     end
 
     def finish_restore(endpoint, plane_stopped, cutover, restored)
@@ -206,6 +205,8 @@ module WurkSoak
     ensure
       connection&.close
     end
+
+    def bootstrap_restored_store = bootstrap_restored_aof
 
     def bootstrap_restored_aof
       connection = client
