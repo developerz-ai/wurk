@@ -27,6 +27,7 @@
 # SOAK_REWIND_AGE seconds in (0,120] (default5; opt-in SOAK_CHAOS=store_rewind),
 # SOAK_PARTITION_SECONDS csv subset of 5,35,90 (default all three); partition is opt-in via SOAK_CHAOS,
 # SOAK_CRON_GRACE overrides the cron grace in seconds for the test loop,
+# SOAK_LEADERSHIP_PROOF=1 gates UNKNOWN/FAIL leadership evidence (all faults remain in the window).
 # SOAK_APP=dummy (boot test/dummy in the workers). Never touches a Redis it did
 # not start; output lands in SOAK_OUT (default tmp/soak/<timestamp>).
 
@@ -44,9 +45,18 @@ require_relative 'report'
 require_relative 'unique_lock_census'
 require_relative 'cron_slots'
 require_relative 'pressure_evidence'
+require_relative 'leadership/store'
+require_relative 'leadership/verdict'
+require_relative 'leadership/run_evidence'
+
+WurkSoak::RedisServer.prepend(WurkSoak::Leadership::Store)
+WurkSoak::DragonflyServer.prepend(WurkSoak::Leadership::Store)
+WurkSoak::PartitionProxy.prepend(WurkSoak::Leadership::Proxy)
 
 module WurkSoak
   class Run
+    include Leadership::RunEvidence
+
     # Long store faults are opt-in so existing short runs retain their bound.
     DEFAULT_OPS = (Chaos::OPS - %w[partition store_full store_rewind]).join(',')
     MODES = {
@@ -58,6 +68,7 @@ module WurkSoak
       mode = MODES.fetch(env.fetch('SOAK_MODE', 'short')) { raise ArgumentError, "SOAK_MODE: #{MODES.keys.join('|')}" }
       @opts = {
         backend: env.fetch('SOAK_BACKEND', 'redis'),
+        leadership_proof: env.fetch('SOAK_LEADERSHIP_PROOF', '0') == '1',
         duration: Float(env.fetch('SOAK_DURATION', mode[:duration])),
         rate: Float(env.fetch('SOAK_RATE', mode[:rate])),
         count: Integer(env.fetch('SOAK_COUNT', '4')),
@@ -86,12 +97,14 @@ module WurkSoak
     end
 
     def call
-      boot
-      load_phase
-      drained = drain
-      finish(drained)
-    ensure
-      teardown
+      with_leadership_environment do
+        boot
+        load_phase
+        drained = drain
+        finish(drained)
+      ensure
+        teardown
+      end
     end
 
     private
@@ -99,6 +112,7 @@ module WurkSoak
     def boot
       FileUtils.mkdir_p(@out)
       ENV['SOAK_LEDGER'] = @ledger = Ledger.create(File.join(@out, 'ledger.tsv'))
+      prepare_leadership_evidence
       rewind = @opts[:chaos].include?('store_rewind')
       server_class = @opts[:backend] == 'dragonfly' ? DragonflyServer : RedisServer
       @redis = server_class.new(dir: File.join(@out, 'redis'),
@@ -106,6 +120,8 @@ module WurkSoak
       @redis.start
       ENV['REDIS_URL'] = @redis.url
       require 'wurk'
+      Wurk.configuration.reset_redis_pools!
+      Wurk.configuration.redis = { url: @redis.url }
       Wurk.configuration.logger = Logger.new(File.join(@out, 'producer.log'))
       require_relative 'app'
       @swarm = SwarmProcess.new(env: swarm_env, log: File.join(@out, 'swarm.log'),
@@ -117,6 +133,8 @@ module WurkSoak
 
     def swarm_env
       { 'REDIS_URL' => @redis.url, 'SOAK_LEDGER' => @ledger, 'WURK_COUNT' => @opts[:count].to_s,
+        'SOAK_LEADERSHIP' => (@opts[:leadership_proof] ? ENV.fetch('SOAK_LEADERSHIP') : nil),
+        'SOAK_LEADERSHIP_EPOCH' => (@opts[:leadership_proof] ? ENV.fetch('SOAK_LEADERSHIP_EPOCH') : nil),
         'SOAK_CRON' => '1', 'SOAK_CRON_GRACE' => @opts[:cron_grace].to_s,
         'SOAK_LOSSY' => @opts[:lossy].to_s, 'SOAK_APP' => @opts[:app] }
     end
@@ -158,9 +176,12 @@ module WurkSoak
       dead = dead_set
       take_sample
       cron_stopped_at = Time.now.to_i
+      leadership_stopped_at = monotonic
       @swarm.stop
       book = Ledger::Book.new(@ledger).ingest!
       verdict = Ledger::Verdict.new(book, dead: dead).to_h
+      verdict[:leadership] = leadership_verdict(leadership_stopped_at)
+      verdict[:balanced] &&= verdict[:leadership].fetch(:status) == 'pass' if @opts[:leadership_proof]
       census = unique_lock_census
       verdict.fetch(:unique)[:drain] = census
       verdict[:balanced] &&= census.fetch(:complete) && census.fetch(:count).zero?

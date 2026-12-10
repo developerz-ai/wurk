@@ -53,19 +53,11 @@ module WurkSoak
     def push_unique
       args = [work, SecureRandom.hex(8)]
       at = Time.now.to_f + @rng.rand(2.0..5.0)
-      push(UniqueJob, args, 'at' => at)
-      jid = guarded(UniqueJob) { Wurk::Client.push('class' => UniqueJob, 'args' => args, 'at' => at) }
-      Ledger.record('push', jid, 'unique') if jid
-      Ledger.record(jid ? 'uniq_leak' : 'uniq_rej', jid || args.last, 'unique')
+      probe_unique_pair(UniqueJob, args, at)
     end
 
     def push_native_until
-      args = [250, SecureRandom.hex(8)]
-      at = Time.now.to_f + 2
-      push(NativeUntilJob, args, 'at' => at)
-      jid = guarded(NativeUntilJob) { Wurk::Client.push('class' => NativeUntilJob, 'args' => args, 'at' => at) }
-      Ledger.record('push', jid, 'native_until') if jid
-      Ledger.record(jid ? 'uniq_leak' : 'uniq_rej', jid || args.last, 'native_until')
+      probe_unique_pair(NativeUntilJob, [250, SecureRandom.hex(8)], Time.now.to_f + 2)
     end
 
     def push_native_runtime
@@ -97,6 +89,21 @@ module WurkSoak
       batch.on(:success, 'WurkSoak::Callbacks#on_success')
     end
 
+    def probe_unique_pair(klass, args, at)
+      return unless push(klass, args, 'at' => at)
+      return if Time.now.to_f >= at
+
+      jid = SecureRandom.hex(12)
+      kind = KINDS.fetch(klass.name)
+      guarded(klass, jid) do
+        accepted = Wurk::Client.push('class' => klass, 'args' => args, 'at' => at, 'jid' => jid)
+        Ledger.record('push', jid, kind) if accepted
+        if Time.now.to_f < at
+          Ledger.record(accepted ? 'uniq_leak' : 'uniq_rej', accepted || args.last, kind)
+        end
+      end
+    end
+
     def push(klass, args, extra = {})
       jid = SecureRandom.hex(12)
       guarded(klass, jid) do
@@ -104,8 +111,10 @@ module WurkSoak
         if Wurk::Client.push({ 'class' => klass, 'args' => args, 'jid' => jid }.merge(extra))
           Ledger.record('push', jid, KINDS.fetch(klass.name))
           @pushed += 1
+          jid
         else
           Ledger.record('halted', jid, KINDS.fetch(klass.name))
+          nil
         end
       end
     end

@@ -10,6 +10,12 @@ require 'wurk/swarm'
 require_relative 'ledger'
 require_relative 'cron_slots'
 require_relative 'cron_ledger'
+require_relative 'leadership/worker'
+
+Wurk::Swarm.prepend(WurkSoak::Leadership::Parent)
+Wurk::Swarm::ChildBoot.prepend(WurkSoak::Leadership::Child)
+Wurk::Lua::Loader.singleton_class.prepend(WurkSoak::Leadership::LuaReceipt)
+at_exit { WurkSoak::Leadership::Evidence.finish_process if WurkSoak::Leadership::Evidence.enabled? }
 
 module WurkSoak
   QUEUE = 'soak'

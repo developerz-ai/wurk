@@ -42,6 +42,30 @@ module WurkSoak
     def snapshot_files = ["#{BASENAME}-summary.dfs", "#{BASENAME}-0000.dfs"]
     def persistence_guarantee = 'native_snapshot_no_aof'
 
+    # Dragonfly has no INFO run_id. Resolve its reported namespace PID to
+    # the verified container's actual host process at both epoch boundaries.
+    def leadership_process_identity
+      container_id = @container_id
+      return unless container_id
+
+      before = running_generation
+      return unless before
+
+      control = client
+      server_info = control.call('INFO', 'server')
+      namespace_pid = server_info[/^process_id:([1-9][0-9]*)\r?$/, 1]
+      return unless namespace_pid && server_info.include?('dragonfly_version:')
+
+      host_pid, birth = host_process_identity(container_id, namespace_pid)
+      return unless host_pid && container_id == @container_id && before == running_generation
+
+      "dragonfly:#{container_id}:#{before.last}:#{host_pid}:#{birth}"
+    rescue RedisClient::Error, Errno::ENOENT, Errno::EACCES
+      nil
+    ensure
+      control&.close
+    end
+
     private
 
     def rewind_persistence?(_aof) = true
@@ -51,6 +75,38 @@ module WurkSoak
 
       state = owned_container.fetch('State')
       raise 'owned Dragonfly is not running' unless state.fetch('Running') && state.fetch('Pid') == @pid
+    end
+
+    def running_generation
+      state = owned_container.fetch('State')
+      return unless state.fetch('Running') && state.fetch('Pid') == @pid
+
+      state.values_at('Pid', 'StartedAt')
+    end
+
+    def host_process_identity(container_id, namespace_pid)
+      pids = docker('top', container_id, '-eo', 'pid').lines.drop(1).map(&:strip)
+      candidates = pids.filter_map { |pid| matching_process_birth(pid, namespace_pid) }
+      candidates.first if candidates.size == 1
+    end
+
+    def matching_process_birth(pid, namespace_pid)
+      return unless pid.match?(/\A[1-9][0-9]*\z/)
+
+      status = File.readlines("/proc/#{pid}/status")
+      namespaces = status.find { |line| line.start_with?('NSpid:') }
+      return unless namespaces&.split&.last == namespace_pid
+
+      before = process_birth(pid)
+      return unless before && File.basename(File.readlink("/proc/#{pid}/exe")) == 'dragonfly'
+      return unless before == process_birth(pid)
+
+      [pid, before]
+    end
+
+    def process_birth(pid)
+      value = File.read("/proc/#{pid}/stat").rpartition(') ').last.split[19]
+      value if value&.match?(/\A[0-9]+\z/)
     end
 
     def verify_docker_environment
