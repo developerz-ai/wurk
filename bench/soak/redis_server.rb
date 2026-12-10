@@ -69,7 +69,34 @@ module WurkSoak
 
     def client = RedisClient.config(url: control_url, timeout: 5).new_client
 
+    # Set a limit that rejects new writes without evicting resident jobs.
+    # The direct control connection is the process this harness started.
+    def with_store_full
+      raise 'owned Redis is not running' unless @pid
+
+      control = client
+      server = control.call('INFO', 'server')
+      owned_pid = server.lines.any? { |line| line.strip == "process_id:#{@pid}" }
+      raise 'Redis process differs from owned PID' unless owned_pid
+
+      settings = control.call('CONFIG', 'GET', 'maxmemory', 'maxmemory-policy')
+      control.call('CONFIG', 'SET', 'maxmemory-policy', 'noeviction')
+      control.call('CONFIG', 'SET', 'maxmemory', '1')
+      yield
+    ensure
+      restore_memory_config(control, settings)
+    end
+
     private
+
+    def restore_memory_config(control, settings)
+      if settings
+        control.call('CONFIG', 'SET', 'maxmemory', settings.fetch('maxmemory'))
+        control.call('CONFIG', 'SET', 'maxmemory-policy', settings.fetch('maxmemory-policy'))
+      end
+    ensure
+      control&.close
+    end
 
     def persistence = @aof ? %w[--appendonly yes --appendfsync always] : %w[--appendonly no]
 

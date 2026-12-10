@@ -16,12 +16,13 @@ module WurkSoak
   #   redis_restart SIGKILL redis-server, boot it again from its AOF
   #   pause         CLIENT PAUSE ALL for `pause_ms`
   #   partition     blackhole harness producer/workers through the owned proxy (5/35/90 s)
+  #   store_full    reject memory-growing writes without evicting keys for 20 s
   #
   # The oldest child is the kill target because a child that dies young starts
   # its slot's crash streak, and a streak on every slot exits the swarm
   # (lib/wurk/swarm/crash_watch.rb) — that would test the chaos rate, not Wurk.
   class Chaos
-    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition].freeze
+    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition store_full].freeze
 
     PARTITION_SECONDS = [5, 35, 90].freeze
 
@@ -109,6 +110,17 @@ module WurkSoak
       Ledger.record('outage_start')
       elapsed = @redis.partition_for(seconds)
       Ledger.record('outage_end', '-', '-', format('%.2f', elapsed))
+    end
+
+    def store_full
+      started = nil
+      @redis.with_store_full do
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        Ledger.record('chaos', @redis.port, 'store_full', 20)
+        sleep 20
+      end
+      elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
+      Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', elapsed))
     end
 
     private

@@ -40,8 +40,8 @@ require_relative 'report'
 
 module WurkSoak
   class Run
-    # Long network faults are opt-in so existing short runs retain their bound.
-    DEFAULT_OPS = (Chaos::OPS - %w[partition]).join(',')
+    # Long store faults are opt-in so existing short runs retain their bound.
+    DEFAULT_OPS = (Chaos::OPS - %w[partition store_full]).join(',')
     MODES = {
       'short' => { duration: 150, rate: 100, chaos_interval: 12, sample_interval: 5, drain_timeout: 300 },
       'long' => { duration: 3600, rate: 100, chaos_interval: 60, sample_interval: 300, drain_timeout: 600 }
