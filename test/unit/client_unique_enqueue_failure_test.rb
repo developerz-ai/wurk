@@ -3,6 +3,7 @@
 require_relative '../test_helper'
 require 'delegate'
 require 'wurk/unique_jobs'
+require 'wurk/client/buffered'
 
 class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
   class Job
@@ -41,6 +42,10 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
     def with
       __getobj__.with { |conn| yield SecondPipelineReplyLoss.new(conn) }
     end
+  end
+
+  def run(*args, &)
+    Wurk::Client::Buffered.unbuffered { super(*args, &) }
   end
 
   def setup
