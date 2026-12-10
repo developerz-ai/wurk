@@ -60,15 +60,14 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters, :commits, :handoffs, :handoff_errors, :native_events
+                  :outages, :counters, :commits, :handoffs, :native_events
 
       def initialize(path)
         @path = path
         @offset = 0
         @partial = +''
         @commits = Hash.new { |hash, jid| hash[jid] = [] }
-        @handoffs = {}
-        @handoff_errors = []
+        @handoffs = Hash.new { |hash, source| hash[source] = {} }
         @native_events = []
         @pushes = {}
         @push_errs = {}
@@ -112,9 +111,7 @@ module WurkSoak
         when 'run' then @runs[evt.id] << evt
         when 'done' then @dones[evt.id] << evt
         when 'commit' then @commits[evt.id] << evt
-        when 'handoff'
-          @handoff_errors << evt.id if @handoffs.key?(evt.id) && @handoffs[evt.id] != evt.extra
-          @handoffs[evt.id] = evt.extra
+        when 'handoff' then @handoffs[evt.id][evt.extra] ||= evt
         when 'body_start', 'body_finish', 'child_reaped' then @native_events << evt
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
@@ -127,7 +124,9 @@ module WurkSoak
       # Pushed jids with no completion yet, and batches whose :success has not
       # run. The drain loop waits for both to empty.
       def pending_jids
-        @pushes.keys.reject { |jid| @dones.key?(jid) || @pushes.key?(@handoffs[jid]) }
+        @pushes.keys.reject do |jid|
+          @dones.key?(jid) || @handoffs.fetch(jid, {}).any? { |target, _| @pushes.key?(target) }
+        end
       end
 
       def pending_batches = @batches.keys.reject { |bid| @callbacks.key?(bid) }
@@ -212,7 +211,7 @@ module WurkSoak
                          accepted_anyway: @book.push_errs.keys.count { |j| @book.dones.key?(j) } },
           unique: { rejected: @book.counters['uniq_rej'], leaked: @book.counters['uniq_leak'] },
           no_retry: no_retry_report, native: native_report,
-          rescheduled: { count: @book.handoffs.size, invalid: invalid_handoffs },
+          rescheduled: { count: @book.handoffs.values.sum(&:size), invalid: invalid_handoffs },
           halted_pushes: @book.counters['halted'], lossy_drops: @book.drops.size,
           cron: cron_report, batches: batch_report, chaos: chaos_counts
         }
@@ -236,7 +235,8 @@ module WurkSoak
 
       def no_retry_report
         @no_retry_report ||= begin
-          jobs = @book.pushes.select { |_, event| event.kind == 'no_retry' }.keys
+          accepted_errors = @book.push_errs.select { |id, _| @book.runs.key?(id) }
+          jobs = accepted_errors.merge(@book.pushes).select { |_, event| event.kind == 'no_retry' }.keys
           { jobs: jobs.size, max_starts: jobs.map { |id| @book.runs[id].size }.max || 0,
             over_attempt_limit: jobs.select { |id| @book.runs[id].size > 4 }.sort,
             missing_commits: jobs.select do |id|
@@ -250,36 +250,34 @@ module WurkSoak
       def invalid_handoffs
         @invalid_handoffs ||= begin
           edges = @book.handoffs
-          invalid = @book.handoff_errors.dup
-          edges.each do |source, target|
-            unless (@book.pushes[source] || @book.push_errs[source])&.kind == 'native_runtime' &&
-                   @book.pushes[target]&.kind == 'native_runtime'
-              invalid << source
-            end
+          invalid = edges.filter_map do |source, targets|
+            next source unless (@book.pushes[source] || @book.push_errs[source])&.kind == 'native_runtime'
+
+            source unless targets.keys.all? { |target| @book.pushes[target]&.kind == 'native_runtime' }
           end
-          (invalid + handoff_cycle_members(edges)).uniq.sort
+          (invalid + nonterminating_handoffs(edges)).uniq.sort
         end
       end
 
-      def handoff_cycle_members(edges)
-        invalid = []
-        visited = {}
-        edges.each_key do |start|
-          path = []
-          positions = {}
-          node = start
-          while edges.key?(node) && !visited[node]
-            if positions.key?(node)
-              invalid.concat(path[positions[node]..])
-              break
-            end
-            positions[node] = path.size
-            path << node
-            node = edges.fetch(node)
-          end
-          path.each { |id| visited[id] = true }
+      # Remove terminal successors and then their fully resolved predecessors.
+      # Remaining sources reach a cycle, even if another branch reached a terminal job.
+      def nonterminating_handoffs(edges)
+        remaining = edges.transform_values(&:size)
+        predecessors = Hash.new { |hash, target| hash[target] = [] }
+        edges.each do |source, targets|
+          targets.each_key { |target| predecessors[target] << source }
         end
-        invalid
+        terminal = predecessors.keys.reject { |target| remaining.key?(target) }
+        until terminal.empty?
+          predecessors[terminal.pop].each do |source|
+            remaining[source] -= 1
+            next unless remaining[source].zero?
+
+            remaining.delete(source)
+            terminal << source
+          end
+        end
+        remaining.keys
       end
 
       # A jid completed more than once, each extra completion explained by a
@@ -298,6 +296,9 @@ module WurkSoak
       def each_duplicate(&)
         @book.dones.each do |jid, dones|
           dones.each_cons(2) { |a, b| yield jid, a, b, a.kind }
+        end
+        @book.handoffs.each do |source, targets|
+          targets.values.each_cons(2) { |a, b| yield source, a, b, a.kind }
         end
         @book.callbacks.each do |bid, cbs|
           cbs.each_cons(2) { |a, b| yield bid, a, b, 'callback' }

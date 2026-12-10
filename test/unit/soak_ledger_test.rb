@@ -287,6 +287,39 @@ class SoakLedgerTest < Wurk::Test::UnitCase
     assert_empty judge[:rescheduled][:invalid]
   end
 
+  def test_retry_free_push_error_with_observed_starts_cannot_hide_the_fifth_attempt
+    rows = [%w[push_err 1 1 j1 no_retry RedisClient::ConnectionError]]
+    5.times { |index| rows << ['run', index + 2, 2, 'j1', 'no_retry'] }
+    write(*rows, %w[commit 8 2 j1 no_retry], %w[done 9 2 j1 no_retry])
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:no_retry][:over_attempt_limit]
+  end
+
+  def test_native_handoff_replay_after_worker_death_accounts_for_both_successors
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[chaos 3 1 2 kill9],
+          %w[push 4 3 j3 native_runtime], %w[handoff 4 3 j1 native_runtime j3],
+          %w[run 5 4 j2 native_runtime], %w[body_start 5 4 a2 native_runtime digest|j2],
+          %w[body_finish 6 4 a2 native_runtime digest|j2], %w[done 6 4 j2 native_runtime],
+          %w[run 7 4 j3 native_runtime], %w[body_start 7 4 a3 native_runtime digest|j3],
+          %w[body_finish 8 4 a3 native_runtime digest|j3], %w[done 8 4 j3 native_runtime]
+
+    assert judge[:balanced]
+    assert_equal 2, judge[:rescheduled][:count]
+    assert_equal 1, judge[:duplicates][:by_window].dig('deferred_ack', :count)
+  end
+
+  def test_native_second_successor_without_a_replay_window_fails
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[push 4 3 j3 native_runtime],
+          %w[handoff 4 3 j1 native_runtime j3], %w[done 6 4 j2 native_runtime],
+          %w[done 8 4 j3 native_runtime]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:duplicates][:unattributed]
+  end
+
   def test_native_handoff_does_not_hide_an_unrecorded_successor
     write %w[push 1 1 j1 native_runtime], %w[handoff 2 2 j1 native_runtime missing]
 
