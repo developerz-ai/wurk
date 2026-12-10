@@ -79,6 +79,23 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
     assert_operator calls.max, :<=, 512, 'advancing one key must not retransmit the retained page'
   end
 
+  def test_resumed_checkpoint_reads_only_the_budgeted_slice
+    keys = Array.new(120) { |i| "b-#{i}-#{'x' * 200}" }
+    page(keys)
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: @checkpoint)
+
+    assert_equal 1, scanner.call(limit: 1).visited
+    replies = []
+    pool = wrapped_pool do |args, result|
+      replies << result if args[0] == 'EVALSHA' && args[3] == @checkpoint && args[4] == 'read'
+    end
+    resumed = Wurk::Batch::CallbackRecovery::Discovery.new(pool: pool, checkpoint: @checkpoint)
+
+    assert_equal 1, resumed.call(limit: 1).visited
+    assert_equal 5, replies.fetch(0).size
+    assert_equal keys[1], replies.fetch(0).last
+  end
+
   def offset
     @client.call('HGET', @checkpoint, 'offset')
   end
@@ -245,7 +262,7 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
   end
 
   def test_lost_install_reply_reuses_the_persisted_page_instead_of_scanning_past_it
-    key, queue = pending_callback
+    _, queue = pending_callback
     scans = 0
     dropped = false
     pool = wrapped_pool do |args, result|
@@ -262,7 +279,7 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
 
     assert_equal 1, scans
     assert_equal retained, @client.call('HGET', @checkpoint, 'id')
-    assert_equal [key], JSON.parse(@client.call('HGET', @checkpoint, 'keys'))
+    assert_nil @client.call('HGET', @checkpoint, 'key:0')
     assert_equal 1, resumed.visited
     assert_equal 1, resumed.recovered
     assert_equal 1, @client.call('LLEN', "queue:#{queue}")

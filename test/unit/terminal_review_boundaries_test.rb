@@ -56,6 +56,8 @@ class TerminalReviewBoundariesTest < TerminalDiscoveryCase
       conn.call('HSET', first.tokens_key, other.jid, other.generation)
       conn.call('SADD', "#{first.batch_key}-jids", other.jid)
       conn.call('HSET', first.batch_key, 'pending', '2', 'total', '2')
+      conn.call('SADD', "#{first.batch_key}-failed", first.jid)
+      conn.call('HSET', first.batch_key, 'failures', '1')
     end
     @store.register(first)
     claim = @store.claim(first)
@@ -75,11 +77,16 @@ class TerminalReviewBoundariesTest < TerminalDiscoveryCase
       assert_equal 1, conn.call('SISMEMBER', "#{first.batch_key}-jids", first.jid)
       assert_equal 0, conn.call('SISMEMBER', "#{first.batch_key}-died", first.jid)
       assert_equal 1, conn.call('SISMEMBER', "#{first.batch_key}-died", other.jid)
+      assert_equal conn.call('SCARD', "#{first.batch_key}-failed").to_s, conn.call('HGET', first.batch_key, 'failures')
     end
   end
 
   def test_actual_reaper_retires_committed_success_without_repeating_its_body
     receipt = successful_delivery
+    @pool.with do |conn|
+      conn.call('HSET', receipt.batch_key, 'callbacks', JSON.dump([['success', 'ReviewCallback', {}]]),
+                'callback_queue', @queue)
+    end
     library = File.expand_path('../../lib', __dir__)
     fixture = File.expand_path('../support/terminal_review_fixture', __dir__)
     program = <<~CHILD
@@ -119,6 +126,7 @@ class TerminalReviewBoundariesTest < TerminalDiscoveryCase
     assert_equal 0, length(private_queue)
     assert_equal '1', value(@body)
     assert_empty @store.due(10)
+    assert_equal 1, length(Wurk::Keys.queue(@queue))
   end
 
   def test_success_commit_replay_finishes_its_interrupted_cleanup
@@ -186,20 +194,29 @@ class TerminalReviewBoundariesTest < TerminalDiscoveryCase
 
   def test_repeated_authority_timeouts_can_shutdown_without_retiring_source
     successful_delivery
-    calls = 0
+    reads = Queue.new
     @store.define_singleton_method(:state) do |_receipt|
-      calls += 1
-      raise Wurk::Shutdown if calls == 3
-
+      reads << true
       raise RedisClient::ReadTimeoutError, 'synthetic authority timeout'
     end
-    @processor.process_one
+    thread = Thread.new { @processor.process_one }
+    reads.pop
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    until thread.backtrace&.any? { |line| line.include?('sleep') }
+      flunk 'processor did not enter retry backoff' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      Thread.pass
+    end
+    thread.raise(Wurk::Shutdown)
+
+    assert thread.join(5), 'processor did not exit on shutdown'
     @capsule.fetcher.flush_pending_acks
 
-    assert_equal 3, calls
     assert_equal 1, length(private_queue)
     assert_nil value(@body)
     assert_nil value(@before)
+  ensure
+    thread&.kill
   end
 
   def test_serialized_receipt_spoof_cannot_replace_the_authoritative_ephemeral_generation

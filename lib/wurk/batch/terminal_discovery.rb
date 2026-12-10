@@ -120,6 +120,28 @@ module Wurk
           redis { |connection| Lua::Loader.eval_cached(connection, :terminal_due, keys: [journal], argv: [limit]) }
         end
 
+        def redrive_success(receipt)
+          values = success_state(receipt)
+          return unless values[0] == receipt.generation
+
+          Callbacks.retrying(outage_budget: Callbacks::STORE_OUTAGE_BUDGET) do
+            Callbacks.maybe_fire(receipt.bid, pending: values[1].to_i, live: values[2].to_i, kids: values[3].to_i)
+          end
+        rescue *STORE_ERRORS => e
+          raise Wurk::Shutdown, 'terminal success callback authority unavailable', cause: e
+        end
+
+        def success_state(receipt)
+          redis do |connection|
+            connection.pipelined do |pipe|
+              pipe.call('HGET', receipt.batch_key, "_wurk_success_generation:#{receipt.jid}")
+              pipe.call('HGET', receipt.batch_key, 'pending')
+              pipe.call('SCARD', "#{receipt.batch_key}-jids")
+              pipe.call('SCARD', "#{receipt.batch_key}-pkids")
+            end
+          end
+        end
+
         def claim(receipt)
           key = "#{journal}:lease:#{Digest::SHA256.hexdigest(receipt.member)}"
           token = SecureRandom.hex(16)
@@ -204,7 +226,10 @@ module Wurk
 
           case authority_state(receipt)
           when 0 then with_receipt(job, receipt, &)
-          when 1, 2 then raise JobRetry::Skip
+          when 1
+            @store.redrive_success(receipt)
+            raise JobRetry::Skip
+          when 2 then raise JobRetry::Skip
           else raise Wurk::Shutdown, 'terminal replay authority unavailable'
           end
         end

@@ -111,6 +111,31 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
     assert_equal %w[complete success], queued.map { |job| job.fetch('args')[2] }.sort
   end
 
+  def test_callback_free_parent_chain_advances_only_one_level_per_plan
+    bids = Array.new(24) { |index| "#{@namespace}-#{index}" }
+    bids.each_with_index do |bid, index|
+      key = "b-#{bid}"
+      @redis.call('HSET', key, '_wurk_callback_planner', 'v1', '_wurk_callback_protocol', 'v1',
+                  '_wurk_ack_protocol', 'success-v1', '_wurk_callback_dirty', index.zero? ? '1' : '0',
+                  '_wurk_callback_revision', '1', 'callbacks', '[]', 'pending', '0',
+                  'parent_bid', bids[index + 1].to_s)
+      @redis.call('SADD', "b-#{bids[index + 1]}-pkids", bid) if index + 1 < bids.size
+    end
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+
+    bids.each_with_index do |bid, index|
+      assert_equal :settled, planner.call(bid, limit: 1)
+      assert_equal '0', @redis.call('HGET', "b-#{bid}", '_wurk_callback_dirty')
+      next if index + 1 == bids.size
+
+      assert_equal '1', @redis.call('HGET', "b-#{bids[index + 1]}", '_wurk_callback_dirty')
+      next if index + 2 == bids.size
+
+      assert_equal '0', @redis.call('HGET', "b-#{bids[index + 2]}", '_wurk_callback_dirty')
+      assert_equal 1, @redis.call('SISMEMBER', "b-#{bids[index + 2]}-pkids", bids[index + 1])
+    end
+  end
+
   def refused_middleware(mode)
     Class.new do
       define_method(:call) do |_worker, job, _queue, _pool, &block|

@@ -13,6 +13,7 @@ local function wurk_death_ack(batch, live, died, failed, children, jid, expiry, 
       local current = redis.call('HGET', tokens, witness[1])
       if not current then error('death generation authority unavailable') end
       if current ~= witness[4] then
+        redis.call('HSET', batch, 'failures', redis.call('SCARD', failed))
         redis.call('HDEL', batch, '_wurk_death_ack', '_wurk_death_ack_expiry', '_wurk_death_ack_first', '_wurk_death_ack_generation')
         return false
       end

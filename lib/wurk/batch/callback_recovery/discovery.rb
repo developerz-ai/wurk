@@ -10,7 +10,7 @@ module Wurk
       # A page is immutable within its generation; only the scalar offset advances.
       class Discovery
         Result = Data.define(:visited, :recovered, :malformed)
-        State = Data.define(:id, :cursor, :keys, :offset)
+        State = Data.define(:id, :cursor, :keys, :offset, :size)
         class InvalidCheckpoint < ArgumentError
         end
         PROTOCOL = 'wurk-callback-scan-v1'
@@ -40,7 +40,7 @@ module Wurk
         private
 
         def load_page(limit)
-          state = read_page
+          state = read_page(limit)
           return state unless exhausted?(state)
 
           fresh = scan_page(state.cursor, limit)
@@ -52,12 +52,13 @@ module Wurk
           reply = @pool.with do |conn|
             conn.call('SCAN', cursor, 'MATCH', 'b-*', 'TYPE', 'hash', 'COUNT', limit)
           end
-          State.new(id: SecureRandom.hex(16), cursor: reply.fetch(0), keys: reply.fetch(1).freeze, offset: 0)
+          keys = reply.fetch(1).freeze
+          State.new(id: SecureRandom.hex(16), cursor: reply.fetch(0), keys: keys, offset: 0, size: keys.size)
         end
 
-        def read_page
-          reply = checkpoint(['read'])
-          return State.new(id: '', cursor: '0', keys: [].freeze, offset: 0) if reply.empty?
+        def read_page(limit)
+          reply = checkpoint(['read', limit])
+          return State.new(id: '', cursor: '0', keys: [].freeze, offset: 0, size: 0) if reply.empty?
 
           parse_page(reply)
         rescue JSON::ParserError, TypeError
@@ -65,13 +66,12 @@ module Wurk
         end
 
         def parse_page(reply)
-          id, cursor, offset, size, encoded = reply
-          keys = JSON.parse(encoded)
-          unless valid_identity?(id, cursor) && valid_keys?(keys, size) && valid_offset?(offset, keys)
+          id, cursor, offset, size, *keys = reply
+          unless valid_identity?(id, cursor) && valid_keys?(keys) && valid_offset?(offset, size)
             raise InvalidCheckpoint, 'invalid callback discovery checkpoint'
           end
 
-          State.new(id: id, cursor: cursor, keys: keys.freeze, offset: offset.to_i)
+          State.new(id: id, cursor: cursor, keys: keys.freeze, offset: offset.to_i, size: size.to_i)
         end
 
         def valid_identity?(page_id, cursor)
@@ -79,19 +79,20 @@ module Wurk
             cursor.match?(/\A(?:0|[1-9][0-9]{0,19})\z/) && cursor.to_i < 2**64
         end
 
-        def valid_keys?(keys, size)
-          keys.is_a?(Array) && keys.all? { |key| key.is_a?(String) && key.start_with?('b-') } && size == keys.size.to_s
+        def valid_keys?(keys)
+          keys.all? { |key| key.is_a?(String) && key.start_with?('b-') }
         end
 
-        def valid_offset?(offset, keys)
-          offset.is_a?(String) && offset.match?(/\A(?:0|[1-9][0-9]*)\z/) && offset.to_i <= keys.size
+        def valid_offset?(offset, size)
+          offset.is_a?(String) && offset.match?(/\A(?:0|[1-9][0-9]*)\z/) &&
+            size.is_a?(String) && size.match?(/\A(?:0|[1-9][0-9]*)\z/) && offset.to_i <= size.to_i
         end
 
         def visit_page(state, limit)
           visited = recovered = malformed = 0
           while visited < limit && !exhausted?(state)
             begin
-              recovered += recover_key(state.keys.fetch(state.offset))
+              recovered += recover_key(state.keys.fetch(visited))
             rescue CallbackRecovery::InvalidWitness
               malformed += 1
             end
@@ -104,7 +105,7 @@ module Wurk
         end
 
         def exhausted?(state)
-          state.offset == state.keys.size
+          state.offset == state.size
         end
 
         def recover_key(key)

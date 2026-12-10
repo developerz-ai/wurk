@@ -144,9 +144,7 @@ module Wurk
           pending, live, kids, planner = release_parent_barrier
           return false if live.nil?
 
-          if planner == 'v1'
-            self.class.new(pool: @pool, client: @client).call(@parent) if live.zero? && kids.zero?
-          else
+          unless planner == 'v1'
             Callbacks.clear_death_on_recovery(@parent)
             Callbacks.maybe_fire(@parent, pending: pending.to_i, live: live.to_i, kids: kids.to_i)
           end
