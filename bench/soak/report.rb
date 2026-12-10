@@ -42,6 +42,7 @@ module WurkSoak
         "out_of_order #{v[:batches][:out_of_order].size}",
         "  cron #{v[:cron]}  unique #{v[:unique]}  push_errors #{v[:push_errors]}  lossy_drops #{v[:lossy_drops]}",
         "  no_retry #{v[:no_retry]}  native #{v[:native]}  rescheduled #{v[:rescheduled]}",
+        "  leadership #{v[:leadership]}",
         "  chaos #{v[:chaos]}",
         "  slopes/min: child PSS kB #{s[:child_pss_kb_per_min]}  fleet PSS kB #{s[:fleet_pss_kb_per_min]}  " \
         "redis keys #{s[:redis_keys_per_min]}  redis bytes #{s[:redis_used_memory_bytes_per_min]}"

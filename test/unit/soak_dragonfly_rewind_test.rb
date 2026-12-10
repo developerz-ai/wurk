@@ -68,6 +68,27 @@ class SoakDragonflyRewindTest < Wurk::Test::UnitCase
     client&.close
   end
 
+  def test_leadership_identity_tracks_actual_native_process_restart
+    initial = @server.leadership_process_identity
+
+    assert_match(/\Adragonfly:/, initial)
+    assert_equal initial, @server.leadership_process_identity
+
+    @server.kill9_and_restart
+    restarted = @server.leadership_process_identity
+
+    assert_match(/\Adragonfly:/, restarted)
+    refute_equal initial, restarted
+  end
+
+  def test_leadership_identity_refuses_an_unmatched_namespace_process
+    probe = @server.client
+    probe.define_singleton_method(:call) { |*| "process_id:999999999\r\ndragonfly_version:1.38.0\r\n" }
+    @server.define_singleton_method(:client) { probe }
+
+    assert_nil @server.leadership_process_identity
+  end
+
   def test_native_two_file_snapshot_restores_exact_checkpoint_and_same_fenced_endpoint
     old = enqueue('checkpoint')
     checkpoint = @server.snapshot
