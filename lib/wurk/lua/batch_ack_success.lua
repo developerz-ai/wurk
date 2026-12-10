@@ -22,6 +22,8 @@
 if redis.call("exists", KEYS[1]) == 0 then
   return { redis.call("srem", KEYS[2], ARGV[1]), 0, -1, -1 }
 end
+local recovery = wurk_success_ack(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1])
+if recovery then return recovery end
 if redis.call("srem", KEYS[3], ARGV[1]) == 1 then
   redis.call("hincrby", KEYS[1], "failures", -1)
 end

@@ -8,6 +8,7 @@
 -- KEYS = [b-<bid>, b-<bid>-jids]
 -- ARGV = [sentinel, expiry_seconds]
 -- Returns 1 when the hold was taken, 0 when it was already held.
+wurk_assert_no_ack_witness(KEYS[1])
 local added = redis.call("sadd", KEYS[2], ARGV[1])
 if added == 1 then
   redis.call("hincrby", KEYS[1], "pending", 1)

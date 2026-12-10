@@ -27,7 +27,7 @@
     redis.call("hincrby", KEYS[1], "failures", 1)
     end
 - entry: 'Batch `b-<bid>-failinfo` is not written or imported'
-  anchor: 'lib/wurk/batch/death_handler.rb#L32-L39'
+  anchor: 'lib/wurk/batch/death_handler.rb#L53-L60'
   fragment: |-
     keys: ["b-#{bid}", "b-#{bid}-jids", "b-#{bid}-died", "b-#{bid}-failed", "b-#{bid}-pkids"],
     argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
@@ -75,7 +75,7 @@
     Wurk.redis do |conn|
     conn.pipelined { |pipe| Batch.keys_for(bid).each { |key| pipe.call('EXPIRE', key, seconds) } }
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch/death_handler.rb#L60-L63'
+  anchor: 'lib/wurk/batch/death_handler.rb#L72-L75'
   fragment: |-
     Wurk.redis do |conn|
     conn.pipelined do |pipe|

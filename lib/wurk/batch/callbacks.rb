@@ -352,17 +352,12 @@ module Wurk
       # re-enqueuing `:death`.
       def clear_death_on_recovery(bid)
         return unless death_fired?(bid)
-        return if own_died_remaining?(bid)
         return if any_child_dead?(bid)
 
         Wurk.redis do |conn|
-          conn.call('HDEL', "b-#{bid}", 'death')
-          conn.call('ZREM', 'dead-batches', bid)
+          Wurk::Lua::Loader.eval_cached(conn, :batch_clear_death,
+                                        keys: ["b-#{bid}", "b-#{bid}-died", 'dead-batches'], argv: [bid])
         end
-      end
-
-      def own_died_remaining?(bid)
-        Wurk.redis { |conn| conn.call('SCARD', "b-#{bid}-died") }.to_i.positive?
       end
 
       # Two round trips however many kids: the death flags are read in one

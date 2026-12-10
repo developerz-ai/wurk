@@ -39,7 +39,9 @@ class LuaTest < Wurk::Test::UnitCase
     assert_equal(
       %i[zpopbyscore reliable_schedule_promote scheduled_claim reliable_requeue requeue_unit reclaim_orphan
          batch_push batch_schedule batch_ack_success batch_ack_failed batch_ack_complete batch_invalidate
-         batch_append_callback batch_hold batch_kid_done batch_remove_jobs batch_delete
+         batch_append_callback batch_clear_death batch_hold batch_kid_done batch_remove_jobs batch_delete
+         batch_link_child
+         terminal_claim terminal_death_ack terminal_due terminal_register terminal_replay terminal_settle
          fast_delete_window release_if_owner leader_campaign cron_claim_fire
          limiter_register limiter_list_sweep
          limiter_concurrent_acquire limiter_concurrent_release

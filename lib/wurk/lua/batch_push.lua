@@ -28,6 +28,7 @@
 -- KEYS = [b-<bid>, b-<bid>-jids, queue_list, queues_set, b-<bid>-died, dead-batches]
 -- ARGV = [queue_name, jid, job_json, bid, expiry_seconds]
 -- Returns 1.
+wurk_assert_no_ack_witness(KEYS[1])
 if redis.call("srem", KEYS[5], ARGV[2]) == 1 then
   redis.call("sadd", KEYS[2], ARGV[2])
   if redis.call("scard", KEYS[5]) == 0 then

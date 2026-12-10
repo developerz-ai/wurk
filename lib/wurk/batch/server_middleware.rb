@@ -134,6 +134,9 @@ module Wurk
             argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
           )
         end
+      rescue ::RedisClient::Error, ::ConnectionPool::TimeoutError => e
+        # JobRetry still needs the original exception for retry and death policy.
+        error_config.handle_exception(e, { context: "batch #{bid}: recording failed job", bid: bid, jid: jid })
       end
     end
   end

@@ -943,7 +943,7 @@ Wurk does not manage the old hash's retention or convert its contents.
 **Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L63-L74),
 [current failure writer](../../lib/wurk/batch/server_middleware.rb#L125-L134),
 [JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L10-L17),
-[death writer](../../lib/wurk/batch/death_handler.rb#L32-L39), and
+[death writer](../../lib/wurk/batch/death_handler.rb#L53-L60), and
 [sweep key scope](../../lib/wurk/batch.rb#L70-L109).
 `test/unit/batch_status_test.rb`, `test_failure_info_returns_empty_array`,
 pins the empty return, not migration or retention of old failinfo hashes.
@@ -981,7 +981,7 @@ JSON field and reverse indexes.
 [carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),
 [delete key selection](../../lib/wurk/batch/status.rb#L130-L136),
 [linger expiry](../../lib/wurk/batch/callbacks.rb#L273-L277), and
-[death NX expiry](../../lib/wurk/batch/death_handler.rb#L60-L63).
+[death NX expiry](../../lib/wurk/batch/death_handler.rb#L72-L75).
 `test/unit/batch_status_test.rb`, `test_tags_round_trips_json`, covers the
 JSON reader, not import of a Pro-shaped per-batch set.
 
@@ -1076,7 +1076,7 @@ documents the silent skip; it does not resolve the callback-marker/`notify`/
 
 **Why:** the `at` record field *is* the release score — `flow_advance.lua` HMGETs it and ZADDs the stored payload onto `schedule` with it at a release that can come long after creation; it is carried on the record (`creation.rb` writes it as a string and stores the payload as the schedule member) so the advance script never JSON-decodes the payload — the cjson rule — and the dashboard/API can show the fire time without decoding the schedule member. `enqueued` means out of the flow's hands: the script writes it before the `at:` branch, and a schedule-bound node's remaining wait is ordinary scheduler promotion, not flow state, while `waiting` would misreport already-satisfied dependencies as pending and stall every progress view reading state.
 
-**Anchor:** `lib/wurk/flow/creation.rb:209-218`, `lib/wurk/lua/flow_advance.lua:126-143`.
+**Anchor:** `lib/wurk/flow/creation.rb:209-218`, `lib/wurk/lua/flow_advance.lua:131-148`.
 
 ## Sidekiq Enterprise / web internals not provided
 

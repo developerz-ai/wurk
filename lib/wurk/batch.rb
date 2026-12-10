@@ -518,10 +518,9 @@ module Wurk
     # every sibling that follows.
     def link_to_parent(pipe)
       parent_key = "b-#{current_parent_bid}"
-      pipe.call('SADD', "#{parent_key}-kids", @bid)
-      pipe.call('SADD', "#{parent_key}-pkids", @bid)
-      pipe.call('EXPIRE', "#{parent_key}-kids", DEFAULT_EXPIRY_SECONDS, 'NX')
-      pipe.call('EXPIRE', "#{parent_key}-pkids", DEFAULT_EXPIRY_SECONDS, 'NX')
+      Wurk::Lua::Loader.eval_with_source(pipe, :batch_link_child,
+                                         keys: [parent_key, "#{parent_key}-kids", "#{parent_key}-pkids"],
+                                         argv: [@bid, DEFAULT_EXPIRY_SECONDS])
     end
 
     # Read after the buffer flushed, so `total` reflects everything the block

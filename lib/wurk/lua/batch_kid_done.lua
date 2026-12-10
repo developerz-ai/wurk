@@ -6,6 +6,7 @@
 -- KEYS = [b-<parent>, b-<parent>-jids, b-<parent>-pkids]
 -- ARGV = [child bid]
 -- Returns [pending, live_jids, pending_kids] for the parent.
+wurk_assert_no_ack_witness(KEYS[1])
 redis.call("srem", KEYS[3], ARGV[1])
 if redis.call("exists", KEYS[1]) == 0 then
   return { 0, -1, -1 }

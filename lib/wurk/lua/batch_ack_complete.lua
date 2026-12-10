@@ -12,6 +12,9 @@
 -- Returns [live_jids, died_count, first_death, pending_kids, pending].
 -- `first_death` is 1 the first time *any* jid is SADDed into the died set,
 -- 0 thereafter — caller uses it to fire `:death` exactly once per batch.
+local recovered = wurk_death_ack(KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5], ARGV[1], ARGV[2])
+if recovered then return recovered end
+wurk_assert_no_ack_witness(KEYS[1])
 local was_pre_existing_death = redis.call("scard", KEYS[3])
 redis.call("srem", KEYS[2], ARGV[1])
 if redis.call("srem", KEYS[4], ARGV[1]) == 1 then
