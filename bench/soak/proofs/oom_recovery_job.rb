@@ -17,9 +17,12 @@ class OomInflightJob
   module Acknowledgement
     def defer_ack(ack)
       super
+      return if @oom_probe_attempted
+
       path = ENV.fetch('OOM_PROOF_DIR')
       return unless ack.jid == File.read("#{path}/private-jid").strip
 
+      @oom_probe_attempted = true
       flush_pending_acks
     rescue RedisClient::ConnectionError
       raise unless held_acks.include?(ack)
