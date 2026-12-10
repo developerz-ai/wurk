@@ -52,7 +52,7 @@ class SoakPartitionTest < Wurk::Test::UnitCase
   end
 
   def test_partition_blackholes_existing_and_new_connections_but_not_the_control_plane
-    client = proxied
+    client = proxied(timeout: 0.5)
 
     assert_equal 'PONG', client.call('PING')
     @fault = Thread.new { @server.partition_for(5) }
@@ -74,8 +74,8 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     assert partition_socket.wait_readable(2), 'partition-era socket stayed open after healing'
     assert_nil partition_socket.read(1)
     assert_equal 'PONG', client.call('PING')
-    assert_equal 'PONG', proxied.call('PING')
-    assert_equal 'yes', proxied.call('GET', 'control-plane-works')
+    assert_equal 'PONG', proxied(timeout: 1).call('PING')
+    assert_equal 'yes', proxied(timeout: 1).call('GET', 'control-plane-works')
     assert_nil direct.call('GET', 'must-not-arrive'), 'discarded commands must not replay after recovery'
   ensure
     partition_socket&.close
