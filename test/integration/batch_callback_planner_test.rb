@@ -1,0 +1,290 @@
+# frozen_string_literal: true
+
+require_relative '../test_helper'
+require 'wurk/batch/callback_recovery/planner'
+require 'open3'
+require 'io/wait'
+require 'rbconfig'
+require 'securerandom'
+require 'logger'
+
+class BatchCallbackPlannerTest < Wurk::Test::UnitCase
+  def setup
+    super
+    @url = Wurk::Test.redis_url
+    Wurk.configuration.redis = { url: @url }
+    Wurk.configuration.logger = Logger.new(IO::NULL)
+    @pool = Wurk.configuration.redis_pool
+    @redis = RedisClient.config(url: @url).new_client
+    @namespace = "planner-#{SecureRandom.hex(8)}"
+    @env = { 'REDIS_URL' => @url, 'PROOF_NAMESPACE' => @namespace }
+  end
+
+  def teardown
+    @redis.close
+    super
+  end
+
+  def actor(mode, env = {})
+    path = File.expand_path('../support/callback_planner/actor.rb', __dir__)
+    library = File.expand_path('../../lib', __dir__)
+    output, error, status = Open3.capture3(@env.merge(env), RbConfig.ruby, '-I', library, path, mode,
+                                           stdin_data: "CONTINUE\n")
+
+    assert_predicate status, :success?, "#{mode} failed: #{error}\n#{output}"
+    JSON.parse(output.lines.last)
+  end
+
+  def seed(nested: false)
+    @env['NESTED'] = nested ? '1' : '0'
+    seeded = actor('seed')
+    @bid = seeded.fetch('bid')
+    @parent = seeded.fetch('parent')
+    @env['SOURCE_BID'] = @bid
+    @key = "b-#{@bid}"
+  end
+
+  def queued
+    @redis.call('LRANGE', "queue:#{@namespace}:callbacks", 0, -1).map { |raw| JSON.parse(raw) }
+  end
+
+  def test_new_process_recovers_retained_normal_middleware_payload_after_original_private_ack
+    seed
+    actor('perform', 'FAIL_CALLBACK_PUBLISH' => '1', 'UNKNOWN_PREPARED_RESULT' => '1')
+
+    assert_equal %w[0 1], @redis.call('HMGET', @key, 'pending', '_wurk_callback_dirty')
+    assert_empty queued
+    retained = @redis.call('HGET', @key, '_wurk_cb_prepared:complete:0')
+
+    assert_equal '1', @redis.call('GET', "#{@namespace}:prepared")
+    actor('discover', 'PROBE_VERSION' => 'changed')
+
+    assert_equal retained.b, @redis.call('HGET', @key, '_wurk_cb_prepared:complete:0').b
+    complete = queued.find { |job| job.fetch('args')[2] == 'complete' }
+    success = queued.find { |job| job.fetch('args')[2] == 'success' }
+
+    assert_equal 'initial', complete.fetch('prepared_by')
+    assert_equal 'changed', success.fetch('prepared_by')
+    assert_equal 12_345_678_901_234_567, complete.fetch('args')[3].fetch('amount_cents')
+    assert_equal 'λ😀', complete.fetch('args')[3].fetch('label')
+    result = actor('callbacks')
+
+    assert_equal({ 'complete' => '1', 'success' => '1', 'body' => '1', 'prepared' => '2' }, result)
+  end
+
+  def test_nested_recovery_enrolls_callbacks_without_replaying_original_body
+    seed(nested: true)
+    actor('perform', 'FAIL_CALLBACK_PUBLISH' => '1')
+    actor('discover')
+    result = actor('callbacks')
+
+    assert_equal %w[1 1 1 1 1 4],
+                 result.values_at('complete', 'success', 'parent_complete', 'parent_success', 'body', 'prepared')
+  end
+
+  def test_unknown_root_enqueue_result_remains_at_least_once_without_invented_parent_membership
+    seed
+    actor('perform', 'UNKNOWN_ROOT_RESULT' => '1')
+
+    assert_operator queued.size, :>, 0
+    actor('discover')
+    complete = queued.select { |job| job.fetch('args')[2] == 'complete' }
+
+    assert_equal 1, complete.map { |job| job.fetch('jid') }.uniq.size
+    assert(complete.all? { |job| !job.key?('bid') })
+    result = actor('callbacks')
+
+    assert_operator result.fetch('complete').to_i, :>=, 1
+    assert_equal %w[1 1 2], result.values_at('success', 'body', 'prepared')
+  end
+
+  def test_callback_budget_resumes_reserved_event_without_repreparation
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+
+    assert_equal :pending, planner.call(@bid, limit: 1)
+    assert_equal 1, queued.size
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_equal :settled, planner.call(@bid, limit: 1)
+    assert_equal %w[complete success], queued.map { |job| job.fetch('args')[2] }.sort
+  end
+
+  def refused_middleware(mode)
+    Class.new do
+      define_method(:call) do |_worker, job, _queue, _pool, &block|
+        next nil if mode == 'halt'
+
+        job['at'] = Time.now.to_f + 100 if mode == 'schedule'
+        job['track'] = true if mode == 'track'
+        job['bid'] = 'unowned-parent' if mode == 'parent'
+        job['class'] = 'PlannerProofBody' if mode == 'class'
+        job['jid'] = 'a' * 24 if mode == 'jid'
+        job['args'][0] = 'foreign-source' if mode == 'source'
+        job['args'][1] = 'UnownedCallback' if mode == 'target'
+        job['args'][2] = 'death' if mode == 'event'
+        block.call
+      end
+    end
+  end
+
+  def test_unsupported_preparation_retains_intent_and_never_publishes
+    %w[halt schedule track parent class jid source target event].each do |mode|
+      seed
+      actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+      chain = Wurk.configuration.client_middleware.dup
+      chain.add(refused_middleware(mode))
+      client = Wurk::Client.new(pool: @pool, chain: chain)
+      planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool, client: client)
+      assert_raises(Wurk::Batch::CallbackRecovery::Planner::UnsupportedPreparation) { planner.call(@bid) }
+      assert_empty queued
+      assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+      assert_nil @redis.call('HGET', @key, '_wurk_cb_prepared:complete:0')
+    end
+  end
+
+  def parent_mutating_client(change, parent_key)
+    chain = Wurk.configuration.client_middleware.dup
+    middleware = Class.new do
+      define_method(:call) do |_worker, _job, _queue, pool, &block|
+        pool.with do |conn|
+          field = change == 'death' ? 'death' : '_wurk_callback_planner'
+          value = change == 'death' ? '1' : 'unsupported'
+          conn.call('HSET', parent_key, field, value)
+        end
+        block.call
+      end
+    end
+    chain.add(middleware)
+    Wurk::Client.new(pool: @pool, chain: chain)
+  end
+
+  def test_parent_authority_change_after_preparation_refuses_new_native_enrollment
+    %w[death version].each do |change|
+      seed(nested: true)
+      actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+      parent_key = "b-#{@parent}"
+      before = @redis.call('HMGET', parent_key, 'pending', 'total')
+      client = parent_mutating_client(change, parent_key)
+      planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool, client: client)
+      error = begin
+        planner.call(@bid)
+      rescue RedisClient::CommandError, Wurk::Batch::CallbackRecovery::Planner::UnsupportedPreparation => e
+        e
+      end
+
+      assert_equal before, @redis.call('HMGET', parent_key, 'pending', 'total')
+      assert_instance_of RedisClient::CommandError, error
+      assert_includes error.message, 'callback parent planner authority unavailable'
+      assert_equal 0, @redis.call('SCARD', "#{parent_key}-jids")
+      assert_empty queued
+      assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    end
+  end
+
+  def test_accepted_parent_admission_replays_after_parent_authority_changes
+    seed(nested: true)
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    parent_key = "b-#{@parent}"
+    job = { 'class' => 'Wurk::Batch::CallbackJob', 'jid' => SecureRandom.hex(12), 'bid' => @parent,
+            'queue' => "#{@namespace}:callbacks", 'args' => [@bid, 'PlannerProofCallback', 'complete', {}] }
+    marker = '-- callback-admission-committed:'
+    script = Wurk::Lua::SCRIPTS.fetch(:callback_publish).sub(marker, "error('injected accepted admission')\n#{marker}")
+    keys = [parent_key, "#{parent_key}-jids", "queue:#{job.fetch('queue')}", 'queues']
+    argv = [job.fetch('jid'), job.fetch('queue'), JSON.generate(job), Wurk::Batch::DEFAULT_EXPIRY_SECONDS, 'planner-v1']
+    error = assert_raises(RedisClient::CommandError) { @redis.call('EVAL', script, keys.size, *keys, *argv) }
+    assert_includes error.message, 'injected accepted admission'
+    assert_equal %w[1 1], @redis.call('HMGET', parent_key, 'pending', 'total')
+    @redis.call('HSET', parent_key, 'death', '1', '_wurk_callback_planner', 'unsupported')
+    writer = Wurk::Batch::CallbackRecovery.new(pool: @pool)
+
+    assert_equal 1, writer.publish(parent_bid: @parent, job: job, require_planner: true)
+    assert_equal 1, writer.publish(parent_bid: @parent, job: job, require_planner: true)
+    assert_equal %w[1 1], @redis.call('HMGET', parent_key, 'pending', 'total')
+    assert_nil @redis.call('HGET', parent_key, '_wurk_callback_admission')
+    assert_equal 1, queued.size
+  end
+
+  def test_supported_option_enrichment_and_routing_keep_immutable_delivery_identity
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    queue = "#{@namespace}:enriched"
+    chain = Wurk.configuration.client_middleware.dup
+    middleware = Class.new do
+      define_method(:call) do |_worker, job, _queue, _pool, &block|
+        job.fetch('args').fetch(3)['enriched'] = true
+        job['queue'] = queue
+        block.call
+      end
+    end
+    chain.add(middleware)
+    client = Wurk::Client.new(pool: @pool, chain: chain)
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool, client: client)
+
+    assert_equal :settled, planner.call(@bid)
+    jobs = @redis.call('LRANGE', "queue:#{queue}", 0, -1).map { |raw| JSON.parse(raw) }
+
+    assert_equal 2, jobs.size
+    jobs.each do |job|
+      assert_equal @bid, job.fetch('args')[0]
+      assert_equal 'PlannerProofCallback', job.fetch('args')[1]
+      assert job.fetch('args')[3].fetch('enriched')
+      assert_equal queue, job.fetch('queue')
+      refute job.key?('bid')
+    end
+  end
+
+  def test_buffered_client_does_not_treat_volatile_memory_as_durable_callback_publication
+    seed
+    actor('perform', 'RELIABLE_PUSH' => '1', 'FAIL_CALLBACK_PUBLISH' => '1')
+
+    assert_empty queued
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    actor('discover', 'RELIABLE_PUSH' => '1')
+
+    assert_equal %w[complete success], queued.map { |job| job.fetch('args')[2] }.sort
+    assert_equal '1', actor('callbacks').fetch('body')
+  end
+
+  def test_stale_planner_cannot_clear_newer_intent_after_real_reopen_and_ack
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    initial = @redis.call('HGET', @key, '_wurk_callback_revision')
+    path = File.expand_path('../support/callback_planner/actor.rb', __dir__)
+    library = File.expand_path('../../lib', __dir__)
+    Open3.popen3(@env.merge('PAUSE_PLAN_FINISH' => '1'), RbConfig.ruby, '-I', library, path,
+                 'plan_once') do |input, output, errors, waiter|
+      begin
+        assert output.wait_readable(30), 'planner did not reach finish barrier'
+        assert_equal "FINISH_READY\n", output.gets
+        actor('reopen')
+        actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+
+        assert_operator @redis.call('HGET', @key, '_wurk_callback_revision').to_i, :>, initial.to_i
+      ensure
+        input.puts('CONTINUE')
+        input.flush
+      end
+
+      assert output.wait_readable(30), 'planner did not return'
+      assert_equal 'pending', JSON.parse(output.gets).fetch('state')
+      assert waiter.join(10), 'planner did not exit'
+      assert_predicate waiter.value, :success?, errors.read
+    end
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_equal 'settled', actor('plan_once').fetch('state')
+    assert_equal '0', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_equal 2, queued.size
+    assert_equal '2', @redis.call('GET', "#{@namespace}:body")
+  end
+
+  def test_unmarked_legacy_batch_is_not_implicitly_enrolled
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    @redis.call('HDEL', @key, '_wurk_callback_planner')
+
+    assert_equal :idle, Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool).call(@bid)
+    assert_empty queued
+    assert_nil @redis.call('HGET', @key, '_wurk_cb_plan:complete')
+  end
+end

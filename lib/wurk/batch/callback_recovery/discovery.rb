@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../callback_recovery'
+require_relative 'planner'
 
 module Wurk
   class Batch
@@ -71,11 +72,19 @@ module Wurk
         end
 
         def recover_key(key)
-          witness = @pool.with { |conn| conn.call('HGET', key, '_wurk_callback_admission') }
-          return 0 if witness.nil?
-
-          @writer.recover(key)
-          1
+          values = @pool.with do |conn|
+            conn.call('HMGET', key, '_wurk_callback_admission', '_wurk_callback_dirty', '_wurk_callback_planner')
+          end
+          recovered = 0
+          unless values[0].nil?
+            @writer.recover(key)
+            recovered = 1
+          end
+          if values[1] == '1' && values[2] == 'v1'
+            result = Planner.new(pool: @pool).call(key.delete_prefix('b-'))
+            recovered = 1 if result == :settled
+          end
+          recovered
         end
 
         def advance(state)

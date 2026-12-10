@@ -14,6 +14,14 @@ if redis.call('HGET', KEYS[1], '_wurk_cb_published:' .. jid) == '1' then return 
 if redis.call('HEXISTS', KEYS[1], '_wurk_cb_registered:' .. jid) == 1 then
   error('callback registration has neither publication nor admission witness')
 end
+-- An accepted admission remains replayable; only fresh planner admissions require current authority.
+if ARGV[5] then
+  if ARGV[5] ~= 'planner-v1' then error('unsupported callback admission requirement') end
+  if redis.call('HGET', KEYS[1], '_wurk_callback_planner') ~= 'v1' or
+     redis.call('HGET', KEYS[1], 'death') == '1' then
+    error('callback parent planner authority unavailable')
+  end
+end
 local item = cjson.decode(payload)
 if item['jid'] ~= jid or item['queue'] ~= queue or item['bid'] ~= string.sub(KEYS[1], 3) or
    item['class'] ~= 'Wurk::Batch::CallbackJob' then error('callback payload authority mismatch') end

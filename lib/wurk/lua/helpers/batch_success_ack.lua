@@ -30,6 +30,11 @@ local function wurk_success_ack(batch, live, failed, children, jid)
     if redis.call('HGET', batch, '_wurk_callback_protocol') == 'v1' then
       fields[#fields + 1] = '_wurk_callback_dirty'
       fields[#fields + 1] = '1'
+      if redis.call('HGET', batch, '_wurk_callback_planner') == 'v1' then
+        local revision = wurk_increment_count(redis.call('HGET', batch, '_wurk_callback_revision'))
+        fields[#fields + 1] = '_wurk_callback_revision'
+        fields[#fields + 1] = revision
+      end
       if redis.call('HEXISTS', batch, '_wurk_cb_registered:' .. jid) == 1 then
         fields[#fields + 1] = '_wurk_cb_done:' .. jid
         fields[#fields + 1] = '1'

@@ -2,6 +2,7 @@
 
 require 'json'
 require_relative '../lua'
+require_relative 'callback_recovery/planner'
 
 module Wurk
   class Batch
@@ -107,6 +108,9 @@ module Wurk
       # the parent's fresh state when it finishes.
       def maybe_fire(bid, pending:, live:, kids:)
         return unless live.zero? && kids.zero?
+
+        planner = Wurk.redis { |conn| conn.call('HGET', "b-#{bid}", '_wurk_callback_planner') }
+        return CallbackRecovery::Planner.new(pool: Wurk.redis_pool).call(bid) if planner == 'v1'
 
         fire_complete(bid)
         fire_success(bid) if pending.zero? && !subtree_dead?(bid)

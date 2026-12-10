@@ -42,11 +42,11 @@ module Wurk
         @pool = pool
       end
 
-      def publish(parent_bid:, job:)
+      def publish(parent_bid:, job:, require_planner: false)
         validate_job!(parent_bid, job)
         parent_key = "b-#{parent_bid}"
         payload = JSON.generate(job)
-        with_recovery(parent_key) { |conn| publish_once(conn, parent_key, job, payload) }
+        with_recovery(parent_key) { |conn| publish_once(conn, parent_key, job, payload, require_planner) }
       end
 
       def recover(parent_key)
@@ -66,9 +66,10 @@ module Wurk
         raise ArgumentError, 'callback publication requires its original parent and callback payload'
       end
 
-      def publish_once(conn, parent_key, job, payload)
+      def publish_once(conn, parent_key, job, payload, require_planner)
         keys = [parent_key, "#{parent_key}-jids", "queue:#{job.fetch('queue')}", 'queues']
         argv = [job.fetch('jid'), job.fetch('queue'), payload, Batch::DEFAULT_EXPIRY_SECONDS]
+        argv << 'planner-v1' if require_planner
         Lua::Loader.eval_cached(conn, :callback_publish, keys: keys, argv: argv)
       end
 

@@ -41,6 +41,7 @@ class LuaTest < Wurk::Test::UnitCase
          batch_push batch_schedule batch_ack_success batch_ack_failed batch_ack_complete batch_invalidate
          batch_append_callback batch_clear_death batch_hold batch_kid_done batch_remove_jobs batch_delete
          batch_link_child callback_publish callback_recover callback_scan_checkpoint
+         callback_plan_reserve callback_plan_prepare callback_plan_progress callback_plan_finish callback_root_publish
          terminal_claim terminal_death_ack terminal_due terminal_register terminal_replay terminal_settle
          fast_delete_window release_if_owner leader_campaign cron_claim_fire
          limiter_register limiter_list_sweep
