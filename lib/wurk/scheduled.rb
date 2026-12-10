@@ -65,8 +65,8 @@ module Wurk
         @lease = (container[:scheduled_claim_lease] if container.respond_to?(:[])) || CLAIM_LEASE
       end
 
-      # `now` is captured once per set so a slow loop on one ZSET can't keep
-      # grabbing newly-scheduled jobs from a moving window.
+      # One server-clock snapshot per set keeps host skew out of the due
+      # cutoff and a slow drain from grabbing jobs from a moving window.
       def enqueue_jobs(sorted_sets = SETS)
         sorted_sets.each { |sset| drain_set(sset) }
       end
@@ -81,11 +81,16 @@ module Wurk
       # checks out its own connection, so nesting it would hold two per job and
       # halve the pool's effective concurrency under load.
       def drain_set(sset)
-        now = real_time.to_s
+        now = @config.redis(idempotent: true) do |conn|
+          seconds, micros = conn.call('TIME')
+          format('%s.%06d', seconds, micros.to_i)
+        end
         until @done
           claimed = claim_due(sset, now)
           break unless promote_batch(sset, claimed) && claimed.size == CLAIM_BATCH
         end
+      rescue *TRANSIENT_ERRORS => e
+        handle_exception(e, { context: 'scheduler_pop', set: sset })
       end
 
       # An error here leaves this claim's outcome unknown, which is harmless: every
@@ -237,13 +242,15 @@ module Wurk
       private
 
       def promote(conn, sset)
+        seconds, micros = conn.call('TIME')
+        cutoff = format('%s.%06d', seconds, micros.to_i)
         loop do
           promoted = Wurk::Lua::Loader.eval_cached(
             conn,
             :reliable_schedule_promote,
             keys: [sset, Keys::QUEUES_SET, Keys::DEAD, Keys::STAT_DEATHS],
-            argv: [real_time.to_s, Keys::QUEUE_PREFIX, real_ms.to_s, PROMOTE_BATCH.to_s,
-                   Metrics::Deaths::MAX_SERIES.to_s, Metrics::Deaths::OVERFLOW]
+            argv: [cutoff, Keys::QUEUE_PREFIX, real_ms.to_s, PROMOTE_BATCH.to_s,
+                   Metrics::Deaths::MAX_SERIES.to_s, Metrics::Deaths::OVERFLOW, real_time.to_s]
           ).to_i
           Scheduled.record_promotions(sset, promoted)
           break if promoted < PROMOTE_BATCH || @done

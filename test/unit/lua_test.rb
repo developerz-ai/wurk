@@ -172,7 +172,7 @@ class LuaTest < Wurk::Test::UnitCase
       count = Wurk::Lua::Loader.eval_cached(
         c, :reliable_schedule_promote,
         keys: [sset, qset, "#{@ns}:dead", "#{@ns}:deaths"],
-        argv: [500, "#{@ns}:queue:", 1_700_000_000_000, 500, 500, OVERFLOW]
+        argv: [500, "#{@ns}:queue:", 1_700_000_000_000, 500, 500, OVERFLOW, 500]
       )
 
       assert_equal 2, count
@@ -197,7 +197,7 @@ class LuaTest < Wurk::Test::UnitCase
       c.call('ZADD', sset, 100, '{"queue":"alpha","jid":"a"}')
       Wurk::Lua::Loader.eval_cached(
         c, :reliable_schedule_promote, keys: [sset, qset, "#{@ns}:dead", "#{@ns}:deaths"],
-                                       argv: [500, "#{@ns}:queue:", now_ms, 500, 500, OVERFLOW]
+                                       argv: [500, "#{@ns}:queue:", now_ms, 500, 500, OVERFLOW, 500]
       )
       promoted = Wurk.load_json(c.call('LRANGE', "#{@ns}:queue:alpha", 0, -1).first)
 
@@ -837,7 +837,7 @@ class LuaTest < Wurk::Test::UnitCase
     Wurk::Lua::Loader.eval_cached(
       conn, :reliable_schedule_promote,
       keys: [sset, "#{@ns}:queues", "#{@ns}:dead", "#{@ns}:deaths"],
-      argv: [500, "#{@ns}:queue:", now_ms, 500, max_series, OVERFLOW]
+      argv: [500, "#{@ns}:queue:", now_ms, 500, max_series, OVERFLOW, 500]
     )
   end
 end

@@ -66,7 +66,7 @@ module Wurk
     # Each one moved is counted into the death counter the way
     # `lua/count_death.lua` counts (Metrics::Deaths), under queue `unknown`.
     # KEYS = [sorted_set, queues_set, dead_set, deaths_hash]
-    # ARGV = [now, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field]
+    # ARGV = [cutoff, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field, dead_at]
     # Returns the number of members handled (promoted or moved to dead).
     # Order matters: decode + push BEFORE zrem. Redis Lua has no rollback,
     # so a failed cjson.decode after a zrem would lose the job. Decode first;
@@ -149,7 +149,7 @@ module Wurk
           redis.call("sadd", KEYS[2], q)
           redis.call("lpush", ARGV[2] .. q, restamp(job, decoded["enqueued_at"] ~= nil))
         else
-          redis.call("zadd", KEYS[3], ARGV[1], job)
+          redis.call("zadd", KEYS[3], ARGV[7], job)
         end
         redis.call("zrem", KEYS[1], job)
         if type(q) ~= "string" then count_death(ok and decoded) end
@@ -164,8 +164,8 @@ module Wurk
     #
     # Redis's clock decides both ends, so a host with a skewed clock can neither
     # cut a lease short nor see another host's lease as due: the window is the
-    # earlier of the caller's and the server's time, and the expiry counts from the
-    # server's. tostring() would round a 10-digit epoch, hence the format.
+    # earlier of the per-drain server snapshot and current server time, and the
+    # expiry counts from current server time. tostring() would round a 10-digit epoch, hence the format.
     # KEYS = [sorted_set]
     # ARGV = [now, lease_seconds, limit]
     # Returns the claimed members, lowest score first.

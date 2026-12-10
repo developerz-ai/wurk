@@ -588,10 +588,7 @@ class ScheduledPollerTest < Wurk::Test::UnitCase
     real = @config
     failing = Object.new
     failing.define_singleton_method(:redis) do |**kw, &blk|
-      @n = (@n || 0) + 1
-      raise RedisClient::CannotConnectError, 'down' if @n == 2
-
-      real.redis(**kw, &blk)
+      real.redis(**kw) { |conn| blk.call(FailingCommand.new(conn, 'ZADD')) }
     end
     failing.define_singleton_method(:handle_exception) { |ex, ctx| real.handle_exception(ex, ctx) }
     enq.instance_variable_set(:@config, failing)
@@ -741,10 +738,21 @@ class ScheduledPollerTest < Wurk::Test::UnitCase
 
   # Fails only the ZREM that settles a batch.
   class SettleFailingConfig < PopFailingConfig
-    def redis(idempotent: false, &)
-      raise RedisClient::CannotConnectError, 'down' if idempotent
+    def redis(idempotent: false, &block)
+      @real.redis(idempotent: idempotent) { |conn| block.call(FailingCommand.new(conn, 'ZREM')) }
+    end
+  end
 
-      @real.redis(&)
+  class FailingCommand < SimpleDelegator
+    def initialize(conn, command)
+      super(conn)
+      @command = command
+    end
+
+    def call(*args)
+      raise RedisClient::CannotConnectError, 'down' if args.first == @command
+
+      super
     end
   end
 
