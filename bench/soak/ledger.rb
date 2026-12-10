@@ -18,7 +18,8 @@ module WurkSoak
     WINDOWS = {
       'deferred_ack' => 'docs/reliability.md#the-ack-rides-the-next-fetch',
       'scheduler_lease' => 'docs/reliability.md#the-reliable-scheduler',
-      'redis_outage' => 'docs/reliability.md#a-live-workers-own-private-list'
+      'redis_outage' => 'docs/reliability.md#a-live-workers-own-private-list',
+      'batch_callback_reenqueue' => 'lib/wurk/batch/callbacks.rb'
     }.freeze
 
     # Kinds that reach their queue through the `schedule`/`retry` sorted sets,
@@ -60,7 +61,7 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters, :commits, :handoffs, :native_events
+                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueues
 
       def initialize(path)
         @path = path
@@ -76,6 +77,7 @@ module WurkSoak
         @drops = {}
         @batches = {}
         @batch_errs = {}
+        @callback_enqueues = {}
         @callbacks = Hash.new { |h, k| h[k] = [] }
         @chaos = []
         @outages = []
@@ -115,6 +117,7 @@ module WurkSoak
         when 'body_start', 'body_finish', 'child_reaped' then @native_events << evt
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
+        when 'cb_enqueue' then @callback_enqueues[evt.id] = evt
         when 'chaos' then @chaos << evt
         when 'outage_start' then @outages << [evt.time, nil]
         when 'outage_end' then @outages.last[1] = evt.time if @outages.last
@@ -306,11 +309,41 @@ module WurkSoak
       end
 
       def attribute(first, again, kind)
+        if kind == 'callback'
+          callback_jids = [first, again].map { |event| event.extra.to_s.partition('|').last }
+          if callback_jids.uniq.size > 1
+            return 'batch_callback_reenqueue' if confirmed_callback_reenqueue?(first, callback_jids)
+
+            return nil
+          end
+        end
+
         return 'deferred_ack' if killed_between?(first, again)
         return 'redis_outage' if outage_between?(first.time - OUTAGE_SLACK, again.time)
         return 'scheduler_lease' if ZSET_KINDS.include?(kind) && kill_between?(first.time - SCHEDULER_LEASE, again.time)
 
         nil
+      end
+
+      # Success callbacks enqueue before recording the dedup marker. Attribute
+      # a second enqueue only when the same draining job redrove it after the
+      # supervisor confirmed the death of the first enqueuer.
+      def confirmed_callback_reenqueue?(callback, callback_jids)
+        receipts = @book.callback_enqueues.values_at(*callback_jids)
+        return false unless receipts.all? { |event| event&.kind == callback.kind }
+
+        original, replay = receipts.sort_by(&:time)
+        batch, producer = original.extra.to_s.split('|', 2)
+        return false unless batch == callback.id && !producer.to_s.empty? && replay.extra == original.extra
+
+        reaped_between?(original, replay)
+      end
+
+      def reaped_between?(first, again)
+        @book.native_events.any? do |event|
+          event.event == 'child_reaped' && event.id.to_i == first.pid &&
+            event.time > first.time && event.time < again.time
+        end
       end
 
       # The process that completed it was SIGKILLed before the job completed

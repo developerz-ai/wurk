@@ -31,6 +31,18 @@ module WurkSoak
     end
   end
 
+  module CallbackEnqueueLedger
+    def push(item)
+      jid = super
+      if jid && item['class'] == 'Wurk::Batch::CallbackJob' && WurkSoak.ledger?
+        bid, _target, event = item.fetch('args')
+        producer_jid = Wurk::Context.current[:jid]
+        Ledger.record('cb_enqueue', jid, event, "#{bid}|#{producer_jid}") if producer_jid
+      end
+      jid
+    end
+  end
+
   # Innermost server middleware: `run` before perform, `done` once perform
   # returned. A raise (retry, limiter reschedule, iterable interruption) writes
   # no `done`. SOAK_LOSSY=N swallows about 1 in N jobs without running them, so
@@ -62,7 +74,9 @@ module WurkSoak
   # child-before-parent ordering.
   class Callbacks
     def on_success(status, _options)
-      Ledger.record('cb', status.bid, 'success', status.parent_bid || '-') if WurkSoak.ledger?
+      return unless WurkSoak.ledger?
+
+      Ledger.record('cb', status.bid, 'success', "#{status.parent_bid || '-'}|#{Wurk::Context.current.fetch(:jid)}")
     end
   end
 
@@ -208,6 +222,7 @@ module WurkSoak
 end
 
 Wurk::Swarm.prepend(WurkSoak::WorkerExitLedger)
+Wurk::Client.prepend(WurkSoak::CallbackEnqueueLedger)
 Sidekiq::Enterprise.unique!
 
 Wurk.configure_client do |config|

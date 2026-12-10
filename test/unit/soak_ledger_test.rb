@@ -320,6 +320,33 @@ class SoakLedgerTest < Wurk::Test::UnitCase
     assert_equal ['j1'], judge[:duplicates][:unattributed]
   end
 
+  def test_parent_callback_reenqueue_requires_confirmed_death_of_the_first_enqueuer
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue 2 2 callback1 success parent|child],
+          %w[child_reaped 3 1 2 worker], %w[cb_enqueue 4 3 callback2 success parent|child],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    assert judge[:balanced]
+    assert_equal 1, judge[:duplicates][:by_window].dig('batch_callback_reenqueue', :count)
+  end
+
+  def test_parent_callback_reenqueue_with_unrelated_source_job_is_unattributed
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue 2 2 callback1 success parent|child],
+          %w[child_reaped 3 1 2 worker], %w[cb_enqueue 4 3 callback2 success parent|other],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    refute judge[:balanced]
+    assert_equal ['parent'], judge[:duplicates][:unattributed]
+  end
+
+  def test_parent_callback_reenqueue_with_only_a_kill_request_is_unattributed
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue 2 2 callback1 success parent|child],
+          %w[chaos 3 1 2 kill9], %w[cb_enqueue 4 3 callback2 success parent|child],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    refute judge[:balanced]
+    assert_equal ['parent'], judge[:duplicates][:unattributed]
+  end
+
   def test_native_handoff_does_not_hide_an_unrecorded_successor
     write %w[push 1 1 j1 native_runtime], %w[handoff 2 2 j1 native_runtime missing]
 
