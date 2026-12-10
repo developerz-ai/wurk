@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require 'delegate'
 require 'wurk/unique_jobs'
 
 class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
@@ -18,6 +19,27 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
       payload = payloads.fetch(0)
       conn.call('LPUSH', "queue:#{payload.fetch('queue')}", Wurk.dump_json(payload))
       raise RedisClient::ConnectionError, 'lost enqueue reply'
+    end
+  end
+
+  class SecondPipelineReplyLoss < SimpleDelegator
+    def initialize(connection)
+      super
+      @pipelines = 0
+    end
+
+    def pipelined(&)
+      @pipelines += 1
+      result = __getobj__.pipelined(&)
+      raise RedisClient::ConnectionError, 'lost second enqueue reply' if @pipelines == 2
+
+      result
+    end
+  end
+
+  class FaultingPool < SimpleDelegator
+    def with
+      __getobj__.with { |conn| yield SecondPipelineReplyLoss.new(conn) }
     end
   end
 
@@ -67,6 +89,25 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
 
     assert_nil Job.perform_async(@key)
     assert_equal(1, Wurk.redis { |conn| conn.call('LLEN', 'queue:unique-enqueue') })
+  end
+
+  def test_partial_write_releases_only_the_unattempted_group
+    client = Wurk::Client.new
+    payloads = %w[first second third].map do |group|
+      { 'class' => Job, 'queue' => "unique-enqueue-#{group}", 'args' => ["#{@key}-#{group}"] }
+    end
+    prepared = payloads.map { |payload| client.prepare_push(payload) }
+    faulting = Wurk::Client.new(pool: FaultingPool.new(Wurk.configuration.redis_pool))
+
+    assert_raises(RedisClient::ConnectionError) { faulting.push_prepared(prepared) }
+    assert_nil client.push(payloads[0])
+    assert_nil client.push(payloads[1])
+    assert client.push(payloads[2])
+    depths = Wurk.redis do |conn|
+      payloads.map { |payload| conn.call('LLEN', "queue:#{payload.fetch('queue')}") }
+    end
+
+    assert_equal [1, 1, 1], depths
   end
 
   def test_an_old_acquisition_cannot_release_its_replacement
