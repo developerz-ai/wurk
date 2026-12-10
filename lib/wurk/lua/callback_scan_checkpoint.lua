@@ -45,6 +45,10 @@ if ARGV[1] == 'install' then
   if not ok or type(keys) ~= 'table' or #keys ~= tonumber(ARGV[7]) then
     return redis.error_reply('WURK invalid callback discovery checkpoint')
   end
+  if kind == 'none' then
+    redis.call('HSET', key, 'protocol', 'wurk-callback-scan-v1', 'id', '00000000000000000000000000000000',
+               'cursor', '0', 'offset', '0', 'size', '0')
+  end
   for i, value in ipairs(keys) do redis.call('HSET', key, 'key:' .. (i - 1), value) end
   redis.call('HSET', key, 'protocol', 'wurk-callback-scan-v1', 'id', ARGV[4], 'cursor', ARGV[5],
               'offset', '0', 'size', ARGV[7])

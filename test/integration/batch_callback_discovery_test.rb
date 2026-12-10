@@ -284,4 +284,41 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
     assert_equal 1, resumed.recovered
     assert_equal 1, @client.call('LLEN', "queue:#{queue}")
   end
+
+  def test_concurrent_first_install_does_not_replace_the_winning_checkpoint
+    _, queue = pending_callback
+    other = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: @checkpoint)
+    raced = false
+    pool = wrapped_pool do |args, _result|
+      if !raced && args[0] == 'SCAN'
+        raced = true
+
+        assert_equal 1, other.call(limit: 1000).recovered
+      end
+    end
+    result = Wurk::Batch::CallbackRecovery::Discovery.new(pool: pool, checkpoint: @checkpoint).call(limit: 1000)
+
+    assert raced
+    assert_equal({ visited: 0, recovered: 0, malformed: 0 }, result.to_h)
+    assert_equal 1, @client.call('LLEN', "queue:#{queue}")
+    assert_operator offset.to_i, :>=, 1
+  end
+
+  def test_first_install_write_refusal_leaves_a_readable_checkpoint
+    key, queue = pending_callback
+    script = File.read(File.expand_path('../../lib/wurk/lua/callback_scan_checkpoint.lua', __dir__))
+    publish = "  redis.call('HSET', key, 'protocol', 'wurk-callback-scan-v1', 'id', ARGV[4]"
+    script = script.sub(publish, "  error('synthetic write refusal')\n#{publish}")
+    error = assert_raises(RedisClient::CommandError) do
+      @client.call('EVAL', script, 1, @checkpoint, 'install', '', '0', SecureRandom.hex(16), '0',
+                   JSON.generate([key]), '1')
+    end
+    assert_includes error.message, 'synthetic write refusal'
+    assert_equal key, @client.call('HGET', @checkpoint, 'key:0')
+
+    result = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: @checkpoint).call(limit: 1000)
+
+    assert_equal 1, result.recovered
+    assert_equal 1, @client.call('LLEN', "queue:#{queue}")
+  end
 end
