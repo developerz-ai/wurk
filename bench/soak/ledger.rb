@@ -61,7 +61,7 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueue_attempts
+                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueue_attempts, :cron_slots
 
       def initialize(path)
         @path = path
@@ -78,6 +78,7 @@ module WurkSoak
         @batches = {}
         @batch_errs = {}
         @callback_enqueue_attempts = {}
+        @cron_slots = []
         @callbacks = Hash.new { |h, k| h[k] = [] }
         @chaos = []
         @outages = []
@@ -118,11 +119,19 @@ module WurkSoak
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
         when 'cb_enqueue_attempt' then @callback_enqueue_attempts[evt.id] = evt
+        when 'cron_accept' then record_cron_slot(evt, :accepted)
+        when 'cron_run' then record_cron_slot(evt, :ran)
+        when 'cron_skip' then record_cron_slot(evt, :skipped)
         when 'chaos' then @chaos << evt
         when 'outage_start' then @outages << [evt.time, nil]
         when 'outage_end' then @outages.last[1] = evt.time if @outages.last
         end
       end
+
+      def record_cron_slot(event, outcome)
+        @cron_slots << { slot: Integer(event.extra, 10), outcome:, jid: event.id }
+      end
+      private :record_cron_slot
 
       # Pushed jids with no completion yet, and batches whose :success has not
       # run. The drain loop waits for both to empty.

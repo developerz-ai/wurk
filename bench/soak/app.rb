@@ -8,6 +8,8 @@ require 'wurk'
 require 'wurk/unique_jobs'
 require 'wurk/swarm'
 require_relative 'ledger'
+require_relative 'cron_slots'
+require_relative 'cron_ledger'
 
 module WurkSoak
   QUEUE = 'soak'
@@ -67,6 +69,7 @@ module WurkSoak
       attempt = SecureRandom.hex(12) if %w[native_until native_runtime].include?(kind)
       Ledger.record('body_start', attempt, kind, "#{job.fetch('lock_digest')}|#{jid}") if attempt
       Ledger.record('run', jid, kind)
+      Ledger.record('cron_run', jid, 'cron', job.fetch('args').fetch(1)) if kind == 'cron'
       yield
       Ledger.record('done', jid, kind)
     ensure
@@ -227,6 +230,8 @@ end
 
 Wurk::Swarm.prepend(WurkSoak::WorkerExitLedger)
 Wurk::Client.prepend(WurkSoak::CallbackEnqueueLedger)
+Wurk::Cron::Poller.prepend(WurkSoak::CronPollerLedger)
+Wurk::Cron::Loop.prepend(WurkSoak::CronJobSlot)
 Sidekiq::Enterprise.unique!
 
 Wurk.configure_client do |config|
@@ -238,6 +243,9 @@ Wurk.configure_server do |config|
   config.server_middleware { |chain| chain.add Wurk::UniqueJobs::Middleware::Server }
   config.server_middleware { |chain| chain.add WurkSoak::LedgerMiddleware }
   if ENV['SOAK_CRON'] == '1'
-    config.periodic { |mgr| mgr.register('* * * * *', 'WurkSoak::CronJob', queue: WurkSoak::QUEUE, args: [0]) }
+    config.periodic do |mgr|
+      mgr.grace = ENV.fetch('SOAK_CRON_GRACE', Wurk::Cron::MISSED_TICK_THRESHOLD)
+      mgr.register('* * * * *', 'WurkSoak::CronJob', queue: WurkSoak::QUEUE, args: [0])
+    end
   end
 end
