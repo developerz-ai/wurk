@@ -61,7 +61,7 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueues
+                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueue_attempts
 
       def initialize(path)
         @path = path
@@ -77,7 +77,7 @@ module WurkSoak
         @drops = {}
         @batches = {}
         @batch_errs = {}
-        @callback_enqueues = {}
+        @callback_enqueue_attempts = {}
         @callbacks = Hash.new { |h, k| h[k] = [] }
         @chaos = []
         @outages = []
@@ -117,7 +117,7 @@ module WurkSoak
         when 'body_start', 'body_finish', 'child_reaped' then @native_events << evt
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
-        when 'cb_enqueue' then @callback_enqueues[evt.id] = evt
+        when 'cb_enqueue_attempt' then @callback_enqueue_attempts[evt.id] = evt
         when 'chaos' then @chaos << evt
         when 'outage_start' then @outages << [evt.time, nil]
         when 'outage_end' then @outages.last[1] = evt.time if @outages.last
@@ -297,25 +297,29 @@ module WurkSoak
       end
 
       def each_duplicate(&)
-        @book.dones.each do |jid, dones|
-          dones.each_cons(2) { |a, b| yield jid, a, b, a.kind }
+        (@book.dones.keys | @book.handoffs.keys).each do |jid|
+          outcomes = @book.dones.fetch(jid, []) + @book.handoffs.fetch(jid, {}).values
+          outcomes.sort_by(&:time).each_cons(2) { |a, b| yield jid, a, b, a.kind }
         end
-        @book.handoffs.each do |source, targets|
-          targets.values.each_cons(2) { |a, b| yield source, a, b, a.kind }
-        end
-        @book.callbacks.each do |bid, cbs|
-          cbs.each_cons(2) { |a, b| yield bid, a, b, 'callback' }
-        end
+        @book.callbacks.each { |bid, callbacks| each_callback_duplicate(bid, callbacks, &) }
       end
 
-      def attribute(first, again, kind)
-        if kind == 'callback'
-          callback_jids = [first, again].map { |event| event.extra.to_s.partition('|').last }
-          if callback_jids.uniq.size > 1
-            return 'batch_callback_reenqueue' if confirmed_callback_reenqueue?(first, callback_jids)
+      def each_callback_duplicate(bid, callbacks)
+        by_jid = callbacks.group_by { |event| callback_jid(event) }
+        by_jid.each_value do |runs|
+          runs.each_cons(2) { |a, b| yield bid, a, b, 'callback' }
+        end
+        by_jid.values.map(&:first).each_cons(2) { |a, b| yield bid, a, b, 'callback_reenqueue' }
+      end
 
-            return nil
-          end
+      def callback_jid(event) = event.extra.to_s.partition('|').last
+
+      def attribute(first, again, kind)
+        if kind == 'callback_reenqueue'
+          jids = [callback_jid(first), callback_jid(again)]
+          return 'batch_callback_reenqueue' if confirmed_callback_reenqueue?(first, jids)
+
+          return nil
         end
 
         return 'deferred_ack' if killed_between?(first, again)
@@ -329,7 +333,7 @@ module WurkSoak
       # a second enqueue only when the same draining job redrove it after the
       # supervisor confirmed the death of the first enqueuer.
       def confirmed_callback_reenqueue?(callback, callback_jids)
-        receipts = @book.callback_enqueues.values_at(*callback_jids)
+        receipts = @book.callback_enqueue_attempts.values_at(*callback_jids)
         return false unless receipts.all? { |event| event&.kind == callback.kind }
 
         original, replay = receipts.sort_by(&:time)

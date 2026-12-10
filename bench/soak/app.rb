@@ -33,13 +33,17 @@ module WurkSoak
 
   module CallbackEnqueueLedger
     def push(item)
-      jid = super
-      if jid && item['class'] == 'Wurk::Batch::CallbackJob' && WurkSoak.ledger?
-        bid, _target, event = item.fetch('args')
-        producer_jid = Wurk::Context.current[:jid]
-        Ledger.record('cb_enqueue', jid, event, "#{bid}|#{producer_jid}") if producer_jid
-      end
-      jid
+      return super unless item['class'] == 'Wurk::Batch::CallbackJob' && WurkSoak.ledger?
+
+      producer_jid = Wurk::Context.current[:jid]
+      return super unless producer_jid
+
+      bid, _target, event = item.fetch('args')
+      jid = item['jid'] || SecureRandom.hex(12)
+      # The callback body will confirm acceptance even if this process dies
+      # before the client returns.
+      Ledger.record('cb_enqueue_attempt', jid, event, "#{bid}|#{producer_jid}")
+      super(item.merge('jid' => jid))
     end
   end
 
