@@ -6,6 +6,11 @@ local digest, queued, locked, changelog = KEYS[1], KEYS[2], KEYS[4], KEYS[6]
 local job_id, pttl, limit = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[4])
 local now, max_history, script_name = tonumber(ARGV[6]), tonumber(ARGV[7]), ARGV[8]
 
+-- Unlock/abandon signals wake blocked waiters; only actual queued jobs reserve admission capacity.
+local function queued_jobs()
+  return redis.call("LLEN", queued) - #redis.call("LPOS", queued, "1", "COUNT", 0)
+end
+
 local function log(message, prev_jid)
   if not max_history or max_history == 0 then return end
   local entry = cjson.encode({digest = digest, job_id = job_id, script = script_name, message = message, time = now, prev_jid = prev_jid})
@@ -25,7 +30,7 @@ if not redis.call("SET", digest, job_id, "NX") then
     log("Duplicate")
     return job_id
   end
-  if limit > redis.call("HLEN", locked) and redis.call("LLEN", queued) < limit then
+  if limit > redis.call("HLEN", locked) and queued_jobs() < limit then
     redis.call("SET", digest, job_id)
   else
     log("Limit exceeded", prev_jid)

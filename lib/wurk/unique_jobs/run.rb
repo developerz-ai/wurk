@@ -58,6 +58,10 @@ module Wurk
         # decimals is also how the scripts know a mark: a lock time, which a server
         # prints from a double, cannot have as many.
         def token = format('%.6f%09d', UniqueJobs.now_f, ::SecureRandom.random_number(10**9))
+
+        # Enqueue acquisitions preserve the numeric timestamp exposed to
+        # older dashboards. Eighteen decimals distinguish them from run marks.
+        def enqueue_token = format('%.6f%012d', UniqueJobs.now_f, ::SecureRandom.random_number(10**12))
       end
 
       attr_reader :worker, :item, :marks

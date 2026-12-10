@@ -143,6 +143,33 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
 
   # ---- until_executed ---------------------------------------------------
 
+  def test_enqueue_claim_is_available_for_cleanup_when_lock_metadata_write_fails
+    item = {
+      'jid' => SecureRandom.hex(12),
+      'lock_digest' => "uniquejobs:#{SecureRandom.hex(16)}",
+      'lock' => 'until_executed',
+      'lock_info' => true
+    }
+    locksmith_class = Class.new(Wurk::UniqueJobs::Locksmith) do
+      private
+
+      def write_lock_info(_conn)
+        raise RedisClient::ConnectionError, 'lost INFO write'
+      end
+    end
+    locksmith = locksmith_class.new(item)
+    token = Wurk::UniqueJobs::Run.enqueue_token
+    claims = []
+
+    assert_raises(RedisClient::ConnectionError) do
+      locksmith.lock_for_enqueue(token) { claims << [locksmith, token] }
+    end
+    assert_equal [[locksmith, token]], claims
+    assert_equal [item.fetch('jid')], locked_jids(item.fetch('lock_digest'))
+    assert locksmith.abandon_enqueue(token)
+    assert_empty locked_jids(item.fetch('lock_digest'))
+  end
+
   # `lock_limit: 2`: two holders of one digest at once, the third refused until
   # one of them finishes, and each unlock frees only its own slot.
   def test_lock_limit_admits_that_many_holders_of_one_digest

@@ -56,6 +56,10 @@ module Wurk
     # costs one lookup per write phase.
     WRITE_STATE_KEY = :wurk_client_write_state
 
+    PREPARING_ENQUEUE_KEY = :wurk_preparing_enqueue_claims
+    ENQUEUE_GROUPS_KEY = :wurk_enqueue_groups
+    private_constant :ENQUEUE_GROUPS_KEY
+
     NO_ARGS = [].freeze
     private_constant :NO_ARGS
 
@@ -80,11 +84,14 @@ module Wurk
     # @return [String, nil] jid; nil when client middleware halts the push.
     def push(item)
       normed  = normalize_item(item)
-      payload = invoke_chain(normed)
+      payload = prepare_with_enqueue_claims do
+        result = invoke_chain(normed)
+        verify_json(result) if result
+        [result]
+      end.first
       return nil unless payload
 
-      verify_json(payload)
-      buffered = raw_push([payload])
+      buffered = push_with_enqueue_claims([payload])
       emit_enqueued([payload], buffered)
       payload['jid']
     end
@@ -95,9 +102,11 @@ module Wurk
     #
     # @return [Hash, nil] the payload to write; nil when middleware halted it.
     def prepare_push(item)
-      payload = invoke_chain(normalize_item(item))
-      verify_json(payload) if payload
-      payload
+      prepare_with_enqueue_claims do
+        payload = invoke_chain(normalize_item(item))
+        verify_json(payload) if payload
+        [payload]
+      end.first
     end
 
     # One #raw_push for every payload, so they should share a queue, a batch
@@ -105,7 +114,7 @@ module Wurk
     # can land before another fails.
     # @return [Array<String>] jids
     def push_prepared(payloads)
-      buffered = raw_push(payloads)
+      buffered = push_with_enqueue_claims(payloads)
       emit_enqueued(payloads, buffered)
       payloads.map { |payload| payload['jid'] }
     end
@@ -145,7 +154,19 @@ module Wurk
     def flush_batched(payloads)
       return if payloads.empty?
 
-      pool.with { |conn| push_batched_pipelined(conn, payloads, now_in_millis) }
+      tracked_push(payloads)
+    rescue ConnectionPool::TimeoutError, RedisClient::ConnectionError => e
+      release_rejected_enqueue_payloads(payloads, e)
+      raise
+    end
+
+    def self.abandon_rejected_enqueue(payload)
+      return unless payload.instance_variable_get(:@wurk_enqueue_rejected)
+
+      locksmith, token = payload.instance_variable_get(:@wurk_enqueue_claim)
+      locksmith&.abandon_enqueue(token)
+    rescue RedisClient::Error, ConnectionPool::TimeoutError, Wurk::UniqueJobs::Script::LuaError => e
+      Wurk.logger.warn("Could not release a rejected enqueue claim: #{e.class}")
     end
 
     class << self
@@ -194,6 +215,62 @@ module Wurk
     # Bulk keeps its walk inside the block on purpose: a client middleware that
     # halts the job there short-circuits the walk, and hoisting it out would
     # raise on args that middleware was about to drop.
+    def prepare_with_enqueue_claims(&)
+      return yield unless defined?(Wurk::UniqueJobs::Middleware::Client)
+      return yield if @chain.respond_to?(:exists?) && !@chain.exists?(Wurk::UniqueJobs::Middleware::Client)
+
+      collect_enqueue_claims(&)
+    end
+
+    def collect_enqueue_claims
+      previous = Thread.current[PREPARING_ENQUEUE_KEY]
+      claims = []
+      Thread.current[PREPARING_ENQUEUE_KEY] = claims
+      payloads = yield
+      payloads
+    ensure
+      Thread.current[PREPARING_ENQUEUE_KEY] = previous
+      transfer_enqueue_claims(claims, payloads)
+    end
+
+    def transfer_enqueue_claims(claims, payloads)
+      return if claims.empty?
+
+      accepted = Array(payloads).compact.to_h { |payload| [[payload['jid'], payload['lock_digest']], payload] }
+      claims.each do |locksmith, token|
+        payload = accepted[[locksmith.job_id, locksmith.key.digest]]
+        if payload
+          payload.instance_variable_set(:@wurk_enqueue_claim, [locksmith, token])
+          payload.instance_variable_set(:@wurk_enqueue_rejected, true)
+        else
+          abandon_enqueue_claim(locksmith, token)
+        end
+      end
+    end
+
+    def abandon_enqueue_claim(locksmith, token)
+      locksmith.abandon_enqueue(token)
+    rescue RedisClient::Error, ConnectionPool::TimeoutError, Wurk::UniqueJobs::Script::LuaError => e
+      Wurk.logger.warn("Could not release a rejected enqueue claim: #{e.class}")
+    end
+
+    def push_with_enqueue_claims(payloads)
+      raw_push(payloads)
+    rescue ConnectionPool::TimeoutError, RedisClient::ConnectionError => e
+      release_rejected_enqueue_payloads(payloads, e)
+      raise
+    end
+
+    def release_rejected_enqueue_payloads(payloads, error)
+      return unless error.instance_variable_get(:@wurk_rejected_enqueue_payloads).equal?(payloads)
+
+      payloads.each do |payload|
+        next if payload.instance_variable_get(:@wurk_enqueue_buffered)
+
+        Wurk::Client.abandon_rejected_enqueue(payload)
+      end
+    end
+
     def invoke_chain(normed)
       @chain.invoke(normed['class'], normed, normed['queue'], pool) { normed }
     end
@@ -253,15 +330,18 @@ module Wurk
       args.each_slice(batch_size).with_index do |slice, slice_index|
         offset  = slice_index * batch_size
         ats     = at_values && at_values[offset, slice.size]
-        payloads = build_bulk_payloads(slice, base, ats)
-        compacted = payloads.compact
-        if compacted.any?
-          buffered = raw_push(compacted)
-          emit_enqueued(compacted, buffered)
-        end
+        payloads = prepare_with_enqueue_claims { build_bulk_payloads(slice, base, ats) }
+        enqueue_bulk_payloads(payloads.compact)
         jids.concat(payloads.map { |p| p && p['jid'] })
       end
       jids
+    end
+
+    def enqueue_bulk_payloads(payloads)
+      return if payloads.empty?
+
+      buffered = push_with_enqueue_claims(payloads)
+      emit_enqueued(payloads, buffered)
     end
 
     # Only `args` and `jid` differ between the jobs of a slice, so normalizing
@@ -334,17 +414,9 @@ module Wurk
       buffer = Thread.current[Wurk::Batch::BUFFER_KEY]
       return buffer_add(buffer, payloads) if buffer && payloads.all? { |p| p['bid'] && !p['at'] }
 
-      # No apply-safety claim: every command below appends (LPUSH, ZADD, the
-      # batch Lua's counters), so a block replayed after a lost reply is a
-      # second copy of the job. The pool's pre-apply retry only fires while this
-      # block has landed nothing, so a queue group that already went out is
-      # never re-pushed by a block replay. That is the pool's guarantee, not the
-      # socket's: redis-client re-sends the one in-flight pipeline once on a
-      # dropped connection (RedisPool::DEFAULT_RECONNECT_ATTEMPTS, Sidekiq's
-      # setting too), so a reply lost mid-pipeline can still land that group
-      # twice. Only an error that outlasts that re-send raises out of here —
-      # {Client::Buffered} turns it into an outage-buffer entry, and a plain
-      # Client hands it to whoever called `perform_async`.
+      # Claim-tracked pipelines are single-send, and the pool retries only while
+      # it can establish that the block has not already written. If a reply
+      # is lost, claim cleanup must treat that group as possibly delivered.
       tracked_push(payloads)
       nil
     end
@@ -353,8 +425,87 @@ module Wurk
     def tracked_push(payloads)
       state = Thread.current[WRITE_STATE_KEY]
       Thread.current[WRITE_STATE_KEY] = :attempted if state == :clean
-      pool.with { |conn| atomic_push(conn, payloads) }
+      checkout_and_push(payloads)
       Thread.current[WRITE_STATE_KEY] = :applied if state
+    end
+
+    def checkout_and_push(payloads)
+      tagged = take_rejected_enqueue_payloads(payloads)
+      entered = false
+      pool.with do |conn|
+        entered = true
+        tagged ? dispatch_enqueue(conn, payloads, tagged) : atomic_push(conn, payloads)
+      end
+    rescue ConnectionPool::TimeoutError => e
+      flag_rejected_enqueue_payloads(e, payloads, tagged) if tagged && !entered
+      raise
+    end
+
+    def take_rejected_enqueue_payloads(payloads)
+      tagged = nil
+      payloads.each do |payload|
+        next unless payload.instance_variable_get(:@wurk_enqueue_rejected)
+
+        payload.instance_variable_set(:@wurk_enqueue_rejected, false)
+        (tagged ||= []) << payload
+      end
+      tagged
+    end
+
+    def flag_rejected_enqueue_payloads(error, payloads, tagged)
+      tagged.each { |payload| payload.instance_variable_set(:@wurk_enqueue_rejected, true) }
+      error.instance_variable_set(:@wurk_rejected_enqueue_payloads, payloads)
+    end
+
+    def dispatch_enqueue(conn, payloads, tagged)
+      previous = Thread.current[ENQUEUE_GROUPS_KEY]
+      groups = initial_enqueue_groups(payloads)
+      Thread.current[ENQUEUE_GROUPS_KEY] = groups
+      initial_round_trips = conn.round_trips if tagged.any? && conn.respond_to?(:round_trips)
+      atomic_push(conn, payloads)
+    rescue RedisClient::ConnectionError => e
+      flag_rejected_enqueue_payloads(
+        e, payloads, rejected_enqueue_groups(groups, connection_refused_before_progress?(e, conn, initial_round_trips))
+      )
+      raise
+    ensure
+      Thread.current[ENQUEUE_GROUPS_KEY] = previous
+    end
+
+    def initial_enqueue_groups(payloads)
+      payloads.each_with_object({}.compare_by_identity) { |payload, groups| groups[payload] = :unstarted }
+    end
+
+    def connection_refused_before_progress?(error, conn, initial_round_trips)
+      error.is_a?(RedisClient::CannotConnectError) && initial_round_trips && conn.round_trips == initial_round_trips
+    end
+
+    def rejected_enqueue_groups(groups, all_rejected)
+      tracked = groups.value?(:attempted) || groups.value?(:rejected)
+      groups.filter_map do |payload, status|
+        payload if status == :rejected || (status == :unstarted && (tracked || all_rejected))
+      end
+    end
+
+    def enqueue_group(conn, payloads)
+      groups = Thread.current[ENQUEUE_GROUPS_KEY]
+      return yield unless groups
+
+      members = attempted_enqueue_group(groups, payloads)
+      initial_round_trips = conn.round_trips if members.any? && conn.respond_to?(:round_trips)
+      yield
+    rescue RedisClient::CannotConnectError
+      if initial_round_trips && conn.round_trips == initial_round_trips
+        members.each { |payload| groups[payload] = :rejected }
+      end
+      raise
+    end
+
+    def attempted_enqueue_group(groups, payloads)
+      payloads.select { |payload| groups.key?(payload) }.each do |payload|
+        groups[payload] = :attempted
+        payload.instance_variable_set(:@wurk_enqueue_rejected, false)
+      end
     end
 
     # Batch#jobs path: accumulate each non-scheduled batched payload into
@@ -386,17 +537,27 @@ module Wurk
     def push_scheduled_split(conn, payloads)
       batched, plain = payloads.partition { |j| j['bid'] }
       unless plain.empty?
-        conn.pipelined { |pipe| push_scheduled(pipe, plain) }
+        enqueue_group(conn, plain) { conn.pipelined { |pipe| push_scheduled(pipe, plain) } }
         mark_delivered(plain)
       end
       push_batched_scheduled_pipelined(conn, batched) unless batched.empty?
+    end
+
+    def enqueue_command(connection, *)
+      return connection.call_once(*) if enqueue_single_send?(connection)
+
+      connection.call(*)
+    end
+
+    def enqueue_single_send?(connection)
+      Thread.current[ENQUEUE_GROUPS_KEY] && connection.respond_to?(:call_once)
     end
 
     def push_scheduled(conn, payloads)
       args = payloads.flat_map do |hash|
         [hash['at'].to_s, JobUtil.scheduled_member(hash)]
       end
-      conn.call('ZADD', 'schedule', *args)
+      enqueue_command(conn, 'ZADD', 'schedule', *args)
     end
 
     # Plain SADD/LPUSH and Lua BATCH_PUSH must live in separate pipelines.
@@ -419,7 +580,9 @@ module Wurk
     # undelivered.
     def push_batched_pipelined(conn, batched, now)
       batched.each_slice(BATCH_PIPELINE_SLICE) do |slice|
-        eval_batched_slice(conn) { |pipe, eval_method| push_batched(pipe, slice, now, eval_method: eval_method) }
+        enqueue_group(conn, slice) do
+          eval_batched_slice(conn) { |pipe, eval_method| push_batched(pipe, slice, now, eval_method: eval_method) }
+        end
         mark_delivered(slice)
       end
     end
@@ -428,7 +591,9 @@ module Wurk
     # scheduled batched path (BATCH_SCHEDULE instead of BATCH_PUSH).
     def push_batched_scheduled_pipelined(conn, batched)
       batched.each_slice(BATCH_PIPELINE_SLICE) do |slice|
-        eval_batched_slice(conn) { |pipe, eval_method| push_batched_scheduled(pipe, slice, eval_method: eval_method) }
+        enqueue_group(conn, slice) do
+          eval_batched_slice(conn) { |pipe, eval_method| push_batched_scheduled(pipe, slice, eval_method: eval_method) }
+        end
         mark_delivered(slice)
       end
     end
@@ -446,12 +611,12 @@ module Wurk
     # Recovery is per slice, so the slices already acknowledged above are never
     # re-sent. Mirrors Fetcher::Reliable#requeue_pipelined.
     def eval_batched_slice(conn)
-      conn.pipelined { |pipe| yield(pipe, :eval_cached) }
+      conn.pipelined { |pipe| yield(pipe, enqueue_single_send?(pipe) ? :eval_once : :eval_cached) }
     rescue RedisClient::CommandError => e
       raise unless e.message.to_s.start_with?('NOSCRIPT')
 
       Wurk::Lua::Loader.script_load_all(conn)
-      conn.pipelined { |pipe| yield(pipe, :eval_with_source) }
+      conn.pipelined { |pipe| yield(pipe, enqueue_single_send?(pipe) ? :eval_once_with_source : :eval_with_source) }
     end
 
     # One pipeline per queue, marked delivered the moment its reply is in.
@@ -460,10 +625,9 @@ module Wurk
     # already accepted must stay out of the reliable_push buffer; replaying it
     # would enqueue a second copy of a job that ran fine.
     #
-    # The group in flight when the socket drops stays unmarked and so is
-    # replayed: a lost reply is indistinguishable from a lost command, so that
-    # residual is at-least-once by construction. The split bounds it to one
-    # queue group per failed push instead of the entire payload set.
+    # The group in flight when the socket drops is ambiguous. Reliable push
+    # can still replay ordinary jobs under its at-least-once contract. It
+    # preserves native uniqueness claims and declines to replay their jobs.
     #
     # Cost is a round trip per distinct queue. The single-queue push — every
     # `perform_async`, every same-class `push_bulk` — still writes exactly the
@@ -492,10 +656,12 @@ module Wurk
         j['enqueued_at'] = now
         Wurk.dump_json(j)
       end
-      conn.pipelined do |pipe|
-        pipe.call('SADD', 'queues', queue)
-        pipe.call('LPUSH', "queue:#{queue}", *serialized)
-        track_enqueued(pipe, jobs, now)
+      enqueue_group(conn, jobs) do
+        conn.pipelined do |pipe|
+          enqueue_command(pipe, 'SADD', 'queues', queue)
+          pipe.call('LPUSH', "queue:#{queue}", *serialized)
+          track_enqueued(pipe, jobs, now)
+        end
       end
       mark_delivered(jobs)
     rescue RedisClient::CommandError => e
