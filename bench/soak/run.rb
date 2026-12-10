@@ -25,6 +25,7 @@
 # SOAK_SAMPLE_INTERVAL s, SOAK_DRAIN_TIMEOUT s, SOAK_SEED, SOAK_OUT dir,
 # SOAK_REWIND_AGE seconds in (0,120] (default5; opt-in SOAK_CHAOS=store_rewind),
 # SOAK_PARTITION_SECONDS csv subset of 5,35,90 (default all three); partition is opt-in via SOAK_CHAOS,
+# SOAK_CRON_GRACE overrides the cron grace in seconds for the test loop,
 # SOAK_APP=dummy (boot test/dummy in the workers). Never touches a Redis it did
 # not start; output lands in SOAK_OUT (default tmp/soak/<timestamp>).
 
@@ -38,6 +39,8 @@ require_relative 'chaos'
 require_relative 'ledger'
 require_relative 'producer'
 require_relative 'report'
+require_relative 'unique_lock_census'
+require_relative 'cron_slots'
 
 module WurkSoak
   class Run
@@ -63,6 +66,7 @@ module WurkSoak
         drain_timeout: Float(env.fetch('SOAK_DRAIN_TIMEOUT', mode[:drain_timeout])),
         seed: Integer(env.fetch('SOAK_SEED', Random.new_seed % 1_000_000)),
         lossy: Integer(env.fetch('SOAK_LOSSY', '0')),
+        cron_grace: Float(env.fetch('SOAK_CRON_GRACE', '90')),
         app: env.fetch('SOAK_APP', 'minimal')
       }
       @out = File.expand_path(env.fetch('SOAK_OUT') { "tmp/soak/#{Time.now.strftime('%Y%m%d-%H%M%S')}" })
@@ -100,7 +104,8 @@ module WurkSoak
 
     def swarm_env
       { 'REDIS_URL' => @redis.url, 'SOAK_LEDGER' => @ledger, 'WURK_COUNT' => @opts[:count].to_s,
-        'SOAK_CRON' => '1', 'SOAK_LOSSY' => @opts[:lossy].to_s, 'SOAK_APP' => @opts[:app] }
+        'SOAK_CRON' => '1', 'SOAK_CRON_GRACE' => @opts[:cron_grace].to_s,
+        'SOAK_LOSSY' => @opts[:lossy].to_s, 'SOAK_APP' => @opts[:app] }
     end
 
     def load_phase
@@ -110,6 +115,7 @@ module WurkSoak
                          rng: Random.new(rng.rand(1 << 30)), partition_seconds: @opts[:partition_seconds],
                          snapshot_age: @opts[:snapshot_age])
       @t0 = monotonic
+      @cron_started_at = Time.now.to_i
       threads = [Thread.new { @producer.run }, Thread.new { @chaos.run }, Thread.new { sample_loop }]
       threads.first(2).each { |t| t.report_on_exception = true }
       sleep 1 until monotonic - @t0 >= @opts[:duration]
@@ -138,9 +144,17 @@ module WurkSoak
       @sampler&.join
       dead = dead_set
       take_sample
+      cron_stopped_at = Time.now.to_i
       @swarm.stop
       book = Ledger::Book.new(@ledger).ingest!
       verdict = Ledger::Verdict.new(book, dead: dead).to_h
+      census = unique_lock_census
+      verdict.fetch(:unique)[:drain] = census
+      verdict[:balanced] &&= census.fetch(:complete) && census.fetch(:count).zero?
+      cron_slots = CronSlots.new(started_at: @cron_started_at, stopped_at: cron_stopped_at,
+                                 grace: @opts.fetch(:cron_grace), events: book.cron_slots).call
+      verdict.fetch(:cron)[:slots] = cron_slots
+      verdict[:balanced] &&= cron_slots.fetch(:balanced)
       report = Report.new(opts: @opts, verdict: verdict, samples: @samples, drained: drained).to_h
       report[:partition_proxy] = @redis.proxy_stats if @opts[:chaos].intersect?(%w[partition store_rewind])
       if @opts[:chaos].include?('store_rewind')
@@ -151,6 +165,19 @@ module WurkSoak
       puts Report.summary(report)
       puts "report: #{File.join(@out, 'report.json')}"
       verdict[:balanced] ? 0 : 1
+    end
+
+    def unique_lock_census
+      control = @redis.client
+      census = UniqueLockCensus.new(control)
+      result = census.call
+      wait = result.fetch(:wake_token_wait_ms, 0)
+      return result if wait.zero?
+
+      sleep(wait.fdiv(1000))
+      census.call
+    ensure
+      control&.close
     end
 
     def dead_set
