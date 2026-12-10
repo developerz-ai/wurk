@@ -360,12 +360,43 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
     @redis.call('HSET', @key, 'callbacks', '[]')
     actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
 
+    separate_pool = Wurk::RedisPool.new(size: 1, url: @url)
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: separate_pool)
+
+    assert_equal :pending, planner.call(@bid)
+    assert_equal 1, @redis.call('SISMEMBER', "#{parent_key}-pkids", @bid)
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_empty queued
+
     assert_equal 'settled', actor('plan_once').fetch('state')
     assert_equal 0, @redis.call('SCARD', "#{parent_key}-pkids")
     assert_equal %w[complete success], queued.map { |job| job.fetch('args')[2] }.sort
     result = actor('callbacks')
 
     assert_equal %w[1 1], result.values_at('parent_complete', 'parent_success')
+  ensure
+    separate_pool&.disconnect!
+  end
+
+  def test_child_drain_defers_parent_callbacks_until_the_parents_live_job_finishes
+    seed(nested: true)
+    @redis.call('HSET', @key, 'callbacks', '[]')
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    actor('reopen', 'SOURCE_BID' => @parent)
+
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+
+    assert_equal :settled, planner.call(@bid)
+    assert_equal 0, @redis.call('SCARD', "b-#{@parent}-pkids")
+    assert_equal 1, @redis.call('SCARD', "b-#{@parent}-jids")
+    assert_empty queued
+
+    actor('perform', 'SOURCE_BID' => @parent)
+    result = actor('callbacks')
+
+    assert_equal %w[1 1], result.values_at('parent_complete', 'parent_success')
+    assert_nil result.fetch('complete')
+    assert_nil result.fetch('success')
   end
 
   def test_damaged_persisted_plans_remain_observable_and_publish_nothing

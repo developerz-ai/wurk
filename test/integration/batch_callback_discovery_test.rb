@@ -197,6 +197,35 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
     assert_equal '2', offset
   end
 
+  def test_progress_refusal_after_recovery_retries_without_republishing
+    key, queue = pending_callback
+    page([key])
+    client = @client
+    checkpoint = @checkpoint
+    wrapper = Object.new
+    wrapper.define_singleton_method(:call) do |*args|
+      if args[0] == 'EVALSHA' && args[3] == checkpoint && args[4] == 'advance'
+        raise RedisClient::CommandError, 'synthetic checkpoint write refusal'
+      end
+
+      client.call(*args)
+    end
+    pool = Object.new
+    pool.define_singleton_method(:with) { |&block| block.call(wrapper) }
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: pool, checkpoint: @checkpoint)
+
+    error = assert_raises(RedisClient::CommandError) { scanner.call(limit: 1) }
+
+    assert_equal 'synthetic checkpoint write refusal', error.message
+    assert_equal '0', offset
+    assert_equal 1, @client.call('LLEN', "queue:#{queue}")
+    resumed = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: @checkpoint).call(limit: 1)
+
+    assert_equal({ visited: 1, recovered: 0, malformed: 0 }, resumed.to_h)
+    assert_equal '1', offset
+    assert_equal 1, @client.call('LLEN', "queue:#{queue}")
+  end
+
   def test_lost_progress_reply_resumes_the_committed_offset
     page(%w[b-first b-second])
     dropped = false
