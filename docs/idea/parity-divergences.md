@@ -909,8 +909,8 @@ U8 — the human-only action that obtains that dump
 a Pro batch in flight at the swap may skip its `:success` callback. Revisit
 with a dump.
 
-**Anchor:** `lib/wurk/batch/callbacks.rb` — [marker gate and writer](../../lib/wurk/batch/callbacks.rb#L282-L299),
-[callback spec reader](../../lib/wurk/batch/callbacks.rb#L405-L419),
+**Anchor:** `lib/wurk/batch/callbacks.rb` — [marker gate and writer](../../lib/wurk/batch/callbacks.rb#L291-L308),
+[callback spec reader](../../lib/wurk/batch/callbacks.rb#L409-L423),
 [Pro §2.8 batch callback-marker key types](../target/sidekiq-pro.md#28-redis-data-model-for-batches), and the parity
 oracle
 [`test_a_pro_shaped_success_marker_suppresses_the_success_callback`](../../test/parity/batch_test.rb),
@@ -980,7 +980,7 @@ JSON field and reverse indexes.
 [reverse-index scan](../../lib/wurk/batch_set.rb#L68-L80),
 [carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),
 [delete key selection](../../lib/wurk/batch/status.rb#L130-L136),
-[linger expiry](../../lib/wurk/batch/callbacks.rb#L273-L277), and
+[linger expiry](../../lib/wurk/batch/callbacks.rb#L280-L284), and
 [death NX expiry](../../lib/wurk/batch/death_handler.rb#L72-L75).
 `test/unit/batch_status_test.rb`, `test_tags_round_trips_json`, covers the
 JSON reader, not import of a Pro-shaped per-batch set.

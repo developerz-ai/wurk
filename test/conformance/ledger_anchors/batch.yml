@@ -1,10 +1,10 @@
 - entry: 'Batch "fired" markers use `b-<bid>-success`/`-complete`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L282-L299'
+  anchor: 'lib/wurk/batch/callbacks.rb#L291-L308'
   fragment: |-
     ok = conn.call('SET', "b-#{bid}-#{event}", '1', 'NX', 'EX', Batch::CALLBACK_NOTIFY_TTL)
     ok == 'OK'
 - entry: 'Batch "fired" markers use `b-<bid>-success`/`-complete`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L405-L419'
+  anchor: 'lib/wurk/batch/callbacks.rb#L409-L423'
   fragment: |-
     callbacks_json, queue, parent_bid = Wurk.redis do |conn|
     conn.call('HMGET', "b-#{bid}", 'callbacks', 'callback_queue', 'parent_bid')
@@ -70,7 +70,7 @@
     pending, live, kids = Wurk.redis do |conn|
     Wurk::Lua::Loader.eval_cached(conn, :batch_delete, keys: delete_keys(own, parent),
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L273-L277'
+  anchor: 'lib/wurk/batch/callbacks.rb#L280-L284'
   fragment: |-
     Wurk.redis do |conn|
     conn.pipelined { |pipe| Batch.keys_for(bid).each { |key| pipe.call('EXPIRE', key, seconds) } }

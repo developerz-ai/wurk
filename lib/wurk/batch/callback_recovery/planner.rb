@@ -11,6 +11,15 @@ module Wurk
         class UnsupportedPreparation < ArgumentError
         end
 
+        def self.drain_state(bid)
+          Wurk.redis do |conn|
+            conn.pipelined do |pipe|
+              pipe.call('HGET', "b-#{bid}", '_wurk_callback_planner')
+              pipe.call('EXISTS', "b-#{bid}-complete")
+            end
+          end
+        end
+
         def initialize(pool:, client: Wurk::Client.new(pool: pool))
           @pool = pool
           @client = client

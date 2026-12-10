@@ -109,10 +109,10 @@ module Wurk
       def maybe_fire(bid, pending:, live:, kids:)
         return unless live.zero? && kids.zero?
 
-        planner = Wurk.redis { |conn| conn.call('HGET', "b-#{bid}", '_wurk_callback_planner') }
+        planner, complete_marker = CallbackRecovery::Planner.drain_state(bid)
         return CallbackRecovery::Planner.new(pool: Wurk.redis_pool).call(bid) if planner == 'v1'
 
-        fire_complete(bid)
+        fire_complete(bid, marked: complete_marker.to_i == 1)
         fire_success(bid) if pending.zero? && !subtree_dead?(bid)
         propagate_to_parent(bid)
       end
@@ -232,8 +232,8 @@ module Wurk
       #
       # `record_event` stays ahead of the enqueue: the callback job reads a
       # Status snapshot and must see `complete_at`/`success_at` already set.
-      def fire_complete(bid)
-        return if dedup_marked?(bid, 'complete')
+      def fire_complete(bid, marked: dedup_marked?(bid, 'complete'))
+        return if marked
 
         record_event(bid, 'complete_at')
         enqueue_callbacks(bid, 'complete')

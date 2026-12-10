@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require 'wurk/batch/callback_recovery/discovery'
 require 'wurk/batch/callback_recovery/planner'
 require 'open3'
 require 'io/wait'
@@ -276,6 +277,68 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
     assert_equal '0', @redis.call('HGET', @key, '_wurk_callback_dirty')
     assert_equal 2, queued.size
     assert_equal '2', @redis.call('GET', "#{@namespace}:body")
+  end
+
+  def test_damaged_persisted_plans_remain_observable_and_publish_nothing
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+    valid = [1, '[["complete","PlannerProofCallback",{}]]', 'default', '', 1]
+    cases = [
+      [[2, *valid.drop(1)], '0', 'unsupported callback plan'],
+      [valid.dup.tap { |plan| plan[2] = '' }, '0', 'unsupported callback plan routing'],
+      [valid.dup.tap { |plan| plan[1] = '{}' }, '0', 'callback registry must be an array'],
+      [valid.dup.tap { |plan| plan[1] = '[["complete","PlannerProofCallback",[]]]' }, '0',
+       'unsupported callback registry entry'],
+      [valid.dup.tap { |plan| plan[4] = 2 }, '0', 'callback plan count disagrees'],
+      [valid, '2', 'callback plan cursor outside registry']
+    ]
+    cases.each do |plan, cursor, reason|
+      raw = JSON.generate(plan)
+      @redis.call('HSET', @key, '_wurk_cb_plan:complete', raw, '_wurk_cb_cursor:complete', cursor)
+      error = assert_raises(ArgumentError) { planner.call(@bid) }
+
+      assert_equal reason, error.message
+      assert_equal [raw, cursor, '1'], @redis.call('HMGET', @key, '_wurk_cb_plan:complete',
+                                                   '_wurk_cb_cursor:complete', '_wurk_callback_dirty')
+      assert_empty queued
+    end
+  end
+
+  def test_dirty_batch_with_another_live_job_waits_for_a_current_drain
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    @redis.call('SADD', "#{@key}-jids", 'another-job')
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+
+    assert_equal :pending, planner.call(@bid)
+    assert_nil @redis.call('HGET', @key, '_wurk_cb_plan:complete')
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_empty queued
+  end
+
+  def test_discovery_recovers_current_complete_and_skips_ineligible_success
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    @redis.call('HSET', @key, 'death', '1')
+    checkpoint = "#{@namespace}:checkpoint"
+    @redis.call('SET', checkpoint, JSON.generate('cursor' => '0', 'keys' => [@key], 'offset' => 0))
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: checkpoint)
+
+    assert_equal({ visited: 1, recovered: 1 }, scanner.call(limit: 1).to_h)
+    assert_equal(['complete'], queued.map { |job| job.fetch('args')[2] })
+    assert_equal '0', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_nil @redis.call('HGET', @key, '_wurk_cb_plan:success')
+  end
+
+  def test_invalid_planning_budget_refuses_before_touching_dirty_intent
+    seed
+    actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
+    planner = Wurk::Batch::CallbackRecovery::Planner.new(pool: @pool)
+
+    assert_raises(ArgumentError) { planner.call(@bid, limit: 0) }
+    assert_equal '1', @redis.call('HGET', @key, '_wurk_callback_dirty')
+    assert_empty queued
   end
 
   def test_unmarked_legacy_batch_is_not_implicitly_enrolled
