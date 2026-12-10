@@ -158,8 +158,7 @@ module WurkSoak
         'age_seconds_lower_bound' => monotonic - snapshot.taken_at,
         'age_seconds_upper_bound' => monotonic - snapshot.capture_started_at,
         'retained_generation' => retained, 'before' => before, 'restored' => after,
-        'absent_observed_jids' => (before.fetch('entries').keys - after.fetch('entries').keys).sort,
-        'restored_only_jids' => (after.fetch('entries').keys - before.fetch('entries').keys).sort }
+        **RewindReport.inventory_difference(before.fetch('entries'), after.fetch('entries')) }
     end
 
     def finish_restore(endpoint, plane_stopped, cutover, restored)

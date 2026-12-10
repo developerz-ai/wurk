@@ -40,6 +40,30 @@ class SoakRewindTest < Wurk::Test::UnitCase
     assert_equal 'PONG', proxied.call('PING')
   end
 
+  def test_retained_jid_reports_missing_and_restored_payload_versions
+    jid = SecureRandom.hex(12)
+    older = payload(jid, 'older')
+    newer = payload(jid, 'newer')
+    direct.call('ZADD', 'retry', 1, older)
+    checkpoint = @server.snapshot
+    direct.call('ZREM', 'retry', older)
+    direct.call('ZADD', 'retry', 2, newer)
+
+    receipt = @server.restore_snapshot(checkpoint)
+    path = File.join(@root, 'ledger.tsv')
+    File.write(path, "push\t1\t1\t#{jid}\tplain\t-\n")
+    book = WurkSoak::Ledger::Book.new(path).ingest!
+    verdict = WurkSoak::Ledger::Verdict.new(book).to_h
+    report = WurkSoak::RewindReport.new(receipts: [receipt], book: book, kinds: {}, verdict: verdict).to_h
+    expected = { 'missing' => [Digest::SHA256.hexdigest(newer)], 'restored_only' => [Digest::SHA256.hexdigest(older)] }
+
+    assert_empty receipt.fetch('absent_observed_jids')
+    assert_equal({ jid => expected }, receipt.fetch('changed_payload_versions'))
+    assert_equal({ jid => expected }, report.fetch(:changed_payload_versions))
+    assert_empty report.fetch(:pending_absent_jids)
+    assert_includes report.fetch(:unproven_lost_jids), jid
+  end
+
   def test_exact_storage_ownership_includes_private_lists_and_scheduled_payloads
     checkpoint = @server.snapshot
     private_id = SecureRandom.hex(12)
