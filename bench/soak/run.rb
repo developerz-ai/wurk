@@ -97,12 +97,14 @@ module WurkSoak
     end
 
     def call
-      boot
-      load_phase
-      drained = drain
-      finish(drained)
-    ensure
-      teardown
+      with_leadership_environment do
+        boot
+        load_phase
+        drained = drain
+        finish(drained)
+      ensure
+        teardown
+      end
     end
 
     private
@@ -110,12 +112,7 @@ module WurkSoak
     def boot
       FileUtils.mkdir_p(@out)
       ENV['SOAK_LEDGER'] = @ledger = Ledger.create(File.join(@out, 'ledger.tsv'))
-      if @opts[:leadership_proof]
-        ENV['SOAK_LEADERSHIP'] = File.join(@out, 'leadership.jsonl')
-        ENV['SOAK_LEADERSHIP_EPOCH'] = File.join(@out, 'leadership-store.json')
-        Leadership::Evidence.role = 'coordinator'
-        File.write(ENV.fetch('SOAK_LEADERSHIP'), '')
-      end
+      prepare_leadership_evidence
       rewind = @opts[:chaos].include?('store_rewind')
       server_class = @opts[:backend] == 'dragonfly' ? DragonflyServer : RedisServer
       @redis = server_class.new(dir: File.join(@out, 'redis'),
@@ -123,6 +120,8 @@ module WurkSoak
       @redis.start
       ENV['REDIS_URL'] = @redis.url
       require 'wurk'
+      Wurk.configuration.reset_redis_pools!
+      Wurk.configuration.redis = { url: @redis.url }
       Wurk.configuration.logger = Logger.new(File.join(@out, 'producer.log'))
       require_relative 'app'
       @swarm = SwarmProcess.new(env: swarm_env, log: File.join(@out, 'swarm.log'),

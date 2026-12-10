@@ -9,6 +9,12 @@ module WurkSoak
 
       def initialize(events:, window:, route:, clock:)
         @events = events
+        @events_by_kind = events.group_by { |event| event['kind'] }
+        @matching_indexes = {}
+        @supervisors = events_for('supervisor_registered').group_by do |row|
+          row['supervisor']&.values_at('pid', 'birth') if row['supervisor'].is_a?(Hash)
+        end
+        @transitions = events_for('epoch_transition').sort_by { |row| row['t'] }
         @window = window
         @route = route
         @clock = clock
@@ -65,8 +71,17 @@ module WurkSoak
           @window.first <= event['t0'] && event['t0'] <= event['t1'] && event['t1'] <= @window.last
       end
 
+      def events_for(kind)
+        @events_by_kind.fetch(kind, [])
+      end
+
       def matching(kind, fields = {})
-        @events.select { |row| row['kind'] == kind && row.slice(*fields.keys) == fields }
+        rows = events_for(kind)
+        return rows if fields.empty?
+
+        keys = fields.keys
+        index = @matching_indexes[[kind, keys]] ||= rows.group_by { |row| row.slice(*keys) }
+        index.fetch(fields, [])
       end
 
       def authoritative?(event)
@@ -97,9 +112,9 @@ module WurkSoak
       end
 
       def supervisor_valid?(registration)
-        started = matching('supervisor_registered', 'role' => 'coordinator').find do |row|
+        started = @supervisors.fetch(registration.values_at('pid', 'birth'), []).find do |row|
           process = { 'pid' => registration['pid'], 'birth' => registration['birth'], 'parent' => row['pid'] }
-          row['supervisor'] == process && row['t'] <= registration['t']
+          row['role'] == 'coordinator' && row['supervisor'] == process && row['t'] <= registration['t']
         end
         return false unless started
 
@@ -108,10 +123,10 @@ module WurkSoak
       end
 
       def registration_for(event, hello)
-        matching('actor_registered', 'role' => 'supervisor').find do |row|
-          actor = { 'pid' => event['pid'], 'birth' => event['birth'], 'owner' => event['owner'],
-                    'route' => @route, 'parent' => row['pid'], 'parent_birth' => row['birth'] }
-          row['actor'] == actor && hello.slice('parent', 'parent_birth') == actor.slice('parent', 'parent_birth')
+        actor = { 'pid' => event['pid'], 'birth' => event['birth'], 'owner' => event['owner'],
+                  'route' => @route, 'parent' => hello['parent'], 'parent_birth' => hello['parent_birth'] }
+        matching('actor_registered', 'role' => 'supervisor', 'actor' => actor).find do |row|
+          row['pid'] == actor['parent'] && row['birth'] == actor['parent_birth']
         end
       end
 
@@ -124,7 +139,7 @@ module WurkSoak
         end
         return false unless ready
 
-        transition = matching('epoch_transition').find { |row| row['t'] >= ready['t'] }
+        transition = @transitions.bsearch { |row| row['t'] >= ready['t'] }
         return false if transition && transition['t'] < event['t1']
 
         fields = { 'writer' => ready['writer'], 'epoch' => epoch, 'valid' => true }
@@ -145,7 +160,7 @@ module WurkSoak
         @events.filter_map do |event|
           next unless event['kind'] == 'partition_cleared'
 
-          first = points.find { |point| point['t0'] >= event['t1'] }
+          first = points.bsearch { |point| point['t0'] >= event['t1'] }
           { cleared: [event['t0'], event['t1']], observed: !first.nil?,
             upper_seconds: first ? first['t1'] - event['t0'] : nil,
             claim: 'first admitted success after clear; not proof of actual recovery transition' }

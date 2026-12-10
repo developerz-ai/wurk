@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../../bench/soak/leadership/store'
 require_relative '../../bench/soak/leadership/verdict'
 require_relative '../../bench/soak/leadership/worker'
 require 'tmpdir'
@@ -28,6 +29,7 @@ class SoakLeadershipTest < Wurk::Test::UnitCase
 
       assert_equal 'unknown', result.fetch(:status)
       assert_operator result.fetch(:max_possible_absence_seconds), :>=, 35
+      assert_nil result.fetch(:proven_absence_seconds)
       assert_equal 1, result.fetch(:observed_post_fault_successes).size
     end
   end
@@ -93,6 +95,31 @@ class SoakLeadershipTest < Wurk::Test::UnitCase
 
     assert_equal 35, result.fetch(:max_possible_absence_seconds)
     assert_equal 'unknown', result.fetch(:status)
+  end
+
+  def test_store_is_reaped_when_epoch_publication_fails
+    store_class = Class.new do
+      prepend WurkSoak::Leadership::Store
+
+      attr_reader :signal
+
+      private
+
+      def kill(signal)
+        @signal = signal
+      end
+    end
+    store = store_class.new
+    previous = ENV.to_h.slice('SOAK_LEADERSHIP', 'SOAK_LEADERSHIP_EPOCH')
+    Dir.mktmpdir('leadership-store') do |dir|
+      ENV['SOAK_LEADERSHIP'] = File.join(dir, 'events.jsonl')
+      ENV['SOAK_LEADERSHIP_EPOCH'] = File.join(dir, 'missing', 'epoch.json')
+
+      assert_raises(Errno::ENOENT) { store.send(:kill, :TERM) }
+      assert_equal :TERM, store.signal
+    end
+  ensure
+    %w[SOAK_LEADERSHIP SOAK_LEADERSHIP_EPOCH].each { |key| ENV[key] = previous[key] }
   end
 
   def test_receipt_failure_does_not_modify_the_shared_lua_loader

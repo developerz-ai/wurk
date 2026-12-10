@@ -28,6 +28,10 @@ module WurkSoak
           { 'pid' => pid, 'birth' => nil, 'parent' => nil }
         end
 
+        def reset_writer
+          @state = nil
+        end
+
         def role=(value)
           state[:role] = value
         end

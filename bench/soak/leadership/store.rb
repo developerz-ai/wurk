@@ -15,9 +15,9 @@ module WurkSoak
         identity = safe_leadership_identity
         @leadership_epoch = SecureRandom.hex(16)
         @leadership_identity = identity
-        Evidence.publish_store('state' => identity ? 'ready' : 'unknown', 'epoch' => @leadership_epoch, 'route' => url)
         Evidence.record('epoch_ready', 'epoch' => @leadership_epoch, 'route' => url,
                                        'identity' => identity, 'backend' => self.class.name)
+        Evidence.publish_store('state' => identity ? 'ready' : 'unknown', 'epoch' => @leadership_epoch, 'route' => url)
         result
       end
 
@@ -33,12 +33,16 @@ module WurkSoak
       private
 
       def kill(signal)
-        if Evidence.enabled?
-          Evidence.publish_store('state' => 'unknown')
-          Evidence.record('epoch_transition', 'epoch' => @leadership_epoch)
-          leadership_verify if @leadership_epoch
+        begin
+          if Evidence.enabled?
+            Evidence.publish_store('state' => 'unknown')
+            Evidence.record('epoch_transition', 'epoch' => @leadership_epoch)
+            leadership_verify if @leadership_epoch
+          end
+        ensure
+          result = super
         end
-        super
+        result
       end
 
       def safe_leadership_identity

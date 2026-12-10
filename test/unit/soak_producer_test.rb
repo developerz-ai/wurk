@@ -42,6 +42,8 @@ class SoakProducerTest < Wurk::Test::UnitCase
 
         payload['jid'] || 'accepted'
       end
+      fixed_now = Time.now
+      Time.define_singleton_method(:now) { fixed_now }
       WurkSoak::Producer.new(rate: 1).push_native_until
       events = File.readlines(ENV.fetch('SOAK_LEDGER')).map { |line| line.split("\t").values_at(0, 3) }
       puts JSON.generate([calls, events])

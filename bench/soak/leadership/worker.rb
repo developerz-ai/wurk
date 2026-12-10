@@ -6,20 +6,34 @@ require 'English'
 module WurkSoak
   module Leadership
     module Parent
+      class << self
+        attr_accessor :registration_gate
+      end
+
       private
 
       def spawn_child(slot, index)
         return super unless Evidence.enabled?
 
         Evidence.role = 'supervisor'
+        reader, writer = IO.pipe
+        Parent.registration_gate = [reader, writer]
         pid = super
+        reader.close
         actor = Evidence.lifetime(pid).merge('owner' => "#{Wurk::Component.hostname}:#{pid}:#{Wurk::Component::PROCESS_NONCE}",
                                              'route' => ENV.fetch('REDIS_URL'),
                                              'parent_birth' => Evidence.lifetime.fetch('birth'))
         @leadership_actors ||= {}
         @leadership_actors[pid] = actor
         Evidence.record('actor_registered', 'actor' => actor)
+        writer.write('1')
         pid
+      ensure
+        if reader
+          Parent.registration_gate = nil
+          reader.close unless reader.closed?
+          writer.close
+        end
       end
 
       def on_child_exit(pid, status)
@@ -35,6 +49,13 @@ module WurkSoak
     module Child
       def run
         if Evidence.enabled?
+          reader, writer = Parent.registration_gate
+          if reader
+            writer.close
+            registered = reader.read(1) == '1'
+            reader.close
+            Process.exit!(70) unless registered
+          end
           Evidence.role = 'actor'
           actor = Evidence.lifetime.merge('owner' => Wurk::Component.identity, 'route' => ENV.fetch('REDIS_URL'),
                                           'parent_birth' => Evidence.lifetime(Process.ppid).fetch('birth'))
