@@ -115,6 +115,17 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
     assert_equal [1, 1, 1], depths
   end
 
+  def test_enqueue_claim_value_stays_readable_as_a_lock_timestamp
+    jid = Job.perform_async(@key)
+    holder = Wurk.redis do |conn|
+      payload = Wurk.load_json(conn.call('LINDEX', 'queue:unique-enqueue', 0))
+      conn.call('HGET', Wurk::UniqueJobs::Key.new(payload.fetch('lock_digest')).locked, jid)
+    end
+
+    assert_match(/\A\d+\.\d{18}\z/, holder)
+    assert_in_delta Time.now.to_f, Float(holder), 5
+  end
+
   def test_an_old_acquisition_cannot_release_its_replacement
     item = { 'jid' => @key, 'class' => Job.name, 'queue' => 'unique-enqueue',
              'lock' => 'until_executed', 'lock_ttl' => 60, 'lock_digest' => "uniquejobs:#{@key}" }

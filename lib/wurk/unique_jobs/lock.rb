@@ -144,7 +144,7 @@ module Wurk
           claims = Thread.current[Wurk::Client::PREPARING_ENQUEUE_KEY]
           return locksmith.lock unless origin == :client && claims
 
-          token = "enqueue:#{SecureRandom.hex(16)}"
+          token = Run.enqueue_token
           jid, owned = locksmith.lock_for_enqueue(token)
           claims << [locksmith, token] if owned
           jid
