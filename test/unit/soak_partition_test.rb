@@ -24,6 +24,22 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     super
   end
 
+  def test_store_is_reaped_if_proxy_shutdown_raises
+    proxy = @server.instance_variable_get(:@proxy)
+    stop = proxy.method(:stop)
+    proxy.define_singleton_method(:stop) do
+      stop.call
+      raise IOError, 'proxy failed during shutdown'
+    end
+    pid = @server.pid
+
+    assert_raises(IOError) { @server.stop }
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+    refute_predicate @server, :alive?
+  ensure
+    proxy.singleton_class.remove_method(:stop)
+  end
+
   def test_proxy_and_control_reach_the_same_owned_store_without_changing_database
     refute_equal @server.control_url, @server.url
     assert_match(%r{\Aredis://127\.0\.0\.1:\d+/1\z}, @server.url)

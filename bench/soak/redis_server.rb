@@ -61,6 +61,7 @@ module WurkSoak
 
     def stop
       @proxy&.stop
+    ensure
       kill(:TERM)
     end
 

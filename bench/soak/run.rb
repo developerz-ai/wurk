@@ -40,7 +40,6 @@ require_relative 'report'
 
 module WurkSoak
   class Run
-    ALL_OPS = Chaos::OPS.join(',')
     # Long network faults are opt-in so existing short runs retain their bound.
     DEFAULT_OPS = (Chaos::OPS - %w[partition]).join(',')
     MODES = {
