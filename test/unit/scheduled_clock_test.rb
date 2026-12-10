@@ -30,6 +30,7 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     define_method("test_#{name}_fixed_cutoff") { assert_fixed_cutoff(klass) }
     define_method("test_#{name}_timestamp_origins") { assert_timestamp_origins(klass) }
     define_method("test_#{name}_bounded_clock_reads") { assert_bounded_clock_reads(klass) }
+    define_method("test_#{name}_idle_round_trips") { assert_idle_round_trips(klass) }
   end
 
   def test_failed_clock_snapshot_preserves_the_set_and_drains_its_sibling
@@ -97,6 +98,16 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     enq
   end
 
+  def assert_idle_round_trips(klass)
+    @pool.with { |conn| Wurk::Lua::Loader.script_load_all(conn) }
+    commands = []
+    recorder = Wurk::Test::RecordingPool.new(@pool, commands)
+    @config.default_capsule.define_singleton_method(:redis_pool) { recorder }
+    klass.new(@config).enqueue_jobs([@set, "#{@set}:empty"])
+
+    assert_equal %w[EVALSHA EVALSHA], commands.map(&:first)
+  end
+
   def assert_bounded_clock_reads(klass)
     batch = batch_size(klass)
     now = server_time
@@ -106,7 +117,7 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     @config.default_capsule.define_singleton_method(:redis_pool) { recorder }
     klass.new(@config).enqueue_jobs([@set, "#{@set}:empty"])
 
-    assert_equal(2, commands.count { |command| command.first == 'TIME' })
+    assert_equal(0, commands.count { |command| command.first == 'TIME' })
     assert_equal(batch + 1, @pool.with { |conn| conn.call('LLEN', "queue:#{@queue}") })
   end
 
@@ -151,7 +162,7 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     wrapper = lambda do |conn, name, keys:, argv:|
       result = original.call(conn, name, keys: keys, argv: argv)
       if name == script
-        cutoffs << argv.first
+        cutoffs << result.first
         probe.call if cutoffs.size == 1
       end
       result

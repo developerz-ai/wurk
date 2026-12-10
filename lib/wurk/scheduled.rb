@@ -81,30 +81,26 @@ module Wurk
       # checks out its own connection, so nesting it would hold two per job and
       # halve the pool's effective concurrency under load.
       def drain_set(sset)
-        now = @config.redis(idempotent: true) do |conn|
-          seconds, micros = conn.call('TIME')
-          format('%s.%06d', seconds, micros.to_i)
-        end
+        now = ''
         until @done
-          claimed = claim_due(sset, now)
+          now, claimed = claim_due(sset, now, snapshot: true)
           break unless promote_batch(sset, claimed) && claimed.size == CLAIM_BATCH
         end
-      rescue *TRANSIENT_ERRORS => e
-        handle_exception(e, { context: 'scheduler_pop', set: sset })
       end
 
       # An error here leaves this claim's outcome unknown, which is harmless: every
       # member is still in the set. Reporting and ending this set's drain keeps the
       # sibling set draining on this tick. A store refusing writes (out of memory)
       # lands here too and simply waits, with every due job left in place.
-      def claim_due(sset, now)
+      def claim_due(sset, now, snapshot: false)
+        argv = [now, @lease.to_s, CLAIM_BATCH.to_s]
+        argv << 'snapshot' if snapshot
         @config.redis do |conn|
-          Wurk::Lua::Loader.eval_cached(conn, :scheduled_claim, keys: [sset],
-                                                                argv: [now, @lease.to_s, CLAIM_BATCH.to_s])
+          Wurk::Lua::Loader.eval_cached(conn, :scheduled_claim, keys: [sset], argv: argv)
         end
       rescue *TRANSIENT_ERRORS => e
         handle_exception(e, { context: 'scheduler_pop', set: sset })
-        []
+        snapshot ? [now, []] : []
       end
 
       # True when the whole batch was handled, so the drain may claim another.
@@ -242,16 +238,16 @@ module Wurk
       private
 
       def promote(conn, sset)
-        seconds, micros = conn.call('TIME')
-        cutoff = format('%s.%06d', seconds, micros.to_i)
+        cutoff = ''
         loop do
-          promoted = Wurk::Lua::Loader.eval_cached(
+          cutoff, promoted = Wurk::Lua::Loader.eval_cached(
             conn,
             :reliable_schedule_promote,
             keys: [sset, Keys::QUEUES_SET, Keys::DEAD, Keys::STAT_DEATHS],
             argv: [cutoff, Keys::QUEUE_PREFIX, real_ms.to_s, PROMOTE_BATCH.to_s,
-                   Metrics::Deaths::MAX_SERIES.to_s, Metrics::Deaths::OVERFLOW, real_time.to_s]
-          ).to_i
+                   Metrics::Deaths::MAX_SERIES.to_s, Metrics::Deaths::OVERFLOW, real_time.to_s, 'snapshot']
+          )
+          promoted = promoted.to_i
           Scheduled.record_promotions(sset, promoted)
           break if promoted < PROMOTE_BATCH || @done
         end

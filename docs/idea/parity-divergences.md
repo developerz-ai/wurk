@@ -1833,7 +1833,7 @@ deploy, where accepting it would quietly change how often a queue is served.
 
 ## The scheduler's claim window follows the server clock
 
-**Wurk:** both schedulers capture one Redis `TIME` cutoff per sorted-set drain and reuse it for all batches. Default claims still cap that snapshot at the current server time, and leases/releases use server time. Promotion `enqueued_at` and poison-member dead timestamps retain their promoting host's wall clock; those fields do not decide eligibility.
+**Wurk:** both schedulers capture one Redis `TIME` cutoff inside the first Lua batch per sorted-set drain and return it for reuse by all following batches. Empty warm sweeps remain two `EVALSHA` round trips, with no separate network `TIME` command. Default claims still cap that snapshot at the current server time, and leases/releases use server time. Promotion `enqueued_at` and poison-member dead timestamps retain their promoting host's wall clock; those fields do not decide eligibility.
 
 **Spec:** free §16 passes `now` from the client.
 
