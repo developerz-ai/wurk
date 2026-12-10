@@ -17,6 +17,11 @@ local function duplicate()
   return acquired(token ~= "" and redis.call("HGET", locked, job_id) == token)
 end
 
+-- Unlock/abandon signals wake blocked waiters; only actual queued jobs reserve admission capacity.
+local function queued_jobs()
+  return redis.call("LLEN", queued) - #redis.call("LPOS", queued, "1", "COUNT", 0)
+end
+
 local function log(message, prev_jid)
   if not max_history or max_history == 0 then return end
   local entry = cjson.encode({digest = digest, job_id = job_id, script = script_name, message = message, time = now, prev_jid = prev_jid})
@@ -46,7 +51,7 @@ else
       log("Duplicate")
       return duplicate()
     end
-    if limit > redis.call("HLEN", locked) and redis.call("LLEN", queued) < limit then
+    if limit > redis.call("HLEN", locked) and queued_jobs() < limit then
       redis.call("SET", digest, job_id)
     else
       log("Limit exceeded", prev_jid)

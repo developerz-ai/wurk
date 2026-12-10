@@ -145,8 +145,7 @@ module Wurk
           return locksmith.lock unless origin == :client && claims
 
           token = Run.enqueue_token
-          jid, owned = locksmith.lock_for_enqueue(token)
-          claims << [locksmith, token] if owned
+          jid, = locksmith.lock_for_enqueue(token) { claims << [locksmith, token] }
           jid
         end
 

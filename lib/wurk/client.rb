@@ -459,7 +459,7 @@ module Wurk
 
     def dispatch_enqueue(conn, payloads, tagged)
       previous = Thread.current[ENQUEUE_GROUPS_KEY]
-      groups = initial_enqueue_groups(tagged)
+      groups = initial_enqueue_groups(payloads)
       Thread.current[ENQUEUE_GROUPS_KEY] = groups
       initial_round_trips = conn.round_trips if tagged.any? && conn.respond_to?(:round_trips)
       atomic_push(conn, payloads)
@@ -472,8 +472,8 @@ module Wurk
       Thread.current[ENQUEUE_GROUPS_KEY] = previous
     end
 
-    def initial_enqueue_groups(tagged)
-      tagged.each_with_object({}.compare_by_identity) { |payload, groups| groups[payload] = :unstarted }
+    def initial_enqueue_groups(payloads)
+      payloads.each_with_object({}.compare_by_identity) { |payload, groups| groups[payload] = :unstarted }
     end
 
     def connection_refused_before_progress?(error, conn, initial_round_trips)

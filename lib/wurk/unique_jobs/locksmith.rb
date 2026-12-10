@@ -136,6 +136,7 @@ module Wurk
           next unless jid == job_id && valid_for?(elapsed)
 
           @sync_locked = true
+          yield if owned == 1 && block_given?
           write_lock_info(conn)
           [jid, owned == 1]
         end

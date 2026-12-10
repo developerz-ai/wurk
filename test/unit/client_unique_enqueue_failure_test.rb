@@ -2,6 +2,7 @@
 
 require_relative '../test_helper'
 require 'delegate'
+require 'redis_client/ruby_connection'
 require 'wurk/unique_jobs'
 require 'wurk/client/buffered'
 
@@ -12,6 +13,41 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
     sidekiq_options queue: 'unique-enqueue', lock: :until_executed, lock_ttl: 60, on_conflict: :log,
                     lock_args_method: ->(args) { [args.first] }
   end
+
+  class PlainJob
+    include Wurk::Job
+  end
+
+  # Interrupt the actual transport before redis-client reads any enqueue reply.
+  class PreAckReplyLoss < RedisClient::RubyConnection
+    def write_multi(commands)
+      super
+      queue = commands.find { |command| command.first == 'LPUSH' }&.fetch(1)
+      return unless queue
+      return if @reply_lost
+
+      observer = RedisClient.config(url: Wurk::Test.redis_url).new_client
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+      until observer.call('LLEN', queue) == 1
+        raise 'enqueue never reached Redis' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        Thread.pass
+      end
+      @reply_lost = @lose_reply = true
+    ensure
+      observer&.close
+    end
+
+    def read(*)
+      if @lose_reply
+        @lose_reply = false
+        close
+      end
+      super
+    end
+  end
+
+  RedisClient.register_driver(:unique_enqueue_pre_ack_loss) { PreAckReplyLoss }
 
   class LostReplyClient < Wurk::Client
     private
@@ -24,23 +60,29 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
   end
 
   class SecondPipelineReplyLoss < SimpleDelegator
-    def initialize(connection)
-      super
+    def initialize(connection, lose_on: 2)
+      super(connection)
       @pipelines = 0
+      @lose_on = lose_on
     end
 
     def pipelined(&)
       @pipelines += 1
       result = __getobj__.pipelined(&)
-      raise RedisClient::ConnectionError, 'lost second enqueue reply' if @pipelines == 2
+      raise RedisClient::ConnectionError, 'lost second enqueue reply' if @pipelines == @lose_on
 
       result
     end
   end
 
   class FaultingPool < SimpleDelegator
+    def initialize(pool, lose_on: 2)
+      super(pool)
+      @lose_on = lose_on
+    end
+
     def with
-      __getobj__.with { |conn| yield SecondPipelineReplyLoss.new(conn) }
+      __getobj__.with { |conn| yield SecondPipelineReplyLoss.new(conn, lose_on: @lose_on) }
     end
   end
 
@@ -113,6 +155,40 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
     end
 
     assert_equal [1, 1, 1], depths
+  end
+
+  def test_nonunique_reply_loss_releases_later_unattempted_unique_groups
+    client = Wurk::Client.new
+    plain = { 'class' => PlainJob, 'queue' => 'plain-first', 'args' => [@key] }
+    unique = { 'class' => Job, 'queue' => 'unique-later', 'args' => [@key] }
+    prepared = [plain, unique].map { |payload| client.prepare_push(payload) }
+    faulting = Wurk::Client.new(pool: FaultingPool.new(Wurk.configuration.redis_pool, lose_on: 1))
+
+    assert_raises(RedisClient::ConnectionError) { faulting.push_prepared(prepared) }
+    assert_equal(1, Wurk.redis { |conn| conn.call('LLEN', 'queue:plain-first') })
+    assert_equal(0, Wurk.redis { |conn| conn.call('LLEN', 'queue:unique-later') })
+    assert client.push(unique), 'a never-attempted unique group must be retryable'
+    assert_nil client.push(unique)
+  end
+
+  def test_actual_pre_ack_reply_loss_preserves_written_claim_without_replay
+    pool = Wurk::RedisPool.new(size: 1, url: Wurk::Test.redis_url, driver: :unique_enqueue_pre_ack_loss)
+    client = Wurk::Client.new(pool: pool)
+    connection = nil
+    before = nil
+    pool.with do |conn|
+      conn.call('PING')
+      connection = conn
+      before = conn.round_trips
+    end
+
+    assert_raises(RedisClient::ConnectionError) { client.push('class' => Job, 'args' => [@key]) }
+    assert_equal before, connection.round_trips, 'the enqueue reply must never be acknowledged'
+    assert_equal(1, Wurk.redis { |conn| conn.call('LLEN', 'queue:unique-enqueue') })
+    assert_nil Job.perform_async(@key), 'an accepted enqueue must retain its uniqueness claim'
+    assert_equal(1, Wurk.redis { |conn| conn.call('LLEN', 'queue:unique-enqueue') })
+  ensure
+    pool&.disconnect!
   end
 
   def test_enqueue_claim_value_stays_readable_as_a_lock_timestamp
