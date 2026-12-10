@@ -1833,11 +1833,11 @@ deploy, where accepting it would quietly change how often a queue is served.
 
 ## The scheduler's claim window follows the server clock
 
-**Wurk:** `scheduled_claim` takes the earlier of the caller's `now` and the server's `TIME` as its window, and releases score from the server's clock too.
+**Wurk:** both schedulers capture one Redis `TIME` cutoff inside the first Lua batch per sorted-set drain and return it for reuse by all following batches. Empty warm sweeps remain two `EVALSHA` round trips, with no separate network `TIME` command. Default claims still cap that snapshot at the current server time, and leases/releases use server time. Promotion `enqueued_at` and poison-member dead timestamps retain their promoting host's wall clock; those fields do not decide eligibility.
 
 **Spec:** free §16 passes `now` from the client.
 
-**Why:** a lease on a local clock lets a host running behind cut another host's lease short, and one running ahead hold a released member out for as long as its skew. Cost: mocking the process clock forward no longer promotes a job (`Timecop.mock_process_clock = true` moved +2h). `travel_to` and plain Timecop don't touch that clock and are unaffected. Tests that need promotion should make the member due.
+**Why:** a lease on a local clock lets a host running behind cut another host's lease short, and one running ahead hold a released member out for as long as its skew. A local due cutoff also delays jobs on a slow host and promotes them early on a fast reliable scheduler. Capturing server time once keeps each drain bounded without a per-job extra round trip. Stock pollers and producers still use their own clocks; mixed-client schema compatibility does not imply cluster-wide clock immunity. Cost: mocking the process clock forward no longer promotes a job (`Timecop.mock_process_clock = true` moved +2h). `travel_to` and plain Timecop don't touch that clock and are unaffected. Tests that need promotion should make the member due.
 
 **Anchor:** `lib/wurk/lua.rb`, `lib/wurk/scheduled.rb`.
 

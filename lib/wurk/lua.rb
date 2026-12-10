@@ -66,7 +66,9 @@ module Wurk
     # Each one moved is counted into the death counter the way
     # `lua/count_death.lua` counts (Metrics::Deaths), under queue `unknown`.
     # KEYS = [sorted_set, queues_set, dead_set, deaths_hash]
-    # ARGV = [now, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field]
+    # ARGV = [cutoff, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field, dead_at, mode]
+    # mode=snapshot returns [cutoff, count]; an empty cutoff captures server TIME.
+    # Without snapshot mode the result is an integer; omitted dead_at uses cutoff.
     # Returns the number of members handled (promoted or moved to dead).
     # Order matters: decode + push BEFORE zrem. Redis Lua has no rollback,
     # so a failed cjson.decode after a zrem would lose the job. Decode first;
@@ -140,7 +142,13 @@ module Wurk
         end
         redis.pcall("hincrby", KEYS[4], field, 1)
       end
-      local jobs = redis.call("zrangebyscore", KEYS[1], "-inf", ARGV[1], "LIMIT", 0, tonumber(ARGV[4]))
+      local snapshot = ARGV[8] == "snapshot"
+      local cutoff = ARGV[1]
+      if snapshot and cutoff == "" then
+        local t = redis.call("TIME")
+        cutoff = string.format("%.6f", tonumber(t[1]) + (tonumber(t[2]) / 1000000))
+      end
+      local jobs = redis.call("zrangebyscore", KEYS[1], "-inf", cutoff, "LIMIT", 0, tonumber(ARGV[4]))
       for i = 1, #jobs do
         local job = jobs[i]
         local ok, decoded = pcall(cjson.decode, job)
@@ -149,11 +157,12 @@ module Wurk
           redis.call("sadd", KEYS[2], q)
           redis.call("lpush", ARGV[2] .. q, restamp(job, decoded["enqueued_at"] ~= nil))
         else
-          redis.call("zadd", KEYS[3], ARGV[1], job)
+          redis.call("zadd", KEYS[3], ARGV[7] or ARGV[1], job)
         end
         redis.call("zrem", KEYS[1], job)
         if type(q) ~= "string" then count_death(ok and decoded) end
       end
+      if snapshot then return {cutoff, #jobs} end
       return #jobs
     LUA
 
@@ -164,20 +173,25 @@ module Wurk
     #
     # Redis's clock decides both ends, so a host with a skewed clock can neither
     # cut a lease short nor see another host's lease as due: the window is the
-    # earlier of the caller's and the server's time, and the expiry counts from the
-    # server's. tostring() would round a 10-digit epoch, hence the format.
+    # earlier of the per-drain server snapshot and current server time, and the
+    # expiry counts from current server time. tostring() would round a 10-digit epoch, hence the format.
     # KEYS = [sorted_set]
-    # ARGV = [now, lease_seconds, limit]
-    # Returns the claimed members, lowest score first.
+    # ARGV = [cutoff, lease_seconds, limit, mode]
+    # Returns claimed members, lowest score first. Explicit mode=snapshot returns
+    # [cutoff, members]; an empty cutoff captures the server's current time.
     SCHEDULED_CLAIM = <<~LUA
       local t = redis.call("TIME")
       local server_now = tonumber(t[1]) + (tonumber(t[2]) / 1000000)
-      local window = math.min(tonumber(ARGV[1]), server_now)
+      local snapshot = ARGV[4] == "snapshot"
+      local cutoff = ARGV[1]
+      if snapshot and cutoff == "" then cutoff = string.format("%.6f", server_now) end
+      local window = math.min(tonumber(cutoff), server_now)
       local jobs = redis.call("zrange", KEYS[1], "-inf", string.format("%.6f", window), "byscore", "limit", 0, tonumber(ARGV[3]))
       local expiry = string.format("%.6f", server_now + tonumber(ARGV[2]))
       for i = 1, #jobs do
         redis.call("zadd", KEYS[1], "XX", expiry, jobs[i])
       end
+      if snapshot then return {cutoff, jobs} end
       return jobs
     LUA
 
