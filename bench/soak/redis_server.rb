@@ -4,6 +4,9 @@ require 'fileutils'
 require 'socket'
 require 'redis-client'
 require_relative 'partition_proxy'
+require_relative 'store_snapshot'
+require_relative 'rewind_report'
+require 'uri'
 
 module WurkSoak
   # A redis-server this harness starts, owns and kills: a free 127.0.0.1 port,
@@ -17,10 +20,14 @@ module WurkSoak
   class RedisServer
     BOOT_TIMEOUT = 30.0
 
-    attr_reader :port, :dir, :pid
+    attr_reader :port, :dir, :pid, :rewind_receipts
 
-    def initialize(dir:, aof: true, binary: ENV.fetch('SOAK_REDIS_SERVER', 'redis-server'), proxy: false)
+    def initialize(dir:, aof: true, binary: ENV.fetch('SOAK_REDIS_SERVER', 'redis-server'), proxy: false, rewind: false)
+      @rewind_enabled = rewind
+      @rewind_receipts = []
       @use_proxy = proxy
+      raise ArgumentError, 'rewind requires a fenced owned proxy and AOF' if rewind && (!proxy || !aof)
+
       @dir = dir
       @aof = aof
       @binary = binary
@@ -41,6 +48,7 @@ module WurkSoak
     def proxy_stats = @proxy.stats
 
     def start
+      prepare_owned_rewind_directory if @rewind_enabled
       FileUtils.mkdir_p(@dir)
       @pid = ::Process.spawn(@binary, '--port', @port.to_s, '--bind', '127.0.0.1', '--dir', @dir,
                              '--save', '', *persistence,
@@ -87,6 +95,37 @@ module WurkSoak
       restore_memory_config(control, settings)
     end
 
+    def snapshot
+      raise ArgumentError, 'snapshot rewind is not enabled' unless @rewind_enabled
+
+      verify_owned_rewind_directory
+      snapshot_storage.capture
+    end
+
+    def restore_snapshot(snapshot)
+      raise ArgumentError, 'snapshot rewind is not enabled' unless @rewind_enabled
+
+      verify_owned_rewind_directory
+      snapshot_storage.verify(snapshot)
+      endpoint = URI.parse(@proxy.url).port
+      cutover = false
+      restored = false
+      plane_stopped = false
+      @proxy.stop
+      plane_stopped = true
+      before = inventory
+      cutover = true
+      retained = install_snapshot(snapshot)
+      receipt = build_rewind_receipt(snapshot, before, inventory, retained)
+      artifact = snapshot_storage.persist_receipt(receipt)
+      receipt['artifact'] = artifact
+      @rewind_receipts << receipt
+      restored = true
+      receipt
+    ensure
+      finish_restore(endpoint, plane_stopped, cutover, restored)
+    end
+
     private
 
     def restore_memory_config(control, settings)
@@ -98,7 +137,93 @@ module WurkSoak
       control&.close
     end
 
-    def persistence = @aof ? %w[--appendonly yes --appendfsync always] : %w[--appendonly no]
+    def persistence
+      return %w[--appendonly no --appendfsync always] if @restoring_rdb
+
+      @aof ? %w[--appendonly yes --appendfsync always] : %w[--appendonly no]
+    end
+
+    def install_snapshot(snapshot)
+      kill(:KILL)
+      retained = snapshot_storage.replace_generation(snapshot)
+      @restoring_rdb = true
+      start
+      bootstrap_restored_aof
+      @restoring_rdb = false
+      retained
+    end
+
+    def build_rewind_receipt(snapshot, before, after, retained)
+      { 'snapshot_id' => snapshot.id, 'snapshot_sha256' => snapshot.sha256,
+        'age_seconds_lower_bound' => monotonic - snapshot.taken_at,
+        'age_seconds_upper_bound' => monotonic - snapshot.capture_started_at,
+        'retained_generation' => retained, 'before' => before, 'restored' => after,
+        'absent_observed_jids' => (before.fetch('entries').keys - after.fetch('entries').keys).sort,
+        'restored_only_jids' => (after.fetch('entries').keys - before.fetch('entries').keys).sort }
+    end
+
+    def finish_restore(endpoint, plane_stopped, cutover, restored)
+      return unless endpoint
+
+      if plane_stopped && (restored || !cutover)
+        @proxy = PartitionProxy.new(upstream_port: @port, listen_port: endpoint).start
+      else
+        kill(:TERM)
+      end
+    rescue IOError, SystemCallError, ThreadError
+      kill(:TERM)
+      raise
+    end
+
+    def snapshot_storage
+      @snapshot_storage ||= SnapshotStorage.new(self, directory: "#{@dir}.checkpoints")
+    end
+
+    def prepare_owned_rewind_directory
+      marker = File.join(@dir, SnapshotStorage::OWNER_MARKER)
+      if @directory_owner
+        verify_owned_rewind_directory
+      else
+        if File.symlink?(@dir) || (File.exist?(@dir) && !Dir.empty?(@dir))
+          raise ArgumentError, 'rewind requires a fresh owned data directory'
+        end
+
+        FileUtils.mkdir_p(@dir)
+        @directory_owner = SecureRandom.hex(16)
+        File.open(marker, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(@directory_owner) }
+      end
+    end
+
+    def verify_owned_rewind_directory
+      marker = File.join(@dir, SnapshotStorage::OWNER_MARKER)
+      return if @directory_owner && !File.symlink?(@dir) && File.read(marker) == @directory_owner
+
+      raise ArgumentError, 'rewind data directory ownership changed'
+    end
+
+    def inventory
+      connection = client
+      StoreInventory.new(connection).call
+    ensure
+      connection&.close
+    end
+
+    def bootstrap_restored_aof
+      connection = client
+      connection.call('CONFIG', 'SET', 'appendfsync', 'always')
+      connection.call('CONFIG', 'SET', 'appendonly', 'yes')
+      deadline = monotonic + BOOT_TIMEOUT
+      loop do
+        info = connection.call('INFO', 'persistence')
+        return if info.include?("aof_enabled:1\r\n") && info.include?("aof_rewrite_in_progress:0\r\n") &&
+                  info.include?("aof_rewrite_scheduled:0\r\n")
+        raise 'restored AOF bootstrap exceeded its deadline' if monotonic > deadline
+
+        sleep 0.01
+      end
+    ensure
+      connection&.close
+    end
 
     def kill(sig)
       return unless @pid
