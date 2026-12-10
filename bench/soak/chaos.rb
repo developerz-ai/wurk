@@ -15,17 +15,26 @@ module WurkSoak
   #                 parent is started at once (an orchestrator restart)
   #   redis_restart SIGKILL redis-server, boot it again from its AOF
   #   pause         CLIENT PAUSE ALL for `pause_ms`
+  #   partition     blackhole harness producer/workers through the owned proxy (5/35/90 s)
   #
   # The oldest child is the kill target because a child that dies young starts
   # its slot's crash streak, and a streak on every slot exits the swarm
   # (lib/wurk/swarm/crash_watch.rb) — that would test the chaos rate, not Wurk.
   class Chaos
-    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause].freeze
+    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition].freeze
 
-    def initialize(swarm:, redis:, ops:, interval:, pause_ms: 3000, rng: Random.new)
+    PARTITION_SECONDS = [5, 35, 90].freeze
+
+    def initialize(swarm:, redis:, ops:, interval:, pause_ms: 3000, rng: Random.new,
+                   partition_seconds: PARTITION_SECONDS)
       unknown = ops - OPS
       raise ArgumentError, "unknown chaos op(s) #{unknown.join(', ')}; known: #{OPS.join(', ')}" if unknown.any?
 
+      unless !partition_seconds.empty? && (partition_seconds - PARTITION_SECONDS).empty?
+        raise ArgumentError, "partition seconds must be chosen from #{PARTITION_SECONDS.join(', ')}"
+      end
+
+      @partition_seconds = partition_seconds
       @swarm = swarm
       @redis = redis
       @ops = ops
@@ -91,6 +100,15 @@ module WurkSoak
       Ledger.record('outage_end')
     ensure
       c&.close
+    end
+
+    # Only the harness URL is blackholed; direct store control stays reachable.
+    def partition
+      seconds = @partition_seconds.sample(random: @rng)
+      Ledger.record('chaos', @redis.port, 'partition', seconds)
+      Ledger.record('outage_start')
+      elapsed = @redis.partition_for(seconds)
+      Ledger.record('outage_end', '-', '-', format('%.2f', elapsed))
     end
 
     private
