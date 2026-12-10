@@ -6,8 +6,8 @@ require_relative '../../bench/soak/dragonfly_server'
 
 class SoakDragonflyServerTest < Wurk::Test::UnitCase
   class DockerFixture < WurkSoak::DragonflyServer
-    attr_accessor :inspect_failure, :remove_failure, :remove_reply_lost
-    attr_reader :operations, :container_id
+    attr_accessor :inspect_failure, :remove_failure, :remove_reply_lost, :logs_failure
+    attr_reader :operations, :container_id, :docker_host
 
     def initialize(**options)
       super
@@ -30,10 +30,16 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
       when 'start', 'kill' then ''
       when 'ps' then @present ? "#{'a' * 64}\n" : ''
       when 'inspect' then inspect_response
-      when 'logs' then 'synthetic owned log'
+      when 'logs' then log_response
       when 'rm' then remove_response
       else raise "unexpected fixture Docker command #{args.first}"
       end
+    end
+
+    def log_response
+      raise 'logging driver does not support reading' if logs_failure
+
+      'synthetic owned log'
     end
 
     def inspect_response
@@ -61,6 +67,7 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
 
   def teardown
     @servers.each do |server|
+      server.logs_failure = false
       server.inspect_failure = false
       server.remove_failure = false
       server.remove_reply_lost = false
@@ -92,6 +99,17 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
 
     assert_raises(ArgumentError) { server.start }
     assert_nil server.container_id
+  end
+
+  def test_log_capture_failure_does_not_prevent_restart
+    server = fixture(File.join(@root, 'fresh'), rewind: false).start
+    server.logs_failure = true
+
+    server.kill9_and_restart
+
+    assert_predicate server, :alive?
+    assert_equal(2, server.operations.count { |args| args.first == 'start' })
+    assert_equal(1, server.operations.count { |args| args.first == 'rm' })
   end
 
   def test_inspect_timeout_retains_identity_so_teardown_can_retry
@@ -137,6 +155,43 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
     assert_nil server.container_id
     refute_predicate server, :alive?
     assert_equal(1, server.operations.count { |args| args.first == 'rm' })
+    assert_includes server.operations, ['ps', '--all', '--no-trunc', '--filter', "id=#{id}", '--format', '{{.ID}}']
+  end
+
+  def test_restart_keeps_the_daemon_selected_before_the_first_create
+    original_host = ENV.fetch('DOCKER_HOST', nil)
+    original_context = ENV.fetch('DOCKER_CONTEXT', nil)
+    ENV.delete('DOCKER_CONTEXT')
+    ENV['DOCKER_HOST'] = 'unix:///original-daemon.sock'
+    server = fixture(File.join(@root, 'fresh'), rewind: false).start
+
+    ENV['DOCKER_HOST'] = 'unix:///other-daemon.sock'
+    server.kill9_and_restart
+
+    assert_equal 'unix:///original-daemon.sock', server.docker_host
+    assert_predicate server, :alive?
+  ensure
+    ENV['DOCKER_HOST'] = original_host
+    ENV['DOCKER_CONTEXT'] = original_context
+  end
+
+  def test_pinned_command_ignores_inherited_docker_context_and_host
+    original = ENV.to_h.slice('PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT')
+    path = File.join(@root, 'docker')
+    File.write(path, <<~RUBY)
+      #!/usr/bin/env ruby
+      require 'json'
+      puts JSON.generate([ENV['DOCKER_HOST'], ENV['DOCKER_CONTEXT'], ARGV])
+    RUBY
+    File.chmod(0o700, path)
+    ENV['PATH'] = "#{@root}:#{ENV.fetch('PATH')}"
+    ENV['DOCKER_HOST'] = 'unix:///other-daemon.sock'
+    ENV['DOCKER_CONTEXT'] = 'unrelated-context'
+    command = WurkSoak::DockerCommand.new(host: 'unix:///original-daemon.sock')
+
+    assert_equal [nil, nil, ['--host', 'unix:///original-daemon.sock', 'ps']], JSON.parse(command.call('ps'))
+  ensure
+    %w[PATH DOCKER_HOST DOCKER_CONTEXT].each { |key| ENV[key] = original[key] }
   end
 
   def test_native_file_set_uses_a_literal_directory_with_glob_metacharacters

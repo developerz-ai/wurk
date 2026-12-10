@@ -49,12 +49,16 @@ module WurkSoak
     def rewind_persistence?(_aof) = true
 
     def verify_docker_environment
-      if ENV['DOCKER_HOST'] && !ENV.fetch('DOCKER_HOST').start_with?('unix://')
-        raise ArgumentError, 'Dragonfly soak requires a local Unix-socket Docker daemon'
-      end
+      unless @docker_host
+        host = ENV.fetch('DOCKER_HOST', nil) if ENV['DOCKER_CONTEXT'].to_s.empty?
+        host ||= JSON.parse(docker('context', 'inspect')).fetch(0).fetch('Endpoints').fetch('docker').fetch('Host')
+        unless host.start_with?('unix://')
+          raise ArgumentError,
+                'Dragonfly soak requires a local Unix-socket Docker daemon'
+        end
 
-      host = JSON.parse(docker('context', 'inspect')).fetch(0).fetch('Endpoints').fetch('docker').fetch('Host')
-      raise ArgumentError, 'Dragonfly soak requires a local Docker context' unless host.start_with?('unix://')
+        @docker_host = host
+      end
 
       docker('image', 'inspect', @image)
     end
@@ -102,16 +106,19 @@ module WurkSoak
 
       # An uncertain Docker result must retain the handle for a later stop.
       state = owned_container.fetch('State')
+      capture_container_log
       begin
-        File.write(File.join(@dir, 'dragonfly.log'), docker('logs', @container_id))
+        docker('kill', '--signal', signal.to_s, @container_id) if state.fetch('Running')
       ensure
-        begin
-          docker('kill', '--signal', signal.to_s, @container_id) if state.fetch('Running')
-        ensure
-          docker('rm', '--force', @container_id)
-          clear_container_identity
-        end
+        docker('rm', '--force', @container_id)
+        clear_container_identity
       end
+    end
+
+    def capture_container_log
+      File.write(File.join(@dir, 'dragonfly.log'), docker('logs', @container_id))
+    rescue RuntimeError, SystemCallError, IOError => e
+      warn "Could not collect owned Dragonfly logs: #{e.message}"
     end
 
     def clear_container_identity
@@ -137,6 +144,6 @@ module WurkSoak
       record
     end
 
-    def docker(*) = DockerCommand.new.call(*)
+    def docker(*) = DockerCommand.new(host: @docker_host).call(*)
   end
 end

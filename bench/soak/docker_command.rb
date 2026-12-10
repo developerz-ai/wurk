@@ -7,6 +7,11 @@ module WurkSoak
     TIMEOUT = 30
     MAX_OUTPUT = 1024 * 1024
 
+    def initialize(host: nil)
+      @environment = host ? { 'DOCKER_HOST' => nil, 'DOCKER_CONTEXT' => nil } : {}
+      @endpoint = host ? ['--host', host] : []
+    end
+
     def call(*arguments)
       output, error, status = capture(arguments)
       raise "owned Docker operation failed: #{arguments.first}: #{error}" unless status.success?
@@ -17,7 +22,7 @@ module WurkSoak
     private
 
     def capture(arguments)
-      Open3.popen3('docker', *arguments) do |input, output, error, waiter|
+      Open3.popen3(@environment, 'docker', *@endpoint, *arguments) do |input, output, error, waiter|
         input.close
         readers = [output, error].map { |pipe| Thread.new { pipe.read(MAX_OUTPUT + 1) || '' } }
         raise "owned Docker operation timed out: #{arguments.first}" unless waiter.join(TIMEOUT)
