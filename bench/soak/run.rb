@@ -20,7 +20,8 @@
 #   SOAK_MODE=long SOAK_DURATION=86400 ...           # the 24h proof run
 #   SOAK_LOSSY=50 ruby -Ilib bench/soak/run.rb       # self-test: must exit 1
 #
-# Knobs (env): SOAK_DURATION s, SOAK_RATE jobs/s, SOAK_COUNT children,
+# Knobs (env): SOAK_BACKEND redis|dragonfly (Dragonfly requires explicit chaos without redis_restart/store_full),
+# SOAK_DURATION s, SOAK_RATE jobs/s, SOAK_COUNT children,
 # SOAK_CONCURRENCY threads, SOAK_CHAOS ops csv or "none", SOAK_CHAOS_INTERVAL s,
 # SOAK_SAMPLE_INTERVAL s, SOAK_DRAIN_TIMEOUT s, SOAK_SEED, SOAK_OUT dir,
 # SOAK_REWIND_AGE seconds in (0,120] (default5; opt-in SOAK_CHAOS=store_rewind),
@@ -33,6 +34,7 @@ require 'fileutils'
 require 'json'
 require 'logger'
 require_relative 'redis_server'
+require_relative 'dragonfly_server'
 require_relative 'sampler'
 require_relative 'swarm_process'
 require_relative 'chaos'
@@ -54,6 +56,7 @@ module WurkSoak
     def initialize(env = ENV)
       mode = MODES.fetch(env.fetch('SOAK_MODE', 'short')) { raise ArgumentError, "SOAK_MODE: #{MODES.keys.join('|')}" }
       @opts = {
+        backend: env.fetch('SOAK_BACKEND', 'redis'),
         duration: Float(env.fetch('SOAK_DURATION', mode[:duration])),
         rate: Float(env.fetch('SOAK_RATE', mode[:rate])),
         count: Integer(env.fetch('SOAK_COUNT', '4')),
@@ -69,6 +72,14 @@ module WurkSoak
         cron_grace: Float(env.fetch('SOAK_CRON_GRACE', '90')),
         app: env.fetch('SOAK_APP', 'minimal')
       }
+      unless %w[redis dragonfly].include?(@opts[:backend])
+        raise ArgumentError, 'SOAK_BACKEND must be redis or dragonfly'
+      end
+      if @opts[:backend] == 'dragonfly' && @opts[:chaos].intersect?(%w[redis_restart store_full])
+        raise ArgumentError,
+              'Dragonfly snapshots are not Redis AOF; choose chaos without redis_restart/store_full'
+      end
+
       @out = File.expand_path(env.fetch('SOAK_OUT') { "tmp/soak/#{Time.now.strftime('%Y%m%d-%H%M%S')}" })
       @samples = []
     end
@@ -88,8 +99,9 @@ module WurkSoak
       FileUtils.mkdir_p(@out)
       ENV['SOAK_LEDGER'] = @ledger = File.join(@out, 'ledger.tsv')
       rewind = @opts[:chaos].include?('store_rewind')
-      @redis = RedisServer.new(dir: File.join(@out, 'redis'),
-                               proxy: rewind || @opts[:chaos].include?('partition'), rewind: rewind)
+      server_class = @opts[:backend] == 'dragonfly' ? DragonflyServer : RedisServer
+      @redis = server_class.new(dir: File.join(@out, 'redis'),
+                                proxy: rewind || @opts[:chaos].include?('partition'), rewind: rewind)
       @redis.start
       ENV['REDIS_URL'] = @redis.url
       require 'wurk'

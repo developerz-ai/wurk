@@ -11,6 +11,17 @@ on:
     - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
+      backend:
+        description: "Store backend for manual runs."
+        type: choice
+        default: redis
+        options:
+          - redis
+          - dragonfly
+      native_rewind:
+        description: "Run deliberate native snapshot rewinds on Dragonfly."
+        type: boolean
+        default: false
       duration:
         description: "Soak load phase in seconds (at most 18000; the job times out at 330 minutes)."
         required: false
@@ -37,6 +48,8 @@ jobs:
       # Per-step gate, as in test.yml: forks get a run that reports and does nothing.
       RUN: ${{ github.repository == 'developerz-ai/wurk' }}
       SOAK_DURATION: ${{ inputs.duration || '3600' }}
+      SOAK_BACKEND: ${{ inputs.backend || 'redis' }}
+      NATIVE_REWIND: ${{ inputs.native_rewind || false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
@@ -62,6 +75,13 @@ jobs:
         run: |
           case "$SOAK_DURATION" in ''|*[!0-9]*) echo "::error::duration must be whole seconds, got '$SOAK_DURATION'"; exit 1 ;; esac
           [ "$SOAK_DURATION" -le 18000 ] || { echo "::error::duration $SOAK_DURATION exceeds 18000s"; exit 1; }
+      - name: prepare native Dragonfly image
+        if: env.RUN == 'true' && env.SOAK_BACKEND == 'dragonfly'
+        run: |
+          image=docker.dragonflydb.io/dragonflydb/dragonfly
+          digest=sha256:243bf004df5e137d9432c35367d7c86e6d2b5bcb6700be4b6397fcb9306b794b
+          docker pull "$image@$digest"
+          docker tag "$image@$digest" "$image:v1.38.0"
       - name: per-child memory over 100k jobs (bench/rss_soak.rb)
         if: env.RUN == 'true'
         env:
@@ -72,7 +92,27 @@ jobs:
         env:
           SOAK_MODE: long
           SOAK_OUT: tmp/soak-artifacts/soak
-        run: bundle exec ruby -Ilib bench/soak/run.rb
+        run: |
+          if [ "$SOAK_BACKEND" = dragonfly ]; then
+            SOAK_CHAOS=kill9,term,usr1,parent_kill9,pause,partition
+            if [ "$NATIVE_REWIND" = true ]; then
+              [ "$SOAK_DURATION" -ge 120 ] || { echo "::error::native_rewind needs at least 120s"; exit 1; }
+              SOAK_CHAOS=store_rewind
+            fi
+            export SOAK_CHAOS
+          elif [ "$NATIVE_REWIND" = true ]; then
+            echo "::error::native_rewind requires the Dragonfly backend"
+            exit 1
+          fi
+          status=0
+          bundle exec ruby -Ilib bench/soak/run.rb || status=$?
+          if [ "$NATIVE_REWIND" = true ]; then
+            jq -e '(.store_rewind.receipts // []) | length > 0' "$SOAK_OUT/report.json" >/dev/null || {
+              echo "::error::the requested native rewind produced no receipt"
+              exit 1
+            }
+          fi
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && env.RUN == 'true'
         with:
@@ -83,5 +123,6 @@ jobs:
             tmp/soak-artifacts/soak/report.json
             tmp/soak-artifacts/soak/swarm.log
             tmp/soak-artifacts/soak/ledger.tsv
+            tmp/soak-artifacts/soak/redis.checkpoints/*-rewind-*.json
           if-no-files-found: warn
           retention-days: 14
