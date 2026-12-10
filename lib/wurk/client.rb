@@ -215,7 +215,14 @@ module Wurk
     # Bulk keeps its walk inside the block on purpose: a client middleware that
     # halts the job there short-circuits the walk, and hoisting it out would
     # raise on args that middleware was about to drop.
-    def prepare_with_enqueue_claims
+    def prepare_with_enqueue_claims(&)
+      return yield unless defined?(Wurk::UniqueJobs::Middleware::Client)
+      return yield if @chain.respond_to?(:exists?) && !@chain.exists?(Wurk::UniqueJobs::Middleware::Client)
+
+      collect_enqueue_claims(&)
+    end
+
+    def collect_enqueue_claims
       previous = Thread.current[PREPARING_ENQUEUE_KEY]
       claims = []
       Thread.current[PREPARING_ENQUEUE_KEY] = claims
@@ -227,6 +234,8 @@ module Wurk
     end
 
     def transfer_enqueue_claims(claims, payloads)
+      return if claims.empty?
+
       accepted = Array(payloads).compact.to_h { |payload| [[payload['jid'], payload['lock_digest']], payload] }
       claims.each do |locksmith, token|
         payload = accepted[[locksmith.job_id, locksmith.key.digest]]
@@ -405,7 +414,7 @@ module Wurk
       buffer = Thread.current[Wurk::Batch::BUFFER_KEY]
       return buffer_add(buffer, payloads) if buffer && payloads.all? { |p| p['bid'] && !p['at'] }
 
-      # Each enqueue pipeline is single-send, and the pool retries only while
+      # Claim-tracked pipelines are single-send, and the pool retries only while
       # it can establish that the block has not already written. If a reply
       # is lost, claim cleanup must treat that group as possibly delivered.
       tracked_push(payloads)
@@ -416,21 +425,30 @@ module Wurk
     def tracked_push(payloads)
       state = Thread.current[WRITE_STATE_KEY]
       Thread.current[WRITE_STATE_KEY] = :attempted if state == :clean
+      checkout_and_push(payloads)
+      Thread.current[WRITE_STATE_KEY] = :applied if state
+    end
+
+    def checkout_and_push(payloads)
       tagged = take_rejected_enqueue_payloads(payloads)
       entered = false
       pool.with do |conn|
         entered = true
-        dispatch_enqueue(conn, payloads, tagged)
+        tagged ? dispatch_enqueue(conn, payloads, tagged) : atomic_push(conn, payloads)
       end
-      Thread.current[WRITE_STATE_KEY] = :applied if state
     rescue ConnectionPool::TimeoutError => e
-      flag_rejected_enqueue_payloads(e, payloads, tagged) unless entered
+      flag_rejected_enqueue_payloads(e, payloads, tagged) if tagged && !entered
       raise
     end
 
     def take_rejected_enqueue_payloads(payloads)
-      tagged = payloads.select { |payload| payload.instance_variable_get(:@wurk_enqueue_rejected) }
-      tagged.each { |payload| payload.instance_variable_set(:@wurk_enqueue_rejected, false) }
+      tagged = nil
+      payloads.each do |payload|
+        next unless payload.instance_variable_get(:@wurk_enqueue_rejected)
+
+        payload.instance_variable_set(:@wurk_enqueue_rejected, false)
+        (tagged ||= []) << payload
+      end
       tagged
     end
 
@@ -471,6 +489,8 @@ module Wurk
 
     def enqueue_group(conn, payloads)
       groups = Thread.current[ENQUEUE_GROUPS_KEY]
+      return yield unless groups
+
       members = attempted_enqueue_group(groups, payloads)
       initial_round_trips = conn.round_trips if members.any? && conn.respond_to?(:round_trips)
       yield
@@ -482,8 +502,6 @@ module Wurk
     end
 
     def attempted_enqueue_group(groups, payloads)
-      return [] unless groups
-
       payloads.select { |payload| groups.key?(payload) }.each do |payload|
         groups[payload] = :attempted
         payload.instance_variable_set(:@wurk_enqueue_rejected, false)
@@ -526,9 +544,13 @@ module Wurk
     end
 
     def enqueue_command(connection, *)
-      return connection.call_once(*) if connection.respond_to?(:call_once)
+      return connection.call_once(*) if enqueue_single_send?(connection)
 
       connection.call(*)
+    end
+
+    def enqueue_single_send?(connection)
+      Thread.current[ENQUEUE_GROUPS_KEY] && connection.respond_to?(:call_once)
     end
 
     def push_scheduled(conn, payloads)
@@ -589,12 +611,12 @@ module Wurk
     # Recovery is per slice, so the slices already acknowledged above are never
     # re-sent. Mirrors Fetcher::Reliable#requeue_pipelined.
     def eval_batched_slice(conn)
-      conn.pipelined { |pipe| yield(pipe, pipe.respond_to?(:call_once) ? :eval_once : :eval_cached) }
+      conn.pipelined { |pipe| yield(pipe, enqueue_single_send?(pipe) ? :eval_once : :eval_cached) }
     rescue RedisClient::CommandError => e
       raise unless e.message.to_s.start_with?('NOSCRIPT')
 
       Wurk::Lua::Loader.script_load_all(conn)
-      conn.pipelined { |pipe| yield(pipe, pipe.respond_to?(:call_once) ? :eval_once_with_source : :eval_with_source) }
+      conn.pipelined { |pipe| yield(pipe, enqueue_single_send?(pipe) ? :eval_once_with_source : :eval_with_source) }
     end
 
     # One pipeline per queue, marked delivered the moment its reply is in.

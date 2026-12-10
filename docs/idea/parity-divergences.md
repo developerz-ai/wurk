@@ -41,9 +41,9 @@ unmarked for replay under the at-least-once contract, so neither absence nor
 exactly-once delivery is guaranteed in that case. Existing queue membership is
 not removed when a group fails.
 
-**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L589-L602),
-[delivery marking](../../lib/wurk/client.rb#L747-L749),
-[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L615-L640),
+**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L611-L624),
+[delivery marking](../../lib/wurk/client.rb#L769-L771),
+[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L637-L662),
 free [§7.1 `atomic_push` semantics](../target/sidekiq-free.md#71-atomic_push-semantics-critical-for-wire-compat),
 and the public `push_bulk`
 parity cases using routing middleware and real Redis:
