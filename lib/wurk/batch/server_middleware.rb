@@ -75,7 +75,9 @@ module Wurk
         return yield unless bid
 
         jid = job['jid']
-        run(bid, jid, &) if job['class'] == CALLBACK_JOB || !invalidated?(bid)
+        completed = job['class'] == CALLBACK_JOB &&
+                    redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", "_wurk_cb_done:#{jid}") } == '1'
+        run(bid, jid, &) unless completed || (job['class'] != CALLBACK_JOB && invalidated?(bid))
         ack_success(bid, jid)
       end
 

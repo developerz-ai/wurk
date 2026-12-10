@@ -5,6 +5,7 @@ require 'securerandom'
 require_relative 'lua'
 require_relative 'batch/buffer'
 require_relative 'batch/callbacks'
+require_relative 'batch/callback_recovery'
 
 module Wurk
   # Sidekiq Pro Batches. Group jobs, attach success/complete/death callbacks,
@@ -126,10 +127,19 @@ module Wurk
     # BATCH_ACK_SUCCESS for `jid`, as Integers: [removed, pending, live, kids].
     # The last three are the fire-gate inputs `Callbacks.maybe_fire` takes.
     def self.ack_success(conn, bid, jid)
-      Wurk::Lua::Loader.eval_cached(
-        conn, :batch_ack_success,
-        keys: ["b-#{bid}", "b-#{bid}-jids", "b-#{bid}-failed", "b-#{bid}-pkids"], argv: [jid]
-      ).map(&:to_i)
+      attempts = 0
+      begin
+        Wurk::Lua::Loader.eval_cached(
+          conn, :batch_ack_success,
+          keys: ["b-#{bid}", "b-#{bid}-jids", "b-#{bid}-failed", "b-#{bid}-pkids"], argv: [jid]
+        ).map(&:to_i)
+      rescue RedisClient::CommandError => e
+        attempts += 1
+        raise unless CallbackRecovery.pending?(e) && attempts <= 3
+
+        CallbackRecovery.recover_from(conn, "b-#{bid}")
+        retry
+      end
     end
 
     # Two-axis trim of a batch index ZSET (`batches`, `dead-batches`), in the

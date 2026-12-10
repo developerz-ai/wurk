@@ -941,7 +941,7 @@ include it. This is missing lifecycle sweeping, not a preservation guarantee;
 Wurk does not manage the old hash's retention or convert its contents.
 
 **Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L63-L74),
-[current failure writer](../../lib/wurk/batch/server_middleware.rb#L125-L134),
+[current failure writer](../../lib/wurk/batch/server_middleware.rb#L127-L136),
 [JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L10-L17),
 [death writer](../../lib/wurk/batch/death_handler.rb#L53-L60), and
 [sweep key scope](../../lib/wurk/batch.rb#L70-L109).
@@ -975,7 +975,7 @@ cleanup does not promise preservation, import or synchronization with the
 JSON field and reverse indexes.
 
 **Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L469-L496),
-[reopen reader](../../lib/wurk/batch.rb#L570-L573),
+[reopen reader](../../lib/wurk/batch.rb#L579-L582),
 [status reader](../../lib/wurk/batch/status.rb#L80-L86),
 [reverse-index scan](../../lib/wurk/batch_set.rb#L68-L80),
 [carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),
@@ -1005,8 +1005,8 @@ BIDs monotonic. The Pro-8 model is a deliberate choice, not evidence that
 every older schema row remains supported or that the counter disappeared in
 a particular upstream release.
 
-**Anchor:** [random byte count](../../lib/wurk/batch.rb#L63-L66) and
-[batch ID generation/reopen](../../lib/wurk/batch.rb#L171-L173).
+**Anchor:** [random byte count](../../lib/wurk/batch.rb#L64-L67) and
+[batch ID generation/reopen](../../lib/wurk/batch.rb#L181-L183).
 
 ### Scope of the existing batch §2.8 oracle
 

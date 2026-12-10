@@ -1,4 +1,5 @@
 local function wurk_failure_ack(batch, failed, jid, expiry)
+  wurk_assert_no_callback_admission(batch)
   local protocol = redis.call('HGET', batch, '_wurk_ack_protocol')
   wurk_assert_no_ack_witness(batch, protocol == 'success-v1')
   if not protocol then return nil end

@@ -1,4 +1,5 @@
 local function wurk_death_ack(batch, live, died, failed, children, jid, expiry)
+  wurk_assert_no_callback_admission(batch)
   if redis.call('HGET', batch, '_wurk_ack_protocol') ~= 'success-v1' then return nil end
   wurk_assert_no_ack_witness(batch, true, true)
   if not expiry or not string.match(expiry, '^[1-9]%d*$') or tonumber(expiry) > 2147483647 then
