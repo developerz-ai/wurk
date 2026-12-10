@@ -63,10 +63,11 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     assert_raises(RedisClient::ConnectionError) { client.call('SET', 'must-not-arrive', 'x') }
     dropped = @server.proxy_stats.fetch(:dropped_bytes)
     partition_socket = TCPSocket.new('127.0.0.1', URI.parse(@server.url).port)
-    partition_socket.write("PING\r\n")
+    partition_socket.write("SELECT 1\r\nSET new-connection-must-not-arrive x\r\n")
     wait_for { @server.proxy_stats.fetch(:dropped_bytes) > dropped }
 
     assert_nil direct.call('GET', 'must-not-arrive')
+    assert_nil direct.call('GET', 'new-connection-must-not-arrive')
     assert_predicate @server.proxy_stats[:dropped_bytes], :positive?
     @server.heal_partition
 
@@ -77,6 +78,7 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     assert_equal 'PONG', proxied(timeout: 1).call('PING')
     assert_equal 'yes', proxied(timeout: 1).call('GET', 'control-plane-works')
     assert_nil direct.call('GET', 'must-not-arrive'), 'discarded commands must not replay after recovery'
+    assert_nil direct.call('GET', 'new-connection-must-not-arrive'), 'partition-era writes must not replay'
   ensure
     partition_socket&.close
   end
