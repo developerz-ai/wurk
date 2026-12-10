@@ -2,13 +2,15 @@
 
 require_relative 'docker_command'
 require_relative 'redis_server'
+require_relative 'dragonfly_pressure'
 
 module WurkSoak
   # Native DFS images are snapshot durability, never Redis AOF durability.
   class DragonflyServer < RedisServer
+    include DragonflyPressure
+
     IMAGE = 'docker.dragonflydb.io/dragonflydb/dragonfly:v1.38.0'
     BASENAME = 'wurk-soak'
-
     def initialize(dir:, proxy: true, rewind: true, image: IMAGE)
       super(dir:, aof: false, proxy:, rewind:)
       @image = image
@@ -40,13 +42,16 @@ module WurkSoak
     def snapshot_files = ["#{BASENAME}-summary.dfs", "#{BASENAME}-0000.dfs"]
     def persistence_guarantee = 'native_snapshot_no_aof'
 
-    def with_store_full
-      raise ArgumentError, 'Dragonfly native snapshot lane does not implement memory-pressure configuration'
-    end
-
     private
 
     def rewind_persistence?(_aof) = true
+
+    def verify_running_owner
+      raise 'owned Dragonfly is not running' unless @pid
+
+      state = owned_container.fetch('State')
+      raise 'owned Dragonfly is not running' unless state.fetch('Running') && state.fetch('Pid') == @pid
+    end
 
     def verify_docker_environment
       unless @docker_host
@@ -72,7 +77,7 @@ module WurkSoak
                              '--pids-limit', '64',
                              '--publish', "127.0.0.1:#{@port}:6379",
                              '--mount', "type=bind,source=#{File.expand_path(@dir)},target=/data",
-                             @image, '--maxmemory=256mb', '--proactor_threads=1', '--dir=/data',
+                             @image, '--maxmemory=256mb', '--cache_mode=false', '--proactor_threads=1', '--dir=/data',
                              "--dbfilename=#{BASENAME}",
                              '--df_snapshot_format=true').strip
       raise 'Docker did not return an owned container ID' unless @container_id.match?(/\A[0-9a-f]{64}\z/)
@@ -107,6 +112,7 @@ module WurkSoak
 
       # An uncertain Docker result must retain the handle for a later stop.
       state = owned_container.fetch('State')
+      capture_container_state(state)
       capture_container_log
       begin
         docker('kill', '--signal', signal.to_s, @container_id) if state.fetch('Running')
@@ -114,6 +120,13 @@ module WurkSoak
         docker('rm', '--force', @container_id)
         clear_container_identity
       end
+    end
+
+    def capture_container_state(state)
+      # Keep the observed state before teardown can change it.
+      File.write(File.join(@dir, 'dragonfly-state.json'), JSON.pretty_generate(state))
+    rescue SystemCallError, IOError => e
+      warn "Could not collect owned Dragonfly state: #{e.message}"
     end
 
     def capture_container_log

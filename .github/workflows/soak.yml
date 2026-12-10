@@ -22,6 +22,10 @@ on:
         description: "Run deliberate native snapshot rewinds on Dragonfly."
         type: boolean
         default: false
+      native_pressure:
+        description: "Run bounded maxmemory faults on Dragonfly."
+        type: boolean
+        default: false
       duration:
         description: "Soak load phase in seconds (at most 18000; the job times out at 330 minutes)."
         required: false
@@ -50,6 +54,7 @@ jobs:
       SOAK_DURATION: ${{ inputs.duration || '3600' }}
       SOAK_BACKEND: ${{ inputs.backend || 'redis' }}
       NATIVE_REWIND: ${{ inputs.native_rewind || false }}
+      NATIVE_PRESSURE: ${{ inputs.native_pressure || false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
@@ -70,11 +75,19 @@ jobs:
           ruby-version: "4.0"
           bundler-cache: true
           cache-version: rails-8.1
-      - name: validate duration
+      - name: validate soak inputs
         if: env.RUN == 'true'
         run: |
           case "$SOAK_DURATION" in ''|*[!0-9]*) echo "::error::duration must be whole seconds, got '$SOAK_DURATION'"; exit 1 ;; esac
           [ "$SOAK_DURATION" -le 18000 ] || { echo "::error::duration $SOAK_DURATION exceeds 18000s"; exit 1; }
+          if [ "$NATIVE_REWIND" = true ] || [ "$NATIVE_PRESSURE" = true ]; then
+            [ "$SOAK_BACKEND" = dragonfly ] || { echo "::error::native faults require Dragonfly"; exit 1; }
+            [ "$SOAK_DURATION" -ge 120 ] || { echo "::error::native faults need at least 120s"; exit 1; }
+            if [ "$NATIVE_REWIND" = true ] && [ "$NATIVE_PRESSURE" = true ]; then
+              echo "::error::choose either native rewind or native pressure for this run"
+              exit 1
+            fi
+          fi
       - name: prepare native Dragonfly image
         if: env.RUN == 'true' && env.SOAK_BACKEND == 'dragonfly'
         run: |
@@ -96,19 +109,23 @@ jobs:
           if [ "$SOAK_BACKEND" = dragonfly ]; then
             SOAK_CHAOS=kill9,term,usr1,parent_kill9,pause,partition
             if [ "$NATIVE_REWIND" = true ]; then
-              [ "$SOAK_DURATION" -ge 120 ] || { echo "::error::native_rewind needs at least 120s"; exit 1; }
               SOAK_CHAOS=store_rewind
+            elif [ "$NATIVE_PRESSURE" = true ]; then
+              SOAK_CHAOS=store_full
             fi
             export SOAK_CHAOS
-          elif [ "$NATIVE_REWIND" = true ]; then
-            echo "::error::native_rewind requires the Dragonfly backend"
-            exit 1
           fi
           status=0
           bundle exec ruby -Ilib bench/soak/run.rb || status=$?
           if [ "$NATIVE_REWIND" = true ]; then
             jq -e '(.store_rewind.receipts // []) | length > 0' "$SOAK_OUT/report.json" >/dev/null || {
               echo "::error::the requested native rewind produced no receipt"
+              exit 1
+            }
+          fi
+          if [ "$NATIVE_PRESSURE" = true ]; then
+            bundle exec ruby bench/soak/pressure_evidence.rb "$SOAK_OUT/ledger.tsv" >"$SOAK_OUT/native-pressure-evidence.json" || {
+              echo "::error::native pressure lacks complete sampled-refusal evidence; cap duration alone is insufficient"
               exit 1
             }
           fi
@@ -123,6 +140,9 @@ jobs:
             tmp/soak-artifacts/soak/report.json
             tmp/soak-artifacts/soak/swarm.log
             tmp/soak-artifacts/soak/ledger.tsv
+            tmp/soak-artifacts/soak/native-pressure-evidence.json
+            tmp/soak-artifacts/soak/redis/dragonfly.log
+            tmp/soak-artifacts/soak/redis/dragonfly-state.json
             tmp/soak-artifacts/soak/redis.checkpoints/*-rewind-*.json
           if-no-files-found: warn
           retention-days: 14

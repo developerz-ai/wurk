@@ -61,7 +61,8 @@ module WurkSoak
     # per-jid tallies the verdict needs.
     class Book
       attr_reader :pushes, :push_errs, :runs, :dones, :drops, :batches, :batch_errs, :callbacks, :chaos,
-                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueue_attempts, :cron_slots
+                  :outages, :counters, :commits, :handoffs, :native_events, :callback_enqueue_attempts,
+                  :cron_slots, :pressure_events
 
       def initialize(path)
         @path = path
@@ -79,6 +80,7 @@ module WurkSoak
         @batch_errs = {}
         @callback_enqueue_attempts = {}
         @cron_slots = []
+        @pressure_events = []
         @callbacks = Hash.new { |h, k| h[k] = [] }
         @chaos = []
         @outages = []
@@ -122,6 +124,7 @@ module WurkSoak
         when 'cron_accept' then record_cron_slot(evt, :accepted)
         when 'cron_run' then record_cron_slot(evt, :ran)
         when 'cron_skip' then record_cron_slot(evt, :skipped)
+        when 'store_pressure_start', 'store_pressure_end', 'store_pressure_failed' then @pressure_events << evt
         when 'chaos' then @chaos << evt
         when 'outage_start' then @outages << [evt.time, nil]
         when 'outage_end' then @outages.last[1] = evt.time if @outages.last

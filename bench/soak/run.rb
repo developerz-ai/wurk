@@ -20,7 +20,7 @@
 #   SOAK_MODE=long SOAK_DURATION=86400 ...           # the 24h proof run
 #   SOAK_LOSSY=50 ruby -Ilib bench/soak/run.rb       # self-test: must exit 1
 #
-# Knobs (env): SOAK_BACKEND redis|dragonfly (Dragonfly requires explicit chaos without redis_restart/store_full),
+# Knobs (env): SOAK_BACKEND redis|dragonfly (Dragonfly requires explicit chaos without redis_restart),
 # SOAK_DURATION s, SOAK_RATE jobs/s, SOAK_COUNT children,
 # SOAK_CONCURRENCY threads, SOAK_CHAOS ops csv or "none", SOAK_CHAOS_INTERVAL s,
 # SOAK_SAMPLE_INTERVAL s, SOAK_DRAIN_TIMEOUT s, SOAK_SEED, SOAK_OUT dir,
@@ -43,6 +43,7 @@ require_relative 'producer'
 require_relative 'report'
 require_relative 'unique_lock_census'
 require_relative 'cron_slots'
+require_relative 'pressure_evidence'
 
 module WurkSoak
   class Run
@@ -75,9 +76,9 @@ module WurkSoak
       unless %w[redis dragonfly].include?(@opts[:backend])
         raise ArgumentError, 'SOAK_BACKEND must be redis or dragonfly'
       end
-      if @opts[:backend] == 'dragonfly' && @opts[:chaos].intersect?(%w[redis_restart store_full])
+      if @opts[:backend] == 'dragonfly' && @opts[:chaos].include?('redis_restart')
         raise ArgumentError,
-              'Dragonfly snapshots are not Redis AOF; choose chaos without redis_restart/store_full'
+              'Dragonfly snapshots are not Redis AOF; choose chaos without redis_restart'
       end
 
       @out = File.expand_path(env.fetch('SOAK_OUT') { "tmp/soak/#{Time.now.strftime('%Y%m%d-%H%M%S')}" })
@@ -167,15 +168,16 @@ module WurkSoak
                                  grace: @opts.fetch(:cron_grace), events: book.cron_slots).call
       verdict.fetch(:cron)[:slots] = cron_slots
       verdict[:balanced] &&= cron_slots.fetch(:balanced)
+      pressure = PressureEvidence.for_run(@opts, book, verdict)
       report = Report.new(opts: @opts, verdict: verdict, samples: @samples, drained: drained).to_h
+      report.merge!({ native_pressure: pressure }.compact)
       report[:partition_proxy] = @redis.proxy_stats if @opts[:chaos].intersect?(%w[partition store_rewind])
       if @opts[:chaos].include?('store_rewind')
         report[:store_rewind] = RewindReport.new(receipts: @redis.rewind_receipts, book: book,
                                                  kinds: KINDS, verdict: verdict).to_h
       end
       File.write(File.join(@out, 'report.json'), JSON.pretty_generate(report))
-      puts Report.summary(report)
-      puts "report: #{File.join(@out, 'report.json')}"
+      puts Report.summary(report), "report: #{File.join(@out, 'report.json')}"
       verdict[:balanced] ? 0 : 1
     end
 

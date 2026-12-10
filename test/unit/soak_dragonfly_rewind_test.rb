@@ -24,6 +24,50 @@ class SoakDragonflyRewindTest < Wurk::Test::UnitCase
     super
   end
 
+  def test_native_refill_exhaustion_refuses_before_allocating_beyond_the_global_budget
+    client = @server.client
+    keys = []
+    size = client.call('DBSIZE')
+    budgets = [{ writes: WurkSoak::DragonflyServer::PRESSURE_WRITE_BUDGET, bytes: 0 },
+               { writes: 0, bytes: WurkSoak::DragonflyServer::PRESSURE_BYTE_BUDGET }]
+
+    budgets.each do |budget|
+      assert_raises(WurkSoak::PressureSampler::BudgetExceeded) do
+        @server.send(:fill_until_refused, client, keys, budget)
+      end
+    end
+
+    assert_raises(WurkSoak::PressureSampler::BudgetExceeded) do
+      @server.send(:fill_until_refused, client, keys, { writes: 0, bytes: 0 }, deadline: 0)
+    end
+    assert_empty keys
+    assert_equal size, client.call('DBSIZE')
+  ensure
+    client&.close
+  end
+
+  def test_native_memory_limit_refuses_new_writes_and_restores_after_failure
+    client = @server.client
+    limit = client.call('CONFIG', 'GET', 'maxmemory').fetch('maxmemory')
+    client.call('SET', 'retained', 'still here')
+    interruption = Class.new(StandardError)
+
+    assert_raises(interruption) do
+      @server.with_store_full do
+        refusal = assert_raises(RedisClient::CommandError) { client.call('SET', 'refused', 'new') }
+        assert_match(/out of memory/i, refusal.message)
+        assert_equal 'still here', client.call('GET', 'retained')
+        raise interruption
+      end
+    end
+
+    assert_equal limit, client.call('CONFIG', 'GET', 'maxmemory').fetch('maxmemory')
+    assert_equal 'OK', client.call('SET', 'recovered', 'new')
+    assert_empty remaining_pressure_keys(client)
+  ensure
+    client&.close
+  end
+
   def test_native_two_file_snapshot_restores_exact_checkpoint_and_same_fenced_endpoint
     old = enqueue('checkpoint')
     checkpoint = @server.snapshot
@@ -152,6 +196,17 @@ class SoakDragonflyRewindTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def remaining_pressure_keys(client)
+    cursor = '0'
+    keys = []
+    loop do
+      cursor, page = client.call('SCAN', cursor, 'MATCH', 'soak:pressure:*', 'COUNT', 1000)
+      keys.concat(page)
+      break if cursor.to_s == '0'
+    end
+    keys
+  end
 
   def direct
     client = @server.client
