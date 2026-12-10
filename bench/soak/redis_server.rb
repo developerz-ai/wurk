@@ -3,6 +3,7 @@
 require 'fileutils'
 require 'socket'
 require 'redis-client'
+require_relative 'partition_proxy'
 
 module WurkSoak
   # A redis-server this harness starts, owns and kills: a free 127.0.0.1 port,
@@ -16,9 +17,10 @@ module WurkSoak
   class RedisServer
     BOOT_TIMEOUT = 30.0
 
-    attr_reader :port, :dir
+    attr_reader :port, :dir, :pid
 
-    def initialize(dir:, aof: true, binary: ENV.fetch('SOAK_REDIS_SERVER', 'redis-server'))
+    def initialize(dir:, aof: true, binary: ENV.fetch('SOAK_REDIS_SERVER', 'redis-server'), proxy: false)
+      @use_proxy = proxy
       @dir = dir
       @aof = aof
       @binary = binary
@@ -26,7 +28,17 @@ module WurkSoak
       @pid = nil
     end
 
-    def url(database = 1) = "redis://127.0.0.1:#{@port}/#{database}"
+    def url(database = 1) = @proxy ? @proxy.url(database) : control_url(database)
+    def control_url(database = 1) = "redis://127.0.0.1:#{@port}/#{database}"
+
+    def partition_for(seconds)
+      raise ArgumentError, 'partition proxy is not enabled' unless @proxy
+
+      @proxy.partition_for(seconds)
+    end
+
+    def heal_partition = @proxy.heal_partition
+    def proxy_stats = @proxy.stats
 
     def start
       FileUtils.mkdir_p(@dir)
@@ -34,6 +46,7 @@ module WurkSoak
                              '--save', '', *persistence,
                              '--logfile', File.join(@dir, 'redis.log'), %i[out err] => File::NULL)
       wait_ready
+      @proxy ||= PartitionProxy.new(upstream_port: @port).start if @use_proxy
       self
     end
 
@@ -47,12 +60,13 @@ module WurkSoak
     end
 
     def stop
+      @proxy&.stop
       kill(:TERM)
     end
 
     def alive? = !@pid.nil?
 
-    def client = RedisClient.config(url: url, timeout: 5).new_client
+    def client = RedisClient.config(url: control_url, timeout: 5).new_client
 
     private
 
@@ -81,7 +95,7 @@ module WurkSoak
 
     # PING answers while the AOF is still loading; INFO's `loading:0` is ready.
     def loaded?
-      c = RedisClient.config(url: url, timeout: 1).new_client
+      c = RedisClient.config(url: control_url, timeout: 1).new_client
       c.call('INFO', 'persistence').include?('loading:0')
     rescue RedisClient::Error
       false
