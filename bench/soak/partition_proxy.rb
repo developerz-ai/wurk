@@ -11,7 +11,10 @@ module WurkSoak
     MAX_CONNECTIONS = 256
     MAX_SECONDS = 90
 
-    def initialize(upstream_port:)
+    def initialize(upstream_port:, listen_port: 0)
+      @listen_port = Integer(listen_port)
+      raise ArgumentError, 'listen port must be valid' unless (0..65_535).cover?(@listen_port)
+
       @upstream_port = Integer(upstream_port)
       raise ArgumentError, 'upstream port must be valid' unless (1..65_535).cover?(@upstream_port)
 
@@ -25,7 +28,7 @@ module WurkSoak
     end
 
     def start
-      @listener = TCPServer.new('127.0.0.1', 0)
+      @listener = TCPServer.new('127.0.0.1', @listen_port)
       @port = @listener.addr[1]
       @reader, @writer = IO.pipe
       @thread = Thread.new { serve }

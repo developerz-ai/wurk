@@ -23,6 +23,7 @@
 # Knobs (env): SOAK_DURATION s, SOAK_RATE jobs/s, SOAK_COUNT children,
 # SOAK_CONCURRENCY threads, SOAK_CHAOS ops csv or "none", SOAK_CHAOS_INTERVAL s,
 # SOAK_SAMPLE_INTERVAL s, SOAK_DRAIN_TIMEOUT s, SOAK_SEED, SOAK_OUT dir,
+# SOAK_REWIND_AGE seconds in (0,120] (default5; opt-in SOAK_CHAOS=store_rewind),
 # SOAK_PARTITION_SECONDS csv subset of 5,35,90 (default all three); partition is opt-in via SOAK_CHAOS,
 # SOAK_APP=dummy (boot test/dummy in the workers). Never touches a Redis it did
 # not start; output lands in SOAK_OUT (default tmp/soak/<timestamp>).
@@ -41,7 +42,7 @@ require_relative 'report'
 module WurkSoak
   class Run
     # Long store faults are opt-in so existing short runs retain their bound.
-    DEFAULT_OPS = (Chaos::OPS - %w[partition store_full]).join(',')
+    DEFAULT_OPS = (Chaos::OPS - %w[partition store_full store_rewind]).join(',')
     MODES = {
       'short' => { duration: 150, rate: 100, chaos_interval: 12, sample_interval: 5, drain_timeout: 300 },
       'long' => { duration: 3600, rate: 100, chaos_interval: 60, sample_interval: 300, drain_timeout: 600 }
@@ -55,6 +56,7 @@ module WurkSoak
         count: Integer(env.fetch('SOAK_COUNT', '4')),
         concurrency: Integer(env.fetch('SOAK_CONCURRENCY', '5')),
         chaos: env.fetch('SOAK_CHAOS', DEFAULT_OPS).split(',').map(&:strip) - %w[none],
+        snapshot_age: Float(env.fetch('SOAK_REWIND_AGE', '5')),
         partition_seconds: env.fetch('SOAK_PARTITION_SECONDS', '5,35,90').split(',').map { |s| Integer(s) },
         chaos_interval: Float(env.fetch('SOAK_CHAOS_INTERVAL', mode[:chaos_interval])),
         sample_interval: Float(env.fetch('SOAK_SAMPLE_INTERVAL', mode[:sample_interval])),
@@ -81,7 +83,9 @@ module WurkSoak
     def boot
       FileUtils.mkdir_p(@out)
       ENV['SOAK_LEDGER'] = @ledger = File.join(@out, 'ledger.tsv')
-      @redis = RedisServer.new(dir: File.join(@out, 'redis'), proxy: @opts[:chaos].include?('partition'))
+      rewind = @opts[:chaos].include?('store_rewind')
+      @redis = RedisServer.new(dir: File.join(@out, 'redis'),
+                               proxy: rewind || @opts[:chaos].include?('partition'), rewind: rewind)
       @redis.start
       ENV['REDIS_URL'] = @redis.url
       require 'wurk'
@@ -103,7 +107,8 @@ module WurkSoak
       rng = Random.new(@opts[:seed])
       @producer = Producer.new(rate: @opts[:rate], rng: Random.new(rng.rand(1 << 30)))
       @chaos = Chaos.new(swarm: @swarm, redis: @redis, ops: @opts[:chaos], interval: @opts[:chaos_interval],
-                         rng: Random.new(rng.rand(1 << 30)), partition_seconds: @opts[:partition_seconds])
+                         rng: Random.new(rng.rand(1 << 30)), partition_seconds: @opts[:partition_seconds],
+                         snapshot_age: @opts[:snapshot_age])
       @t0 = monotonic
       threads = [Thread.new { @producer.run }, Thread.new { @chaos.run }, Thread.new { sample_loop }]
       threads.first(2).each { |t| t.report_on_exception = true }
@@ -137,7 +142,11 @@ module WurkSoak
       book = Ledger::Book.new(@ledger).ingest!
       verdict = Ledger::Verdict.new(book, dead: dead).to_h
       report = Report.new(opts: @opts, verdict: verdict, samples: @samples, drained: drained).to_h
-      report[:partition_proxy] = @redis.proxy_stats if @opts[:chaos].include?('partition')
+      report[:partition_proxy] = @redis.proxy_stats if @opts[:chaos].intersect?(%w[partition store_rewind])
+      if @opts[:chaos].include?('store_rewind')
+        report[:store_rewind] = RewindReport.new(receipts: @redis.rewind_receipts, book: book,
+                                                 kinds: KINDS, verdict: verdict).to_h
+      end
       File.write(File.join(@out, 'report.json'), JSON.pretty_generate(report))
       puts Report.summary(report)
       puts "report: #{File.join(@out, 'report.json')}"

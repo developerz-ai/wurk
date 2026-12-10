@@ -22,17 +22,22 @@ module WurkSoak
   # its slot's crash streak, and a streak on every slot exits the swarm
   # (lib/wurk/swarm/crash_watch.rb) — that would test the chaos rate, not Wurk.
   class Chaos
-    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition store_full].freeze
+    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition store_full store_rewind].freeze
 
     PARTITION_SECONDS = [5, 35, 90].freeze
 
     def initialize(swarm:, redis:, ops:, interval:, pause_ms: 3000, rng: Random.new,
-                   partition_seconds: PARTITION_SECONDS)
+                   partition_seconds: PARTITION_SECONDS, snapshot_age: 5)
       unknown = ops - OPS
       raise ArgumentError, "unknown chaos op(s) #{unknown.join(', ')}; known: #{OPS.join(', ')}" if unknown.any?
 
       unless !partition_seconds.empty? && (partition_seconds - PARTITION_SECONDS).empty?
         raise ArgumentError, "partition seconds must be chosen from #{PARTITION_SECONDS.join(', ')}"
+      end
+
+      @snapshot_age = Float(snapshot_age)
+      unless @snapshot_age.finite? && @snapshot_age.positive? && @snapshot_age <= 120
+        raise ArgumentError, 'snapshot age must be positive and <= 120 seconds'
       end
 
       @partition_seconds = partition_seconds
@@ -121,6 +126,21 @@ module WurkSoak
       end
       elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
       Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', elapsed))
+    end
+
+    # A rollback is not a generic outage waiver: exact storage differences get
+    # their own receipt while the original strict loss/batch verdict stays intact.
+    def store_rewind
+      checkpoint = @redis.snapshot
+      Ledger.record('snapshot', checkpoint.id, 'store_rewind', checkpoint.sha256)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @snapshot_age
+      sleep 0.05 until @stop || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      return if @stop
+
+      Ledger.record('chaos', @redis.port, 'store_rewind', checkpoint.id)
+      Ledger.record('rewind_start', checkpoint.id, 'store_rewind', checkpoint.sha256)
+      receipt = @redis.restore_snapshot(checkpoint)
+      Ledger.record('rewind_complete', checkpoint.id, 'store_rewind', JSON.generate(receipt.fetch('artifact')))
     end
 
     private
