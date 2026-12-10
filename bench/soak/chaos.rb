@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+require 'English'
 require_relative 'ledger'
 require_relative 'sampler'
 
@@ -16,7 +18,7 @@ module WurkSoak
   #   redis_restart SIGKILL redis-server, boot it again from its AOF
   #   pause         CLIENT PAUSE ALL for `pause_ms`
   #   partition     blackhole harness producer/workers through the owned proxy (5/35/90 s)
-  #   store_full    reject memory-growing writes without evicting keys for 20 s
+  #   store_full    lower capacity for 20 s; native refusal is sampled with bounded refill
   #
   # The oldest child is the kill target because a child that dies young starts
   # its slot's crash streak, and a streak on every slot exits the swarm
@@ -119,13 +121,28 @@ module WurkSoak
 
     def store_full
       started = nil
-      @redis.with_store_full do
+      pressure = nil
+      window_id = nil
+      on_attempt = lambda do |id|
+        window_id = id
+        Ledger.record('store_pressure_start', id, 'store_full')
+      end
+      Ledger.record('chaos', @redis.port, 'store_full', 20)
+      @redis.with_store_full(on_attempt:) do |sampler|
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-        Ledger.record('chaos', @redis.port, 'store_full', 20)
-        sleep 20
+        if sampler
+          pressure = sampler
+          sampler.call
+        else
+          sleep 20
+        end
       end
       elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
-      Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', elapsed))
+      cap_seconds = pressure ? pressure.receipt.fetch('cap_observed_seconds') : elapsed
+      Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', cap_seconds))
+      Ledger.record('store_pressure_end', pressure.id, 'store_full', JSON.generate(pressure.receipt)) if pressure
+    ensure
+      record_pressure_failure(window_id, pressure, $ERROR_INFO) if window_id && $ERROR_INFO
     end
 
     # A rollback is not a generic outage waiver: exact storage differences get
@@ -144,6 +161,19 @@ module WurkSoak
     end
 
     private
+
+    def record_pressure_failure(window_id, pressure, error)
+      causes = []
+      while error && causes.size < 8
+        causes << { 'class' => error.class.name, 'message' => error.message,
+                    'site' => error.backtrace.to_a.find { |line| line.include?('bench/soak/') } }
+        error = error.cause
+      end
+      failure = (pressure&.receipt || { 'id' => window_id, 'samples' => [] }).merge(
+        'errors' => causes, 'error_chain_truncated' => !error.nil?
+      )
+      Ledger.record('store_pressure_failed', window_id, 'store_full', JSON.generate(failure))
+    end
 
     def oldest_child
       @swarm.children.filter_map { |pid| (age = Sampler.age(pid)) && [age, pid] }.max&.last
