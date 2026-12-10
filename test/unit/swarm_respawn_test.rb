@@ -36,7 +36,8 @@ class SwarmRespawnTest < Wurk::Test::UnitCase
   def test_co_hosted_swarm_reports_a_crash_loop_and_keeps_running
     reports = []
     @config.error_handlers.replace([->(ex, ctx, _cfg = nil) { reports << [ex.class, ctx[:context]] }])
-    swarm = crash_looping_swarm(exit_on_crash_loop: false)
+    clock = [0.0]
+    swarm = crash_looping_swarm(exit_on_crash_loop: false, clock:)
 
     swarm.send(:check_crash_loop)
 
@@ -45,6 +46,11 @@ class SwarmRespawnTest < Wurk::Test::UnitCase
     swarm.send(:check_crash_loop)
 
     assert_equal 1, reports.size, 'reported once per window, not once per tick'
+
+    clock[0] += 1.0
+    swarm.send(:check_crash_loop)
+
+    assert_equal 2, reports.size, 'reports again after the next window'
   end
 
   def test_standalone_swarm_gives_up_on_a_crash_loop
@@ -170,10 +176,12 @@ class SwarmRespawnTest < Wurk::Test::UnitCase
     Wurk::Topology.flat(count: 1, queues: ['default'], concurrency: 1)
   end
 
-  def crash_looping_swarm(exit_on_crash_loop:)
-    swarm = boot_swarm(exit_on_crash_loop: exit_on_crash_loop, crash_exit_after: 0.001, shutdown_timeout: 0)
+  def crash_looping_swarm(exit_on_crash_loop:, clock: [0.0])
+    swarm = new_swarm(exit_on_crash_loop: exit_on_crash_loop, crash_exit_after: 1.0, shutdown_timeout: 0)
+    swarm.define_singleton_method(:monotonic) { clock.first }
+    swarm.boot(install_signals: false)
     swarm.children.each_key { |pid| swarm.send(:on_child_exit, pid, Status.new(1)) }
-    sleep 0.01
+    clock[0] += 1.0
     swarm
   end
 
