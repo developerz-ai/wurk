@@ -60,14 +60,15 @@ docker exec "$old" redis-cli -n 1 --scan --pattern 'queue:default|*' > "$d/pre-o
 test "$(wc -l < "$d/pre-oom-private")" -eq 1
 docker exec "$old" redis-cli -n 1 --raw LINDEX "$(cat "$d/pre-oom-private")" 0 | jq -r .jid > "$d/private-jid"
 cmp "$d/started" "$d/private-jid"
-timeout 12 docker exec "$old" redis-benchmark -q -n 200 -c 1 -r 1000000 -d 524288 -t set > "$d/pressure.log" 2>&1 || true
+timeout 12 docker exec "$old" redis-benchmark --dbnum 1 -q -n 200 -c 1 -r 1000000 -d 524288 -t set > "$d/pressure.log" 2>&1 || true
 test "$(timeout 8 docker wait "$old")" = 137
 docker inspect --format '{{json .State}}' "$old" | jq -e '{OOMKilled,ExitCode,Status} | select(.OOMKilled)' | tee "$d/oom.json"
 touch "$d/release"
 await_lines "$d/completed" 1
 test "$(wc -l < "$d/completed")" -eq 1
 cp "$d/completed" "$d/completed-while-down"
-sleep 3
+await_lines "$d/offline-acks" 1
+grep -Fxq -f "$d/private-jid" "$d/offline-acks"
 kill -0 "$worker"
 new=$(start "$endpoint:6379" 160m)
 ready "$new"

@@ -11,4 +11,22 @@ class OomInflightJob
     sleep 0.05 until File.exist?("#{path}/release")
     File.open("#{path}/completed", 'a') { |file| file.puts(jid) }
   end
+
+  # Exercise the real ACK flush while the store is still offline. Ordinary
+  # fetch can fail before it reaches the piggybacked ACK pipeline.
+  module Acknowledgement
+    def defer_ack(ack)
+      super
+      path = ENV.fetch('OOM_PROOF_DIR')
+      return unless ack.jid == File.read("#{path}/private-jid").strip
+
+      flush_pending_acks
+    rescue RedisClient::ConnectionError
+      raise unless held_acks.include?(ack)
+
+      File.open("#{path}/offline-acks", 'a') { |file| file.puts(ack.jid) }
+    end
+  end
 end
+
+Wurk::Fetcher::Reliable.prepend(OomInflightJob::Acknowledgement)
