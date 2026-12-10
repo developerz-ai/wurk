@@ -6,6 +6,7 @@
 require File.expand_path('../../test/dummy/config/environment', __dir__) if ENV['SOAK_APP'] == 'dummy'
 require 'wurk'
 require 'wurk/unique_jobs'
+require 'wurk/swarm'
 require_relative 'ledger'
 
 module WurkSoak
@@ -16,6 +17,18 @@ module WurkSoak
   def self.limiter
     @limiter ||= Wurk::Limiter.concurrent('soak', Integer(ENV.fetch('SOAK_LIMIT', '3')),
                                           wait_timeout: 1, lock_timeout: 30, backoff: ->(*) { 1 })
+  end
+
+  module WorkerExitLedger
+    private
+
+    def on_child_exit(pid, status)
+      # The parent's wait result predates reclaiming this child's private queues.
+      if status.is_a?(::Process::Status) && status.pid == pid && WurkSoak.ledger?
+        Ledger.record('child_reaped', pid, 'worker')
+      end
+      super
+    end
   end
 
   # Innermost server middleware: `run` before perform, `done` once perform
@@ -194,6 +207,7 @@ module WurkSoak
   }.transform_keys(&:name).freeze
 end
 
+Wurk::Swarm.prepend(WurkSoak::WorkerExitLedger)
 Sidekiq::Enterprise.unique!
 
 Wurk.configure_client do |config|

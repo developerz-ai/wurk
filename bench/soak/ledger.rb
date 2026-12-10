@@ -115,7 +115,7 @@ module WurkSoak
         when 'handoff'
           @handoff_errors << evt.id if @handoffs.key?(evt.id) && @handoffs[evt.id] != evt.extra
           @handoffs[evt.id] = evt.extra
-        when 'body_start', 'body_finish' then @native_events << evt
+        when 'body_start', 'body_finish', 'child_reaped' then @native_events << evt
         when 'drop' then @drops[evt.id] = evt
         when 'cb' then @callbacks[evt.id] << evt
         when 'chaos' then @chaos << evt
@@ -142,18 +142,22 @@ module WurkSoak
         @bodies = Hash.new(0)
         @overlaps = []
         @invalid = []
+        @interrupted = []
         @attempts = 0
       end
 
       def to_h
         @book.native_events.each { |event| observe(event) }
         { attempts: @attempts, missing_evidence: missing_evidence,
-          overlaps: @overlaps, unfinished: @active.values.flat_map(&:keys).sort, invalid: @invalid.uniq.sort }
+          overlaps: @overlaps, unfinished: @active.values.flat_map(&:keys).sort,
+          interrupted: @interrupted.sort, invalid: @invalid.uniq.sort }
       end
 
       private
 
       def observe(event)
+        return close_reaped_worker(event.id.to_i) if event.event == 'child_reaped'
+
         digest, jid = event.extra.split('|', 2)
         holders = @active[digest]
         if event.event == 'body_start'
@@ -164,6 +168,19 @@ module WurkSoak
           holders[event.id] = event
         elsif !holders.delete(event.id)
           @invalid << event.id
+        end
+        @active.delete(digest) if holders.empty?
+      end
+
+      def close_reaped_worker(pid)
+        @active.delete_if do |_digest, holders|
+          holders.delete_if do |attempt, started|
+            next false unless started.pid == pid
+
+            @interrupted << attempt
+            true
+          end
+          holders.empty?
         end
       end
 

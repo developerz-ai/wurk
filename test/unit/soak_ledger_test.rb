@@ -243,6 +243,28 @@ class SoakLedgerTest < Wurk::Test::UnitCase
     assert_equal ['a1'], judge[:native][:unfinished]
   end
 
+  def test_native_attempt_is_closed_by_confirmed_worker_reap_before_replay
+    write %w[push 1 1 j1 native_runtime], %w[body_start 2 2 a1 native_runtime digest|j1],
+          %w[run 2 2 j1 native_runtime], %w[chaos 3 1 2 kill9], %w[child_reaped 4 5 2 worker],
+          %w[body_start 5 3 a2 native_runtime digest|j1], %w[run 5 3 j1 native_runtime],
+          %w[done 6 3 j1 native_runtime], %w[body_finish 6 3 a2 native_runtime digest|j1]
+
+    assert judge[:balanced]
+    assert_equal ['a1'], judge[:native][:interrupted]
+    assert_empty judge[:native][:overlaps]
+  end
+
+  def test_signaling_a_worker_without_reaping_it_does_not_close_its_attempt
+    write %w[push 1 1 j1 native_runtime], %w[body_start 2 2 a1 native_runtime digest|j1],
+          %w[run 2 2 j1 native_runtime], %w[chaos 3 1 2 kill9], %w[child_reaped 4 5 9 worker],
+          %w[body_start 5 3 a2 native_runtime digest|j1], %w[run 5 3 j1 native_runtime],
+          %w[done 6 3 j1 native_runtime], %w[body_finish 6 3 a2 native_runtime digest|j1]
+
+    refute judge[:balanced]
+    assert_equal ['a1'], judge[:native][:unfinished]
+    assert_equal [%w[a1 a2 digest]], judge[:native][:overlaps]
+  end
+
   def test_native_different_digests_can_overlap
     write %w[push 1 1 j1 native_runtime], %w[push 1 1 j2 native_runtime],
           %w[run 2 2 j1 native_runtime], %w[body_start 2 2 a1 native_runtime first|j1],
