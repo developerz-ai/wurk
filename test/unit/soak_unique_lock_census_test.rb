@@ -52,6 +52,32 @@ class SoakUniqueLockCensusTest < Wurk::Test::UnitCase
     assert_equal 0, result.fetch(:count)
   end
 
+  def test_wake_token_expiring_during_census_is_not_reported_as_retained
+    assert_wake_token_expiry('LRANGE')
+  end
+
+  def test_wake_token_disappeared_before_ttl_lookup_is_not_reported
+    assert_wake_token_expiry('PTTL')
+  end
+
+  def assert_wake_token_expiry(expire_on)
+    wake = 'uniquejobs:aaaaaaaa:QUEUED'
+    @control.call('LPUSH', wake, '1')
+    @control.call('PEXPIRE', wake, 5000)
+    control = @control
+    original = control.method(:call)
+    control.define_singleton_method(:call) do |command, *args|
+      original.call('DEL', wake) if command == expire_on
+      original.call(command, *args)
+    end
+
+    result = WurkSoak::UniqueLockCensus.new(control).call
+
+    assert result.fetch(:complete)
+    assert_equal 0, result.fetch(:count)
+    assert_empty result.fetch(:sample)
+  end
+
   def test_only_short_lived_wake_tokens_are_eligible_for_a_rescan
     wake = 'uniquejobs:aaaaaaaa:QUEUED'
     @control.call('LPUSH', wake, '1', '1')
