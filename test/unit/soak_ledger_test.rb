@@ -185,6 +185,249 @@ class SoakLedgerTest < Wurk::Test::UnitCase
     assert_equal [::Process.pid.to_s], lines.map { |l| l[2] }.uniq
   end
 
+  def test_retry_false_rejects_a_fifth_start_even_when_the_job_commits
+    rows = [%w[push 1 1 j1 no_retry]]
+    5.times { |index| rows << ['run', index + 2, 2, 'j1', 'no_retry'] }
+    write(*rows, %w[commit 8 2 j1 no_retry], %w[done 9 2 j1 no_retry])
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:no_retry][:over_attempt_limit]
+  end
+
+  def test_retry_false_allows_four_starts_and_requires_its_commit_evidence
+    rows = [%w[push 1 1 j1 no_retry]]
+    4.times { |index| rows << ['run', index + 2, 2, 'j1', 'no_retry'] }
+    write(*rows, %w[commit 7 2 j1 no_retry], %w[done 8 2 j1 no_retry])
+
+    assert judge[:balanced]
+    assert_equal 4, judge[:no_retry][:max_starts]
+    assert_empty judge[:no_retry][:missing_commits]
+  end
+
+  def test_retry_false_completion_without_commit_evidence_is_not_balanced
+    write %w[push 1 1 j1 no_retry], %w[run 2 2 j1 no_retry], %w[done 3 2 j1 no_retry]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:no_retry][:missing_commits]
+  end
+
+  def test_native_digest_overlap_is_rejected_even_when_both_jobs_finish
+    write %w[push 1 1 j1 native_runtime], %w[push 1 1 j2 native_runtime],
+          %w[run 2 2 j1 native_runtime], %w[body_start 2 2 a1 native_runtime digest|j1],
+          %w[run 3 3 j2 native_runtime],
+          %w[body_start 3 3 a2 native_runtime digest|j2],
+          %w[body_finish 4 2 a1 native_runtime digest|j1], %w[done 4 2 j1 native_runtime],
+          %w[body_finish 5 3 a2 native_runtime digest|j2], %w[done 5 3 j2 native_runtime]
+
+    refute judge[:balanced]
+    assert_equal 1, judge[:native][:overlaps].size
+  end
+
+  def test_native_sequential_digest_runs_remain_balanced
+    write %w[push 1 1 j1 native_until], %w[push 1 1 j2 native_until],
+          %w[run 2 2 j1 native_until], %w[body_start 2 2 a1 native_until digest|j1],
+          %w[body_finish 3 2 a1 native_until digest|j1], %w[done 3 2 j1 native_until],
+          %w[run 4 3 j2 native_until], %w[body_start 4 3 a2 native_until digest|j2],
+          %w[body_finish 5 3 a2 native_until digest|j2], %w[done 5 3 j2 native_until]
+
+    assert judge[:balanced]
+    assert_empty judge[:native][:overlaps]
+    assert_equal 2, judge[:native][:attempts]
+  end
+
+  def test_native_unfinished_body_is_reported_as_unknown_not_assumed_finished
+    write %w[push 1 1 j1 native_until], %w[run 2 2 j1 native_until],
+          %w[body_start 2 2 a1 native_until digest|j1], %w[done 3 2 j1 native_until]
+
+    refute judge[:balanced]
+    assert_equal ['a1'], judge[:native][:unfinished]
+  end
+
+  def test_native_attempt_is_closed_by_confirmed_worker_reap_before_replay
+    write %w[push 1 1 j1 native_runtime], %w[body_start 2 2 a1 native_runtime digest|j1],
+          %w[run 2 2 j1 native_runtime], %w[chaos 3 1 2 kill9], %w[child_reaped 4 5 2 worker],
+          %w[body_start 5 3 a2 native_runtime digest|j1], %w[run 5 3 j1 native_runtime],
+          %w[done 6 3 j1 native_runtime], %w[body_finish 6 3 a2 native_runtime digest|j1]
+
+    assert judge[:balanced]
+    assert_equal ['a1'], judge[:native][:interrupted]
+    assert_empty judge[:native][:overlaps]
+  end
+
+  def test_signaling_a_worker_without_reaping_it_does_not_close_its_attempt
+    write %w[push 1 1 j1 native_runtime], %w[body_start 2 2 a1 native_runtime digest|j1],
+          %w[run 2 2 j1 native_runtime], %w[chaos 3 1 2 kill9], %w[child_reaped 4 5 9 worker],
+          %w[body_start 5 3 a2 native_runtime digest|j1], %w[run 5 3 j1 native_runtime],
+          %w[done 6 3 j1 native_runtime], %w[body_finish 6 3 a2 native_runtime digest|j1]
+
+    refute judge[:balanced]
+    assert_equal ['a1'], judge[:native][:unfinished]
+    assert_equal [%w[a1 a2 digest]], judge[:native][:overlaps]
+  end
+
+  def test_native_different_digests_can_overlap
+    write %w[push 1 1 j1 native_runtime], %w[push 1 1 j2 native_runtime],
+          %w[run 2 2 j1 native_runtime], %w[body_start 2 2 a1 native_runtime first|j1],
+          %w[run 3 3 j2 native_runtime], %w[body_start 3 3 a2 native_runtime second|j2],
+          %w[body_finish 4 2 a1 native_runtime first|j1], %w[done 4 2 j1 native_runtime],
+          %w[body_finish 5 3 a2 native_runtime second|j2], %w[done 5 3 j2 native_runtime]
+
+    assert judge[:balanced]
+    assert_empty judge[:native][:overlaps]
+  end
+
+  def test_native_reschedule_accounts_for_the_actual_accepted_successor
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[run 3 3 j2 native_runtime],
+          %w[body_start 3 3 a2 native_runtime digest|j2],
+          %w[body_finish 4 3 a2 native_runtime digest|j2], %w[done 4 3 j2 native_runtime]
+
+    assert judge[:balanced]
+    assert_equal 1, judge[:rescheduled][:count]
+    assert_empty judge[:rescheduled][:invalid]
+  end
+
+  def test_retry_free_push_error_with_observed_starts_cannot_hide_the_fifth_attempt
+    rows = [%w[push_err 1 1 j1 no_retry RedisClient::ConnectionError]]
+    5.times { |index| rows << ['run', index + 2, 2, 'j1', 'no_retry'] }
+    write(*rows, %w[commit 8 2 j1 no_retry], %w[done 9 2 j1 no_retry])
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:no_retry][:over_attempt_limit]
+  end
+
+  def test_native_handoff_replay_after_worker_death_accounts_for_both_successors
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[chaos 3 1 2 kill9],
+          %w[push 4 3 j3 native_runtime], %w[handoff 4 3 j1 native_runtime j3],
+          %w[run 5 4 j2 native_runtime], %w[body_start 5 4 a2 native_runtime digest|j2],
+          %w[body_finish 6 4 a2 native_runtime digest|j2], %w[done 6 4 j2 native_runtime],
+          %w[run 7 4 j3 native_runtime], %w[body_start 7 4 a3 native_runtime digest|j3],
+          %w[body_finish 8 4 a3 native_runtime digest|j3], %w[done 8 4 j3 native_runtime]
+
+    assert judge[:balanced]
+    assert_equal 2, judge[:rescheduled][:count]
+    assert_equal 1, judge[:duplicates][:by_window].dig('deferred_ack', :count)
+  end
+
+  def test_native_second_successor_without_a_replay_window_fails
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[push 4 3 j3 native_runtime],
+          %w[handoff 4 3 j1 native_runtime j3], %w[done 6 4 j2 native_runtime],
+          %w[done 8 4 j3 native_runtime]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:duplicates][:unattributed]
+  end
+
+  def test_parent_callback_reenqueue_requires_confirmed_death_of_the_first_enqueuer
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue_attempt 2 2 callback1 success parent|child],
+          %w[child_reaped 3 1 2 worker], %w[cb_enqueue_attempt 4 3 callback2 success parent|child],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    assert judge[:balanced]
+    assert_equal 1, judge[:duplicates][:by_window].dig('batch_callback_reenqueue', :count)
+  end
+
+  def test_callback_reenqueue_does_not_excuse_running_either_callback_job_twice
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue_attempt 2 2 callback1 success parent|child],
+          %w[child_reaped 3 1 2 worker], %w[cb_enqueue_attempt 4 3 callback2 success parent|child],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2],
+          %w[cb 7 4 parent success -|callback1]
+
+    refute judge[:balanced]
+    assert_equal ['parent'], judge[:duplicates][:unattributed]
+    assert_equal 1, judge[:duplicates][:by_window].dig('batch_callback_reenqueue', :count)
+  end
+
+  def test_native_handoff_and_completion_for_same_job_require_replay_evidence
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[done 4 3 j1 native_runtime],
+          %w[done 5 3 j2 native_runtime]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:duplicates][:unattributed]
+  end
+
+  def test_parent_callback_reenqueue_with_unrelated_source_job_is_unattributed
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue_attempt 2 2 callback1 success parent|child],
+          %w[child_reaped 3 1 2 worker], %w[cb_enqueue_attempt 4 3 callback2 success parent|other],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    refute judge[:balanced]
+    assert_equal ['parent'], judge[:duplicates][:unattributed]
+  end
+
+  def test_parent_callback_reenqueue_with_only_a_kill_request_is_unattributed
+    write %w[batch 1 1 parent batch -], %w[cb_enqueue_attempt 2 2 callback1 success parent|child],
+          %w[chaos 3 1 2 kill9], %w[cb_enqueue_attempt 4 3 callback2 success parent|child],
+          %w[cb 5 4 parent success -|callback1], %w[cb 6 4 parent success -|callback2]
+
+    refute judge[:balanced]
+    assert_equal ['parent'], judge[:duplicates][:unattributed]
+  end
+
+  def test_native_handoff_does_not_hide_an_unrecorded_successor
+    write %w[push 1 1 j1 native_runtime], %w[handoff 2 2 j1 native_runtime missing]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:lost]
+    assert_equal ['j1'], judge[:rescheduled][:invalid]
+  end
+
+  def test_native_handoff_cycles_do_not_hide_lost_jobs
+    write %w[push 1 1 j1 native_runtime], %w[push 1 1 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[handoff 3 2 j2 native_runtime j1]
+
+    refute judge[:balanced]
+    refute_empty judge[:rescheduled][:invalid]
+  end
+
+  def test_native_overlap_uses_append_order_even_when_wall_clock_moves_backwards
+    write %w[push 1 1 j1 native_runtime], %w[push 1 1 j2 native_runtime],
+          %w[body_start 120 2 a1 native_runtime digest|j1], %w[body_start -120 3 a2 native_runtime digest|j2],
+          %w[body_finish 121 2 a1 native_runtime digest|j1], %w[body_finish -119 3 a2 native_runtime digest|j2],
+          %w[done 122 2 j1 native_runtime], %w[done -118 3 j2 native_runtime]
+
+    refute judge[:balanced]
+    assert_equal 1, judge[:native][:overlaps].size
+  end
+
+  def test_native_handoff_preserves_accepted_despite_push_error_evidence
+    write %w[push_err 1 1 j1 native_runtime RedisClient::ConnectionError], %w[push 2 2 j2 native_runtime],
+          %w[handoff 2 2 j1 native_runtime j2], %w[run 3 3 j2 native_runtime],
+          %w[body_start 3 3 a2 native_runtime digest|j2],
+          %w[body_finish 4 3 a2 native_runtime digest|j2], %w[done 4 3 j2 native_runtime]
+
+    assert judge[:balanced]
+    assert_empty judge[:rescheduled][:invalid]
+  end
+
+  def test_native_lost_successor_still_fails_the_existing_loss_verdict
+    write %w[push 1 1 j1 native_runtime], %w[push 2 2 j2 native_runtime], %w[handoff 2 2 j1 native_runtime j2]
+
+    refute judge[:balanced]
+    assert_equal ['j2'], judge[:lost]
+  end
+
+  def test_native_body_instrumentation_cannot_be_removed_to_obtain_a_green_verdict
+    write %w[push 1 1 j1 native_until], %w[run 2 2 j1 native_until], %w[done 3 2 j1 native_until]
+
+    refute judge[:balanced]
+    assert_equal ['j1'], judge[:native][:missing_evidence]
+  end
+
+  def test_native_scheduled_replay_keeps_the_existing_documented_lease_window
+    write %w[push 1 1 j1 native_until], %w[run 2 2 j1 native_until],
+          %w[body_start 2 2 a1 native_until digest|j1], %w[body_finish 3 2 a1 native_until digest|j1],
+          %w[done 3 2 j1 native_until], %w[chaos 4 1 2 parent_kill9], %w[run 30 3 j1 native_until],
+          %w[body_start 30 3 a2 native_until digest|j1], %w[body_finish 31 3 a2 native_until digest|j1],
+          %w[done 31 3 j1 native_until]
+
+    assert judge[:balanced]
+    assert_equal 1, judge[:duplicates][:by_window].dig('scheduler_lease', :count)
+  end
+
   private
 
   def write(*rows)
