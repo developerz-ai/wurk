@@ -68,7 +68,7 @@ module Wurk
     # KEYS = [sorted_set, queues_set, dead_set, deaths_hash]
     # ARGV = [cutoff, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field, dead_at, mode]
     # mode=snapshot returns [cutoff, count]; an empty cutoff captures server TIME.
-    # Without this explicit mode the existing integer result is unchanged.
+    # Without snapshot mode the result is an integer; omitted dead_at uses cutoff.
     # Returns the number of members handled (promoted or moved to dead).
     # Order matters: decode + push BEFORE zrem. Redis Lua has no rollback,
     # so a failed cjson.decode after a zrem would lose the job. Decode first;
@@ -157,7 +157,7 @@ module Wurk
           redis.call("sadd", KEYS[2], q)
           redis.call("lpush", ARGV[2] .. q, restamp(job, decoded["enqueued_at"] ~= nil))
         else
-          redis.call("zadd", KEYS[3], ARGV[7], job)
+          redis.call("zadd", KEYS[3], ARGV[7] or ARGV[1], job)
         end
         redis.call("zrem", KEYS[1], job)
         if type(q) ~= "string" then count_death(ok and decoded) end

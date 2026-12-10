@@ -58,7 +58,7 @@ class ScheduledClockTest < Wurk::Test::UnitCase
 
   def server_time
     @pool.with do |conn|
-      seconds, micros = conn.call('TIME')
+      seconds, micros = conn.call('EVAL', 'return redis.call("TIME")', 0)
       seconds.to_i + micros.to_i.fdiv(1_000_000)
     end
   end
@@ -67,8 +67,8 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     Wurk.dump_json('class' => 'ClockJob', 'args' => [], 'jid' => jid, 'queue' => @queue)
   end
 
-  def insert(score, jid)
-    @pool.with { |conn| conn.call('ZADD', @set, score.to_s, member(jid)) }
+  def insert(score, jid, set: @set)
+    @pool.with { |conn| conn.call('ZADD', set, score.to_s, member(jid)) }
   end
 
   def batch_size(klass)
@@ -144,24 +144,30 @@ class ScheduledClockTest < Wurk::Test::UnitCase
   def assert_fixed_cutoff(klass)
     now = server_time
     batch_size(klass).times { |index| insert(now - 2, "due-#{index}") }
-    cutoffs = capture_cutoffs(klass) { klass.new(@config).enqueue_jobs([@set]) }
+    sibling = "#{@set}:sibling"
+    cutoffs = capture_cutoffs(klass, sibling) { klass.new(@config).enqueue_jobs([@set, sibling]) }
 
     assert_equal([member('later')], @pool.with { |conn| conn.call('ZRANGE', @set, 0, -1) })
     assert_equal 1, cutoffs.uniq.size
+    assert_equal(0, @pool.with { |conn| conn.call('ZCARD', sibling) })
+    newest = @pool.with { |conn| conn.call('LINDEX', "queue:#{@queue}", 0) }
+
+    assert_equal 'sibling', Wurk.load_json(newest).fetch('jid')
 
     klass.new(@config).enqueue_jobs([@set])
 
     assert_equal(0, @pool.with { |conn| conn.call('ZCARD', @set) })
   end
 
-  def capture_cutoffs(klass)
+  def capture_cutoffs(klass, sibling)
     script = klass == Wurk::Scheduled::Enq ? :scheduled_claim : :reliable_schedule_promote
     original = Wurk::Lua::Loader.method(:eval_cached)
     cutoffs = []
-    probe = method(:insert_later_due)
+    probe = -> { insert_later_due(sibling) }
+    source_set = @set
     wrapper = lambda do |conn, name, keys:, argv:|
       result = original.call(conn, name, keys: keys, argv: argv)
-      if name == script
+      if name == script && keys.first == source_set
         cutoffs << result.first
         probe.call if cutoffs.size == 1
       end
@@ -174,9 +180,10 @@ class ScheduledClockTest < Wurk::Test::UnitCase
     Wurk::Lua::Loader.define_singleton_method(:eval_cached, original)
   end
 
-  def insert_later_due
+  def insert_later_due(sibling)
     due = server_time + 0.03
     insert(due, 'later')
+    insert(due, 'sibling', set: sibling)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
     while server_time <= due
       raise 'server clock did not progress' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
