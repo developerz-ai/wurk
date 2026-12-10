@@ -52,6 +52,33 @@ class SoakDragonflyRewindTest < Wurk::Test::UnitCase
     assert_equal [old, fresh].sort, stored_jids.sort
   end
 
+  def test_non_rewind_native_restart_retains_its_owned_directory
+    @server.stop
+    @server = WurkSoak::DragonflyServer.new(dir: File.join(@root, 'non-rewind'), proxy: false, rewind: false).start
+    jid = enqueue('non-rewind-native-checkpoint')
+    marker = File.join(@server.dir, WurkSoak::SnapshotStorage::OWNER_MARKER)
+    owner = File.read(marker)
+    direct.call('SAVE')
+    @server.kill9_and_restart
+
+    assert_equal owner, File.read(marker)
+    assert_equal [jid], stored_jids
+    assert_equal 'PONG', direct.call('PING')
+  end
+
+  def test_native_snapshot_uses_a_literal_output_directory_with_glob_metacharacters
+    @server.stop
+    @server = WurkSoak::DragonflyServer.new(dir: File.join(@root, 'soak[native]')).start
+    old = enqueue('literal-directory-checkpoint')
+    checkpoint = @server.snapshot
+    later = enqueue('later')
+    receipt = @server.restore_snapshot(checkpoint)
+
+    assert_equal [old], stored_jids
+    assert_equal [later], receipt.fetch('absent_observed_jids')
+    assert_equal 'PONG', proxied.call('PING')
+  end
+
   def test_native_rewind_reports_older_payload_for_a_retained_job_id
     jid = SecureRandom.hex(12)
     old = JSON.generate('jid' => jid, 'class' => 'WurkSoak::RetryJob', 'queue' => 'soak', 'args' => [1])
@@ -118,6 +145,7 @@ class SoakDragonflyRewindTest < Wurk::Test::UnitCase
                                              verdict:).to_h
 
     refute verdict.fetch(:balanced)
+    assert_equal [lost, unproved].sort, verdict.fetch(:lost).sort
     assert_equal [lost], differences.fetch(:pending_absent_jids)
     assert_includes verdict.fetch(:lost), unproved
     assert_includes verdict.fetch(:batches).fetch(:missing), 'missing-batch'

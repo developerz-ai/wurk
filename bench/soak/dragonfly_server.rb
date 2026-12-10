@@ -19,7 +19,7 @@ module WurkSoak
     def start
       @create_attempted = false
       verify_docker_environment
-      prepare_owned_rewind_directory if @rewind_enabled
+      prepare_owned_rewind_directory
       FileUtils.mkdir_p(@dir)
       create_owned_container
       docker('start', @container_id)
@@ -95,6 +95,12 @@ module WurkSoak
     def kill(signal)
       return unless @container_id
 
+      if owned_container_absent?
+        clear_container_identity
+        return
+      end
+
+      # An uncertain Docker result must retain the handle for a later stop.
       state = owned_container.fetch('State')
       begin
         File.write(File.join(@dir, 'dragonfly.log'), docker('logs', @container_id))
@@ -103,11 +109,22 @@ module WurkSoak
           docker('kill', '--signal', signal.to_s, @container_id) if state.fetch('Running')
         ensure
           docker('rm', '--force', @container_id)
+          clear_container_identity
         end
       end
-    ensure
+    end
+
+    def clear_container_identity
       @container_id = nil
       @pid = nil
+    end
+
+    def owned_container_absent?
+      identifiers = docker('ps', '--all', '--no-trunc', '--filter', "id=#{@container_id}", '--format', '{{.ID}}').split
+      return true if identifiers.empty?
+      return false if identifiers == [@container_id]
+
+      raise ArgumentError, 'Docker returned unexpected container identities'
     end
 
     def owned_container

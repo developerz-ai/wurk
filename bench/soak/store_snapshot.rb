@@ -115,7 +115,7 @@ module WurkSoak
       end
 
       return unless @server.snapshot_format == 'dragonfly-dfs'
-      return if Dir.glob(File.join(@server.dir, '*.dfs')).map { |path| File.basename(path) }.sort == sources.keys.sort
+      return if Dir.glob('*.dfs', base: @server.dir).sort == sources.keys.sort
 
       raise ArgumentError, 'native Dragonfly snapshot file set is incomplete or unexpected'
     end
