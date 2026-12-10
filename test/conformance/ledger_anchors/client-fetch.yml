@@ -1,22 +1,22 @@
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L447-L460"
+  anchor: "lib/wurk/client.rb#L589-L602"
   fragment: |-
     # One pipeline per queue, marked delivered the moment its reply is in.
     # A push can die between groups — or land its whole plain phase and then
     # lose the connection in the batched phase above — and whatever Redis
 
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L603-L605"
+  anchor: "lib/wurk/client.rb#L747-L749"
   fragment: |-
     def mark_delivered(payloads)
       Thread.current[DELIVERED_KEY]&.concat(payloads)
       Thread.current[WRITE_STATE_KEY] &&= :applied
 
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L473-L498"
+  anchor: "lib/wurk/client.rb#L615-L640"
   fragment: |-
     conn.pipelined do |pipe|
-      pipe.call('SADD', 'queues', queue)
+      enqueue_command(pipe, 'SADD', 'queues', queue)
       pipe.call('LPUSH', "queue:#{queue}", *serialized)
 
 - entry: "Immediate plain multi-queue pushes register queues per group"

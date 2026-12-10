@@ -128,6 +128,25 @@ module Wurk
         nil
       end
 
+      # Opt-in ownership for a client that can prove abandonment.
+      def lock_for_enqueue(token)
+        UniqueJobs.redis do |conn|
+          result, elapsed = timed { run_script(:unique_jobs_queue_and_lock, conn, argv + [token]) }
+          jid, owned = result
+          next unless jid == job_id && valid_for?(elapsed)
+
+          @sync_locked = true
+          write_lock_info(conn)
+          [jid, owned == 1]
+        end
+      end
+
+      def abandon_enqueue(token)
+        UniqueJobs.redis do |conn|
+          Script.call(:unique_jobs_abandon_enqueue, conn, keys: key.to_a, argv: [job_id, token]) == 1
+        end
+      end
+
       # Runs the block when the lock is (or becomes) this job's, else returns nil.
       def execute
         raise InvalidArgument, '#execute needs a block' unless block_given?

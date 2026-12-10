@@ -41,9 +41,9 @@ unmarked for replay under the at-least-once contract, so neither absence nor
 exactly-once delivery is guaranteed in that case. Existing queue membership is
 not removed when a group fails.
 
-**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L447-L460),
-[delivery marking](../../lib/wurk/client.rb#L603-L605),
-[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L473-L498),
+**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L589-L602),
+[delivery marking](../../lib/wurk/client.rb#L747-L749),
+[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L615-L640),
 free [§7.1 `atomic_push` semantics](../target/sidekiq-free.md#71-atomic_push-semantics-critical-for-wire-compat),
 and the public `push_bulk`
 parity cases using routing middleware and real Redis:
@@ -975,7 +975,7 @@ cleanup does not promise preservation, import or synchronization with the
 JSON field and reverse indexes.
 
 **Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L469-L496),
-[reopen reader](../../lib/wurk/batch.rb#L568-L571),
+[reopen reader](../../lib/wurk/batch.rb#L570-L573),
 [status reader](../../lib/wurk/batch/status.rb#L80-L86),
 [reverse-index scan](../../lib/wurk/batch_set.rb#L68-L80),
 [carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),

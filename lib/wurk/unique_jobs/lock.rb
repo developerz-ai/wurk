@@ -131,13 +131,23 @@ module Wurk
         # follow with one more try; the block (the rest of the client chain) runs
         # only on a lock this call holds.
         def client_lock(origin: :client)
-          unless (token = locksmith.lock)
+          unless (token = acquire_client_lock(origin))
             reflect(:lock_failed, item)
             call_strategy(origin: origin) { yield if block_given? }
             return
           end
           yield if block_given?
           token
+        end
+
+        def acquire_client_lock(origin)
+          claims = Thread.current[Wurk::Client::PREPARING_ENQUEUE_KEY]
+          return locksmith.lock unless origin == :client && claims
+
+          token = "enqueue:#{SecureRandom.hex(16)}"
+          jid, owned = locksmith.lock_for_enqueue(token)
+          claims << [locksmith, token] if owned
+          jid
         end
 
         def call_strategy(origin:)

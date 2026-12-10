@@ -337,6 +337,8 @@ module Wurk
         yield
         flush_buffer(buffer)
       end
+    ensure
+      buffer&.drain&.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) }
     end
 
     # Unset (or `true`/`false`) → buffer the whole block (nil threshold,

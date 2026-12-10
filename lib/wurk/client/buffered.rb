@@ -208,6 +208,9 @@ module Wurk
 
         # Whether a payload may wait out an outage in memory at all.
         def bufferable?(payload)
+          return false if payload.instance_variable_defined?(:@wurk_enqueue_claim) &&
+                          !payload.instance_variable_get(:@wurk_enqueue_rejected)
+
           !payload['bid'] && payload['class'] != BATCH_CALLBACK_CLASS
         end
 
@@ -343,12 +346,18 @@ module Wurk
             mode == :raise ? append_within_capacity(entries, *caps) : append_dropping_oldest(entries, *caps)
           end
 
-          raise Overflow, undelivered.map(&:payload) unless undelivered.empty?
+          reject_overflow(undelivered) unless undelivered.empty?
         ensure
           drops.report(*caps)
         end
 
         private
+
+        def reject_overflow(entries)
+          payloads = entries.map(&:payload)
+          payloads.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) }
+          raise Overflow, payloads
+        end
 
         def entries_for(payloads, client)
           origin = Origin.for(client)
@@ -394,6 +403,9 @@ module Wurk
         # The three buffer mutations, each under buffer_mutex, each keeping the
         # byte total (`@buffer_bytes`) in step.
         def push_entry(entry)
+          if entry.payload.instance_variable_defined?(:@wurk_enqueue_claim)
+            entry.payload.instance_variable_set(:@wurk_enqueue_buffered, true)
+          end
           @buffer_bytes += entry.bytes
           buffer << entry
         end
@@ -802,7 +814,10 @@ module Wurk
           return unless dropped
 
           log(dropped.first, cap, bytes_cap) if announce
-          dropped.size.times { count_drop }
+          dropped.each do |payload|
+            Wurk::Client.abandon_rejected_enqueue(payload)
+            count_drop
+          end
         end
 
         # A replay reached Redis, so the outage that filled the buffer is over:

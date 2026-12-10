@@ -40,7 +40,7 @@
   fragment: |-
     @tags.each { |t| index_tag(pipe, "tags:#{t}") }
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L568-L571'
+  anchor: 'lib/wurk/batch.rb#L570-L573'
   fragment: |-
     data = fetch_hash
     load_meta(data)

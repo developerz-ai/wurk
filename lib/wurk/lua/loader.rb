@@ -108,6 +108,10 @@ module Wurk
           redis.call('EVAL', src, keys.size, *keys, *argv)
         end
 
+        def eval_once_with_source(redis, name, keys:, argv:)
+          redis.call_once('EVAL', SCRIPTS.fetch(name), keys.size, *keys, *argv)
+        end
+
         private
 
         def evalsha(redis, sha, keys, argv)
