@@ -158,40 +158,50 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
     assert_includes server.operations, ['ps', '--all', '--no-trunc', '--filter', "id=#{id}", '--format', '{{.ID}}']
   end
 
-  def test_restart_keeps_the_daemon_selected_before_the_first_create
+  def test_empty_host_uses_the_active_context_endpoint
     original_host = ENV.fetch('DOCKER_HOST', nil)
     original_context = ENV.fetch('DOCKER_CONTEXT', nil)
     ENV.delete('DOCKER_CONTEXT')
-    ENV['DOCKER_HOST'] = 'unix:///original-daemon.sock'
+    ENV['DOCKER_HOST'] = ''
+
     server = fixture(File.join(@root, 'fresh'), rewind: false).start
 
-    ENV['DOCKER_HOST'] = 'unix:///other-daemon.sock'
-    server.kill9_and_restart
-
-    assert_equal 'unix:///original-daemon.sock', server.docker_host
-    assert_predicate server, :alive?
+    assert_equal 'unix:///owned-fixture', server.docker_host
+    assert_equal %w[context inspect], server.operations.first
   ensure
     ENV['DOCKER_HOST'] = original_host
     ENV['DOCKER_CONTEXT'] = original_context
   end
 
-  def test_pinned_command_ignores_inherited_docker_context_and_host
+  def test_restart_keeps_the_daemon_selected_before_the_first_create
     original = ENV.to_h.slice('PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT')
-    path = File.join(@root, 'docker')
-    File.write(path, <<~RUBY)
-      #!/usr/bin/env ruby
-      require 'json'
-      puts JSON.generate([ENV['DOCKER_HOST'], ENV['DOCKER_CONTEXT'], ARGV])
-    RUBY
-    File.chmod(0o700, path)
+    install_docker_executable
     ENV['PATH'] = "#{@root}:#{ENV.fetch('PATH')}"
+    ENV.delete('DOCKER_CONTEXT')
+    ENV['DOCKER_HOST'] = 'unix:///original-daemon.sock'
+
+    server_class = Class.new(WurkSoak::DragonflyServer) do
+      private
+
+      def wait_ready; end
+    end
+    server = server_class.new(dir: File.join(@root, 'fresh'), proxy: false, rewind: false)
+    server.start
     ENV['DOCKER_HOST'] = 'unix:///other-daemon.sock'
     ENV['DOCKER_CONTEXT'] = 'unrelated-context'
-    command = WurkSoak::DockerCommand.new(host: 'unix:///original-daemon.sock')
+    server.kill9_and_restart
+    server.stop
 
-    assert_equal [nil, nil, ['--host', 'unix:///original-daemon.sock', 'ps']], JSON.parse(command.call('ps'))
+    operations = File.readlines(File.join(@root, 'docker-operations')).map { |line| JSON.parse(line) }
+
+    assert_equal(2, operations.count { |entry| entry[4] == 'create' })
+    assert(operations.all? { |entry| entry.first(4) == [nil, nil, '--host', 'unix:///original-daemon.sock'] })
   ensure
-    %w[PATH DOCKER_HOST DOCKER_CONTEXT].each { |key| ENV[key] = original[key] }
+    begin
+      server&.stop
+    ensure
+      %w[PATH DOCKER_HOST DOCKER_CONTEXT].each { |key| ENV[key] = original[key] }
+    end
   end
 
   def test_native_file_set_uses_a_literal_directory_with_glob_metacharacters
@@ -209,6 +219,36 @@ class SoakDragonflyServerTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def install_docker_executable
+    path = File.join(@root, 'docker')
+    File.write(path, <<~'RUBY')
+      #!/usr/bin/env ruby
+      require 'json'
+      id = 'a' * 64
+      ownership = File.join(__dir__, 'docker-ownership')
+      File.open(File.join(__dir__, 'docker-operations'), 'a') do |ledger|
+        ledger.puts JSON.generate([ENV['DOCKER_HOST'], ENV['DOCKER_CONTEXT'], *ARGV])
+      end
+      ARGV.shift(2) if ARGV.first == '--host'
+      case ARGV.first
+      when 'image', 'start', 'logs', 'kill' then nil
+      when 'create'
+        File.write(ownership, ARGV.fetch(ARGV.index('--label') + 1).split('=', 2).last)
+        puts id
+      when 'ps'
+        puts id if File.exist?(ownership)
+      when 'inspect'
+        puts JSON.generate([{ 'Id' => id, 'Config' => { 'Labels' => { 'wurk.soak.owner' => File.read(ownership) } },
+                              'State' => { 'Running' => true, 'Pid' => 12_345 } }])
+      when 'rm'
+        File.delete(ownership)
+      else
+        abort "unexpected synthetic Docker command: #{ARGV.first}"
+      end
+    RUBY
+    File.chmod(0o700, path)
+  end
 
   def fixture(directory, rewind:)
     DockerFixture.new(dir: directory, proxy: rewind, rewind:).tap { |server| @servers << server }

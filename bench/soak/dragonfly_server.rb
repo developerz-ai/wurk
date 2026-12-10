@@ -51,6 +51,7 @@ module WurkSoak
     def verify_docker_environment
       unless @docker_host
         host = ENV.fetch('DOCKER_HOST', nil) if ENV['DOCKER_CONTEXT'].to_s.empty?
+        host = nil if host == ''
         host ||= JSON.parse(docker('context', 'inspect')).fetch(0).fetch('Endpoints').fetch('docker').fetch('Host')
         unless host.start_with?('unix://')
           raise ArgumentError,
