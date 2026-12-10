@@ -197,15 +197,67 @@ class BatchCallbackRecoveryTest < Wurk::Test::UnitCase
     decoys.each { |key| @client.call('HSET', key, 'description', 'synthetic') }
     checkpoint = "checkpoint:#{@parent}"
     @client.call('SET', checkpoint, JSON.generate('cursor' => '0', 'keys' => [*decoys, @key], 'offset' => 0))
-    first = discovery(checkpoint)
-    second = discovery(checkpoint)
-    third = discovery(checkpoint)
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: checkpoint)
+    results = Array.new(3) { scanner.call(limit: 1) }
 
-    assert_equal([1, 1, 1], [first, second, third].map { |value| value.fetch('visited') })
-    assert_equal([0, 0, 1], [first, second, third].map { |value| value.fetch('recovered') })
+    assert_equal [1, 1, 1], results.map(&:visited)
+    assert_equal [0, 0, 1], results.map(&:recovered)
     assert_equal 3, JSON.parse(@client.call('GET', checkpoint)).fetch('offset')
     assert_counts(1)
     assert_equal 1, @client.call('LLEN', "queue:#{@queue}")
+  end
+
+  def test_discovery_creates_a_checkpoint_and_recovers_an_interrupted_publication
+    assert_raises(RedisClient::CommandError) { publish('after_commit') }
+    checkpoint = "checkpoint:#{@parent}"
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: checkpoint)
+
+    assert_equal({ visited: 1, recovered: 1 }, scanner.call(limit: 10).to_h)
+    assert_equal({ visited: 1, recovered: 0 }, scanner.call(limit: 10).to_h)
+    assert_equal 1, JSON.parse(@client.call('GET', checkpoint)).fetch('offset')
+    assert_counts(1)
+    assert_equal 1, @client.call('LLEN', "queue:#{@queue}")
+  end
+
+  def test_discovery_rejects_implicit_checkpoint_and_nonpositive_or_noninteger_limits
+    discovery_class = Wurk::Batch::CallbackRecovery::Discovery
+
+    [nil, ''].each do |checkpoint|
+      assert_raises(ArgumentError) { discovery_class.new(pool: @pool, checkpoint: checkpoint) }
+    end
+    scanner = discovery_class.new(pool: @pool, checkpoint: "checkpoint:#{@parent}")
+
+    [0, -1, '1'].each { |limit| assert_raises(ArgumentError) { scanner.call(limit: limit) } }
+  end
+
+  def test_discovery_does_not_overwrite_a_replacement_checkpoint
+    checkpoint = "checkpoint:#{@parent}"
+    initial_page = JSON.generate('cursor' => '0', 'keys' => [@key], 'offset' => 0)
+    replacement = JSON.generate('cursor' => '42', 'keys' => [], 'offset' => 0)
+    client = @client
+    wrapper = Object.new
+    wrapper.define_singleton_method(:call) do |*args|
+      result = client.call(*args)
+      client.call('SET', checkpoint, replacement) if args.take(2) == ['GET', checkpoint]
+      result
+    end
+    pool = Object.new
+    pool.define_singleton_method(:with) { |&block| block.call(wrapper) }
+    scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: pool, checkpoint: checkpoint)
+
+    assert_equal({ visited: 0, recovered: 0 }, scanner.call(limit: 1).to_h)
+    assert_equal replacement, client.call('GET', checkpoint)
+    client.call('SET', checkpoint, initial_page)
+
+    assert_equal({ visited: 0, recovered: 0 }, scanner.call(limit: 1).to_h)
+    assert_equal replacement, client.call('GET', checkpoint)
+  end
+
+  def test_corrupt_admission_witness_is_retained_and_rejected
+    @client.call('HSET', @key, '_wurk_callback_admission', JSON.generate([2, 'unknown-version']))
+    assert_raises(ArgumentError) { @writer.recover(@key) }
+    assert_equal '[2,"unknown-version"]', @client.call('HGET', @key, '_wurk_callback_admission')
+    assert_equal 0, @client.call('LLEN', "queue:#{@queue}")
   end
 
   def test_actual_reaper_reclaims_callback_after_ack_commit_without_repeating_its_body

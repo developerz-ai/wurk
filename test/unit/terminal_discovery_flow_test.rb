@@ -196,6 +196,24 @@ class TerminalDiscoveryFlowTest < TerminalDiscoveryCase
     refute_nil @processor.instance_variable_get(:@terminal_registration)
   end
 
+  def test_receipts_and_cohorts_reject_invalid_authority
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Receipt.parse('{"version":1}') }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Receipt.parse('[2,"bid","jid","generation"]') }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Receipt.parse('[1,"bid","jid",""]') }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Cohort.new(job_class: Class.new) }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Cohort.new(job_class: String, generation_arg: -1) }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Scanner.new(store: @store, limit: 0) }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Store.new(capsule: @capsule, journal: '') }
+    assert_raises(Discovery::InvalidReceipt) { Discovery::Store.new(capsule: @capsule, journal: @due, lease_ms: 0) }
+
+    producer = Discovery::Producer.new(store: @store, cohort: @cohort)
+    malformed = { 'class' => WurkTerminalDiscoveryFixture::ProtocolWorker.name, 'args' => {} }
+    failure = assert_raises(Wurk::JobRetry::TerminalRegistrationFailed) { producer.call(malformed, nil) }
+
+    assert_instance_of Discovery::InvalidReceipt, failure.cause
+    assert_empty @store.due(1)
+  end
+
   def test_requiring_components_does_not_install_them_in_the_global_runtime
     refute(Wurk.configuration.death_handlers.any?(Discovery::Producer))
     refute Wurk.configuration.server_middleware.exists?(Discovery::ReplayGuard)
