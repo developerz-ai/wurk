@@ -19,7 +19,6 @@ module WurkSoak
         reader, writer = IO.pipe
         Parent.registration_gate = [reader, writer]
         pid = super
-        reader.close
         actor = Evidence.lifetime(pid).merge('owner' => "#{Wurk::Component.hostname}:#{pid}:#{Wurk::Component::PROCESS_NONCE}",
                                              'route' => ENV.fetch('REDIS_URL'),
                                              'parent_birth' => Evidence.lifetime.fetch('birth'))
