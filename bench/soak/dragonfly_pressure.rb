@@ -10,7 +10,9 @@ module WurkSoak
     PRESSURE_BYTE_BUDGET = 96 * 1024 * 1024
     PRESSURE_STEPS = { 524_288 => 128, 4096 => 140, 256 => 128 }.freeze
 
-    def with_store_full
+    def with_store_full(on_attempt: nil)
+      window_id = SecureRandom.hex(10)
+      on_attempt&.call(window_id)
       verify_running_owner
       control = client
       limit = control.call('CONFIG', 'GET', 'maxmemory').fetch('maxmemory')
@@ -20,7 +22,8 @@ module WurkSoak
       budget = { writes: 0, bytes: 0 }
       fill_until_refused(control, pressure_keys, budget)
       refill = -> { fill_until_refused(control, pressure_keys, budget) }
-      sampler = PressureSampler.new(control, refill: refill, cap_bytes: PRESSURE_LIMIT, cap_started_at: cap_started)
+      sampler = PressureSampler.new(control, refill:, cap_bytes: PRESSURE_LIMIT, cap_started_at: cap_started,
+                                             window_id:)
       yield sampler
     ensure
       sampler.receipt['cap_observed_seconds'] = monotonic - cap_started if sampler

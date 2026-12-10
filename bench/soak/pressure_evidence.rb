@@ -46,18 +46,20 @@ module WurkSoak
 
     def evaluate(window, identifier)
       samples = window.fetch('samples')
-      duration = window.fetch('requested_seconds')
-      offsets = samples.map { |sample| sample.fetch('finished_offset_seconds') }
-      intervals = offsets.each_cons(2).map { |left, right| [left, right] }
+      bounds = probe_bounds(samples)
+      return window.merge('sampled_refusal_complete' => false) unless bounds
+
+      intervals = bounds.each_cons(2).map { |left, right| [left.first, right.last] }
       gaps = intervals.map { |left, right| right - left }
       sample_start = window.fetch('sample_start_after_cap_seconds')
-      head = sample_start + (offsets.first || duration)
-      tail = window.fetch('cap_observed_seconds') - sample_start - (offsets.last || 0)
-      complete = [window.fetch('id') == identifier, valid_policy?(window), valid_samples?(samples, offsets),
-                  complete_coverage?(samples, window, offsets, gaps)].all?
+      head = sample_start + bounds.first.last
+      tail = window.fetch('cap_observed_seconds') - sample_start - bounds.last.first
+      span = bounds.last.first - bounds.first.last
+      complete = [window.fetch('id') == identifier, valid_policy?(window), valid_samples?(samples, bounds),
+                  complete_coverage?(window, bounds.size, edges: [head, tail], span:, gaps:)].all?
       window.merge('sampled_refusal_complete' => complete, 'between_final_probes_seconds' => intervals,
                    'max_sample_gap_seconds' => gaps.max, 'uncovered_head_seconds' => head,
-                   'probe_span_lower_bound_seconds' => probe_span(samples),
+                   'probe_span_lower_bound_seconds' => span,
                    'uncovered_tail_seconds' => [tail, 0].max,
                    'writable_observations_seconds' => writable_offsets(samples))
     end
@@ -70,34 +72,34 @@ module WurkSoak
        window.fetch('cap_observed_seconds') >= duration, window.fetch('restored') == true].all?
     end
 
-    def complete_coverage?(samples, window, offsets, gaps)
+    def probe_bounds(samples)
+      return if samples.empty?
+
+      bounds = samples.map do |sample|
+        sample.values_at('probe_started_offset_seconds', 'probe_finished_offset_seconds')
+      end
+      bounds if bounds.flatten.all? { |offset| offset.is_a?(Numeric) && offset.finite? && offset >= 0 }
+    end
+
+    def complete_coverage?(window, count, edges:, span:, gaps:)
       duration = window.fetch('requested_seconds')
-      sample_start = window.fetch('sample_start_after_cap_seconds')
-      head = sample_start + (offsets.first || duration)
-      tail = window.fetch('cap_observed_seconds') - sample_start - (offsets.last || 0)
-      [samples.size == (duration / PressureSampler::INTERVAL).ceil + 1, sample_start >= 0,
-       head.between?(0, PressureSampler::MAX_GAP), tail.between?(0, PressureSampler::MAX_GAP),
-       probe_span(samples) >= duration, (gaps.max || Float::INFINITY) <= PressureSampler::MAX_GAP].all?
+      [count == (duration / PressureSampler::INTERVAL).ceil + 1,
+       window.fetch('sample_start_after_cap_seconds') >= 0,
+       edges.all? { |edge| edge.between?(0, PressureSampler::MAX_GAP) },
+       span >= duration, (gaps.max || Float::INFINITY) <= PressureSampler::MAX_GAP].all?
     end
 
-    def valid_samples?(samples, offsets)
-      [offsets.all? { |offset| offset.is_a?(Numeric) && offset.finite? && offset >= 0 },
-       offsets.each_cons(2).all? { |left, right| right >= left },
-       samples.each_with_index.all? { |sample, index| valid_sample?(sample, index, offsets.first || 0) }].all?
-    end
-
-    def valid_sample?(sample, index, first_finished)
-      scheduled = index.zero? ? 0 : first_finished + (index * PressureSampler::INTERVAL)
-      [sample.fetch('final') == 'refused', %w[accepted refused].include?(sample.fetch('initial')),
-       sample.fetch('scheduled_offset_seconds') == scheduled,
-       sample.fetch('observed_offset_seconds') >= sample.fetch('scheduled_offset_seconds'),
-       sample.fetch('finished_offset_seconds') >= sample.fetch('observed_offset_seconds')].all?
-    end
-
-    def probe_span(samples)
-      return 0 if samples.empty?
-
-      samples.last.fetch('observed_offset_seconds') - samples.first.fetch('finished_offset_seconds')
+    def valid_samples?(samples, bounds)
+      first_finished = bounds.first.last
+      bounds.each_cons(2).all? { |left, right| left.last <= right.first } &&
+        samples.zip(bounds).each_with_index.all? do |(sample, (began, ended)), index|
+          scheduled = index.zero? ? 0 : first_finished + (index * PressureSampler::INTERVAL)
+          observed = sample.fetch('observed_offset_seconds')
+          finished = sample.fetch('finished_offset_seconds')
+          sample.fetch('final') == 'refused' && %w[accepted refused].include?(sample.fetch('initial')) &&
+            sample.fetch('scheduled_offset_seconds') == scheduled &&
+            [scheduled, observed, began, ended, finished].each_cons(2).all? { |left, right| left <= right }
+        end
     end
 
     def writable_offsets(samples)

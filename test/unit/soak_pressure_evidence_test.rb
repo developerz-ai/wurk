@@ -14,10 +14,22 @@ class SoakPressureEvidenceTest < Wurk::Test::UnitCase
     assert result.fetch(:sampled_refusal_complete)
     refute result.fetch(:continuous_refusal_proven)
     assert_equal 20, details.fetch('between_final_probes_seconds').size
-    assert_in_delta 1.02, details.fetch('max_sample_gap_seconds')
+    assert_in_delta 1.03, details.fetch('max_sample_gap_seconds')
     assert_empty details.fetch('writable_observations_seconds')
-    assert_in_delta 0.11, details.fetch('uncovered_tail_seconds')
+    assert_in_delta 0.12, details.fetch('uncovered_tail_seconds')
     assert_in_delta 0.07, details.fetch('uncovered_head_seconds')
+  end
+
+  def test_boot_refuses_a_previous_runs_ledger
+    Dir.mktmpdir('pressure-old-ledger') do |dir|
+      path = File.join(dir, 'ledger.tsv')
+      File.write(path, 'previous evidence')
+      runner = WurkSoak::Run.allocate
+      runner.instance_variable_set(:@out, dir)
+
+      assert_raises(Errno::EEXIST) { runner.send(:boot) }
+      assert_equal 'previous evidence', File.read(path)
+    end
   end
 
   def test_cap_duration_without_samples_is_not_refusal_evidence
@@ -50,6 +62,8 @@ class SoakPressureEvidenceTest < Wurk::Test::UnitCase
     data.fetch('samples').drop(10).each do |sample|
       sample['observed_offset_seconds'] += 2.1
       sample['finished_offset_seconds'] += 2.1
+      sample['probe_started_offset_seconds'] += 2.1
+      sample['probe_finished_offset_seconds'] += 2.1
     end
     data['cap_observed_seconds'] = 23
     result = evaluate(data)
@@ -149,7 +163,8 @@ class SoakPressureEvidenceTest < Wurk::Test::UnitCase
       'samples' => (0..20).map do |index|
         scheduled = index.zero? ? 0 : index + 0.02
         { 'scheduled_offset_seconds' => scheduled, 'observed_offset_seconds' => scheduled + 0.01,
-          'finished_offset_seconds' => scheduled + 0.02, 'initial' => 'refused', 'final' => 'refused' }
+          'finished_offset_seconds' => scheduled + 0.02, 'probe_started_offset_seconds' => scheduled + 0.01,
+          'probe_finished_offset_seconds' => scheduled + 0.02, 'initial' => 'refused', 'final' => 'refused' }
       end }
   end
 end

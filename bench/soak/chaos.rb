@@ -122,12 +122,16 @@ module WurkSoak
     def store_full
       started = nil
       pressure = nil
-      @redis.with_store_full do |sampler|
+      window_id = nil
+      on_attempt = lambda do |id|
+        window_id = id
+        Ledger.record('store_pressure_start', id, 'store_full')
+      end
+      Ledger.record('chaos', @redis.port, 'store_full', 20)
+      @redis.with_store_full(on_attempt:) do |sampler|
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-        Ledger.record('chaos', @redis.port, 'store_full', 20)
         if sampler
           pressure = sampler
-          Ledger.record('store_pressure_start', sampler.id, 'store_full')
           sampler.call
         else
           sleep 20
@@ -138,7 +142,7 @@ module WurkSoak
       Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', cap_seconds))
       Ledger.record('store_pressure_end', pressure.id, 'store_full', JSON.generate(pressure.receipt)) if pressure
     ensure
-      record_pressure_failure(pressure, $ERROR_INFO) if pressure && $ERROR_INFO
+      record_pressure_failure(window_id, pressure, $ERROR_INFO) if window_id && $ERROR_INFO
     end
 
     # A rollback is not a generic outage waiver: exact storage differences get
@@ -158,15 +162,17 @@ module WurkSoak
 
     private
 
-    def record_pressure_failure(pressure, error)
+    def record_pressure_failure(window_id, pressure, error)
       causes = []
       while error && causes.size < 8
         causes << { 'class' => error.class.name, 'message' => error.message,
                     'site' => error.backtrace.to_a.find { |line| line.include?('bench/soak/') } }
         error = error.cause
       end
-      failure = pressure.receipt.merge('errors' => causes, 'error_chain_truncated' => !error.nil?)
-      Ledger.record('store_pressure_failed', pressure.id, 'store_full', JSON.generate(failure))
+      failure = (pressure&.receipt || { 'id' => window_id, 'samples' => [] }).merge(
+        'errors' => causes, 'error_chain_truncated' => !error.nil?
+      )
+      Ledger.record('store_pressure_failed', window_id, 'store_full', JSON.generate(failure))
     end
 
     def oldest_child

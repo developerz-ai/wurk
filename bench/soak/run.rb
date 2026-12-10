@@ -98,7 +98,7 @@ module WurkSoak
 
     def boot
       FileUtils.mkdir_p(@out)
-      ENV['SOAK_LEDGER'] = @ledger = File.join(@out, 'ledger.tsv')
+      ENV['SOAK_LEDGER'] = @ledger = Ledger.create(File.join(@out, 'ledger.tsv'))
       rewind = @opts[:chaos].include?('store_rewind')
       server_class = @opts[:backend] == 'dragonfly' ? DragonflyServer : RedisServer
       @redis = server_class.new(dir: File.join(@out, 'redis'),

@@ -84,7 +84,7 @@ module WurkSoak
 
     # Set a limit that rejects new writes without evicting resident jobs.
     # The direct control connection is the process this harness started.
-    def with_store_full
+    def with_store_full(**)
       raise 'owned Redis is not running' unless @pid
 
       control = client

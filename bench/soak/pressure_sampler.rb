@@ -14,11 +14,11 @@ module WurkSoak
 
     attr_reader :id, :receipt
 
-    def initialize(control, refill:, cap_bytes:, cap_started_at:)
+    def initialize(control, refill:, cap_bytes:, cap_started_at:, window_id: SecureRandom.hex(10))
       @control = control
       @refill = refill
       @cap_started_at = cap_started_at
-      @id = SecureRandom.hex(10)
+      @id = window_id
       @receipt = { 'id' => @id, 'cap_bytes' => cap_bytes, 'sample_interval_seconds' => INTERVAL,
                    'max_allowed_gap_seconds' => MAX_GAP, 'continuous_refusal_proven' => false, 'samples' => [] }
     end
@@ -38,7 +38,7 @@ module WurkSoak
         sleep remaining if remaining.positive?
         sample = observe(index, started, scheduled)
         @receipt.fetch('samples') << sample
-        first_finished = sample.fetch('finished_offset_seconds') if index.zero?
+        first_finished = sample.fetch('probe_finished_offset_seconds') if index.zero?
         yield sample if block_given?
         break unless sample.fetch('final') == 'refused'
       end
@@ -51,22 +51,27 @@ module WurkSoak
     def observe(index, started, scheduled)
       key = "soak:pressure:#{@id}:probe:#{index}"
       sample = { 'scheduled_offset_seconds' => scheduled, 'observed_offset_seconds' => monotonic - started }
-      sample['initial'] = probe(key)
+      sample['initial'] = probe(key, started, sample)
       sample['refill'] = @refill.call if sample['initial'] == 'accepted'
-      sample['final'] = sample['initial'] == 'refused' ? 'refused' : probe(key)
+      sample['final'] = sample['initial'] == 'refused' ? 'refused' : probe(key, started, sample)
       sample['finished_offset_seconds'] = monotonic - started
       sample
     rescue BudgetExceeded => e
       sample.merge('final' => 'unproved', 'error' => e.message, 'finished_offset_seconds' => monotonic - started)
     end
 
-    def probe(key)
-      @control.call('SET', key, 'new')
-      'accepted'
-    rescue RedisClient::CommandError => e
-      raise unless e.message.match?(/out of memory|\AOOM/i)
+    def probe(key, started, sample)
+      sample['probe_started_offset_seconds'] = monotonic - started
+      begin
+        @control.call('SET', key, 'new')
+        'accepted'
+      rescue RedisClient::CommandError => e
+        raise unless e.message.match?(/out of memory|\AOOM/i)
 
-      'refused'
+        'refused'
+      ensure
+        sample['probe_finished_offset_seconds'] = monotonic - started
+      end
     ensure
       @control.call('DEL', key)
     end

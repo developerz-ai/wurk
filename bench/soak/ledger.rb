@@ -35,6 +35,11 @@ module WurkSoak
     class << self
       def path = ENV.fetch('SOAK_LEDGER')
 
+      def create(path)
+        File.write(path, '', mode: File::WRONLY | File::CREAT | File::EXCL)
+        path
+      end
+
       def record(event, ident = '-', kind = '-', extra = '-')
         line = "#{event}\t#{format('%.6f', ::Process.clock_gettime(::Process::CLOCK_REALTIME))}\t" \
                "#{::Process.pid}\t#{ident}\t#{kind}\t#{extra}\n"
