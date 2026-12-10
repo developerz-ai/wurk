@@ -10,7 +10,8 @@ class SoakPartitionTest < Wurk::Test::UnitCase
   def setup
     super
     @dir = Dir.mktmpdir('soak-partition')
-    @server = WurkSoak::RedisServer.new(dir: @dir, proxy: true).start
+    @server = WurkSoak::RedisServer.new(dir: @dir, proxy: true)
+    @server.start
     @clients = []
     @readers = []
   end
@@ -60,16 +61,24 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     assert_equal 'PONG', direct.call('PING')
     direct.call('SET', 'control-plane-works', 'yes')
     assert_raises(RedisClient::ConnectionError) { client.call('SET', 'must-not-arrive', 'x') }
-    assert_raises(RedisClient::ConnectionError) { proxied.call('PING') }
+    dropped = @server.proxy_stats.fetch(:dropped_bytes)
+    partition_socket = TCPSocket.new('127.0.0.1', URI.parse(@server.url).port)
+    partition_socket.write("PING\r\n")
+    wait_for { @server.proxy_stats.fetch(:dropped_bytes) > dropped }
+
     assert_nil direct.call('GET', 'must-not-arrive')
     assert_predicate @server.proxy_stats[:dropped_bytes], :positive?
     @server.heal_partition
 
     assert @fault.join(2), 'partition waiter did not finish after healing'
+    assert partition_socket.wait_readable(2), 'partition-era socket stayed open after healing'
+    assert_nil partition_socket.read(1)
     assert_equal 'PONG', client.call('PING')
     assert_equal 'PONG', proxied.call('PING')
     assert_equal 'yes', proxied.call('GET', 'control-plane-works')
     assert_nil direct.call('GET', 'must-not-arrive'), 'discarded commands must not replay after recovery'
+  ensure
+    partition_socket&.close
   end
 
   def test_partition_discards_replies_to_commands_accepted_before_the_fault
@@ -145,7 +154,8 @@ class SoakPartitionTest < Wurk::Test::UnitCase
 
   def test_nonpartition_runs_keep_the_original_direct_connection_path
     @server.stop
-    @server = WurkSoak::RedisServer.new(dir: @dir).start
+    @server = WurkSoak::RedisServer.new(dir: @dir)
+    @server.start
 
     refute_includes WurkSoak::Run.new({}).instance_variable_get(:@opts).fetch(:chaos), 'partition'
     assert_equal @server.control_url, @server.url
