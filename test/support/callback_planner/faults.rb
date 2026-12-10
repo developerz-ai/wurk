@@ -46,3 +46,16 @@ if ENV['PAUSE_PLAN_FINISH'] == '1'
     end
   end)
 end
+if ENV['PAUSE_PLAN_PROPAGATE'] == '1'
+  Wurk::Lua::Loader.singleton_class.prepend(Module.new do
+    def eval_cached(conn, name, keys:, argv:)
+      if name == :batch_kid_done && !@proof_propagation_paused
+        @proof_propagation_paused = true
+        $stdout.puts('PROPAGATE_READY')
+        $stdout.flush
+        raise 'missing controlled propagation release' unless $stdin.gets == "CONTINUE\n"
+      end
+      super
+    end
+  end)
+end

@@ -1,15 +1,20 @@
 # frozen_string_literal: true
 
+require 'securerandom'
 require_relative '../callback_recovery'
 require_relative 'planner'
 
 module Wurk
   class Batch
     class CallbackRecovery
-      # A caller-selected durable checkpoint. SCAN COUNT is advisory; inventory processing is bounded.
+      # A page is immutable within its generation; only the scalar offset advances.
       class Discovery
-        Result = Data.define(:visited, :recovered)
-        State = Data.define(:raw, :page)
+        Result = Data.define(:visited, :recovered, :malformed)
+        State = Data.define(:id, :cursor, :keys, :offset)
+        class InvalidCheckpoint < ArgumentError
+        end
+        PROTOCOL = 'wurk-callback-scan-v1'
+        INVALID = 'WURK invalid callback discovery checkpoint'
 
         def initialize(pool:, checkpoint:)
           unless checkpoint.is_a?(String) && !checkpoint.empty?
@@ -27,7 +32,7 @@ module Wurk
           end
 
           state = load_page(limit)
-          return Result.new(visited: 0, recovered: 0) if state.nil?
+          return Result.new(visited: 0, recovered: 0, malformed: 0) if state.nil?
 
           visit_page(state, limit)
         end
@@ -35,40 +40,71 @@ module Wurk
         private
 
         def load_page(limit)
-          raw = @pool.with { |conn| conn.call('GET', @checkpoint) } || ''
-          page = raw.empty? ? { 'cursor' => '0', 'keys' => [], 'offset' => 0 } : JSON.parse(raw)
-          return State.new(raw: raw, page: page) unless exhausted?(page)
+          state = read_page
+          return state unless exhausted?(state)
 
-          fresh = scan_page(page.fetch('cursor'), limit)
-          encoded = JSON.generate(fresh)
-          State.new(raw: encoded, page: fresh) if checkpoint(raw, encoded)
+          fresh = scan_page(state.cursor, limit)
+          argv = ['install', state.id, state.offset, fresh.id, fresh.cursor, JSON.generate(fresh.keys), fresh.keys.size]
+          fresh if checkpoint(argv) == 1
         end
 
         def scan_page(cursor, limit)
-          reply = @pool.with { |conn| conn.call('SCAN', cursor, 'MATCH', 'b-*', 'TYPE', 'hash', 'COUNT', limit) }
-          { 'cursor' => reply[0], 'keys' => reply[1], 'offset' => 0 }
+          reply = @pool.with do |conn|
+            conn.call('SCAN', cursor, 'MATCH', 'b-*', 'TYPE', 'hash', 'COUNT', limit)
+          end
+          State.new(id: SecureRandom.hex(16), cursor: reply.fetch(0), keys: reply.fetch(1).freeze, offset: 0)
+        end
+
+        def read_page
+          reply = checkpoint(['read'])
+          return State.new(id: '', cursor: '0', keys: [].freeze, offset: 0) if reply.empty?
+
+          parse_page(reply)
+        rescue JSON::ParserError, TypeError
+          raise InvalidCheckpoint, 'invalid callback discovery checkpoint', cause: nil
+        end
+
+        def parse_page(reply)
+          id, cursor, offset, size, encoded = reply
+          keys = JSON.parse(encoded)
+          unless valid_identity?(id, cursor) && valid_keys?(keys, size) && valid_offset?(offset, keys)
+            raise InvalidCheckpoint, 'invalid callback discovery checkpoint'
+          end
+
+          State.new(id: id, cursor: cursor, keys: keys.freeze, offset: offset.to_i)
+        end
+
+        def valid_identity?(page_id, cursor)
+          page_id.is_a?(String) && page_id.match?(/\A[0-9a-f]{32}\z/) && cursor.is_a?(String) &&
+            cursor.match?(/\A(?:0|[1-9][0-9]{0,19})\z/) && cursor.to_i < 2**64
+        end
+
+        def valid_keys?(keys, size)
+          keys.is_a?(Array) && keys.all? { |key| key.is_a?(String) && key.start_with?('b-') } && size == keys.size.to_s
+        end
+
+        def valid_offset?(offset, keys)
+          offset.is_a?(String) && offset.match?(/\A(?:0|[1-9][0-9]*)\z/) && offset.to_i <= keys.size
         end
 
         def visit_page(state, limit)
-          visited = 0
-          recovered = 0
-          while visited < limit && !exhausted?(state.page)
-            recovered += recover_key(current_key(state.page))
-            following = advance(state)
-            break if following.nil?
+          visited = recovered = malformed = 0
+          while visited < limit && !exhausted?(state)
+            begin
+              recovered += recover_key(state.keys.fetch(state.offset))
+            rescue CallbackRecovery::InvalidWitness
+              malformed += 1
+            end
+            break unless checkpoint(['advance', state.id, state.offset]) == 1
 
             visited += 1
-            state = following
+            state = state.with(offset: state.offset + 1)
           end
-          Result.new(visited: visited, recovered: recovered)
+          Result.new(visited: visited, recovered: recovered, malformed: malformed)
         end
 
-        def current_key(page)
-          page.fetch('keys').fetch(page.fetch('offset'))
-        end
-
-        def exhausted?(page)
-          page.fetch('offset') == page.fetch('keys').size
+        def exhausted?(state)
+          state.offset == state.keys.size
         end
 
         def recover_key(key)
@@ -87,17 +123,14 @@ module Wurk
           recovered
         end
 
-        def advance(state)
-          page = state.page.merge('offset' => state.page.fetch('offset') + 1)
-          encoded = JSON.generate(page)
-          State.new(raw: encoded, page: page) if checkpoint(state.raw, encoded)
-        end
-
-        def checkpoint(expected, replacement)
+        def checkpoint(argv)
           @pool.with do |conn|
-            Lua::Loader.eval_cached(conn, :callback_scan_checkpoint, keys: [@checkpoint],
-                                                                     argv: [expected, replacement]) == 1
+            Lua::Loader.eval_cached(conn, :callback_scan_checkpoint, keys: [@checkpoint], argv: argv)
           end
+        rescue RedisClient::CommandError => e
+          raise unless e.message.include?(INVALID)
+
+          raise InvalidCheckpoint, 'invalid callback discovery checkpoint', cause: nil
         end
       end
     end

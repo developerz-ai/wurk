@@ -41,7 +41,8 @@ module Wurk
             outcome = plan_event(event)
             return outcome unless outcome == :ready
           end
-          propagate(@parent) unless @parent.nil? || @parent.empty?
+          return :pending unless propagate_parent?
+
           finish
         end
 
@@ -137,20 +138,44 @@ module Wurk
           end
         end
 
-        def propagate(parent)
+        def propagate_parent?
+          return true if @parent.nil? || @parent.empty?
+
+          pending, live, kids, planner = release_parent_barrier
+          return false if live.nil?
+
+          if planner == 'v1'
+            self.class.new(pool: @pool, client: @client).call(@parent) if live.zero? && kids.zero?
+          else
+            Callbacks.clear_death_on_recovery(@parent)
+            Callbacks.maybe_fire(@parent, pending: pending.to_i, live: live.to_i, kids: kids.to_i)
+          end
+          true
+        end
+
+        def release_parent_barrier
           attempts = 0
           begin
             @pool.with do |conn|
-              Lua::Loader.eval_cached(conn, :batch_kid_done,
-                                      keys: ["b-#{parent}", "b-#{parent}-jids", "b-#{parent}-pkids"], argv: [@bid])
+              Lua::Loader.eval_cached(conn, :batch_kid_done, keys: parent_barrier_keys, argv: parent_barrier_args)
             end
           rescue RedisClient::CommandError => e
             attempts += 1
             raise unless CallbackRecovery.pending?(e) && attempts <= 3
 
-            @publisher.recover("b-#{parent}")
+            @publisher.recover("b-#{@parent}")
             retry
           end
+        end
+
+        def parent_barrier_keys
+          parent = "b-#{@parent}"
+          [parent, "#{parent}-jids", "#{parent}-pkids", @key, "#{@key}-jids", "#{@key}-pkids"]
+        end
+
+        def parent_barrier_args
+          legacy = @pool.equal?(Wurk.redis_pool) ? 'legacy' : ''
+          [@bid, @revision, legacy]
         end
       end
     end

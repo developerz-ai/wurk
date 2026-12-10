@@ -329,20 +329,19 @@ module Wurk
       zadd_past_maxmemory(Keys::DEAD, ::Process.clock_gettime(::Process::CLOCK_REALTIME).to_s, payload)
     end
 
-    def run_death_handlers(job, exception, handlers: inner_config.death_handlers.dup.freeze, cursor: [0],
-                           resuming: false)
+    def run_death_handlers(job, exception, handlers: inner_config.death_handlers.dup.freeze, cursor: [0])
       while cursor[0] < handlers.size
         begin
           handlers.fetch(cursor[0]).call(job, exception)
         rescue TerminalRegistrationFailed => e
           pending = TerminalRegistrationPending.new(job, e) do
-            run_death_handlers(job, exception, handlers: handlers, cursor: cursor, resuming: true)
+            run_death_handlers(job, exception, handlers: handlers, cursor: cursor)
           end
           raise pending, cause: exception
         rescue ::Exception => e # rubocop:disable Lint/RescueException
           # ConnectionPool can enable interrupts inside the outer processor
           # mask. Never turn an interrupted required retry into a completed hook.
-          raise if resuming && e.is_a?(Wurk::Shutdown)
+          raise if e.is_a?(Wurk::Shutdown)
 
           handle_exception(e, context: 'Error calling death handler', job: job)
         end

@@ -8,6 +8,7 @@ module Wurk
     # Explicit held cohort adapter. No middleware, scanner, or protocol metadata is activated here.
     class CallbackRecovery
       Receipt = Data.define(:raw, :queue)
+      class InvalidWitness < ArgumentError; end
 
       def self.pending?(error)
         error.message.include?('WURK callback admission pending ')
@@ -31,10 +32,12 @@ module Wurk
 
         receipt = JSON.parse(raw)
         unless receipt.is_a?(Array) && receipt.size == 5 && receipt[0] == 1 && receipt.drop(1).all?(String)
-          raise ArgumentError, 'invalid durable callback admission witness'
+          raise InvalidWitness, 'invalid durable callback admission witness'
         end
 
         Receipt.new(raw: raw.freeze, queue: receipt[2].freeze)
+      rescue JSON::ParserError
+        raise InvalidWitness, 'invalid durable callback admission witness', cause: nil
       end
       private_class_method :stored_receipt
 

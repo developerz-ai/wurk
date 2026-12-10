@@ -108,9 +108,10 @@ module Wurk
 
         def state(receipt)
           verify_owner!
+          keys = receipt_keys(receipt).values_at(0, 1, 2, 4, 3) + ["#{receipt.batch_key}-failed"]
           redis do |connection|
             Lua::Loader.eval_cached(connection, :terminal_replay,
-                                    keys: receipt_keys(receipt).values_at(0, 1, 2, 4, 3),
+                                    keys: keys,
                                     argv: [receipt.jid, receipt.generation, receipt.member])
           end
         end
@@ -197,17 +198,40 @@ module Wurk
           @cohort = cohort
         end
 
-        def call(_worker, job, _queue)
-          receipt = @cohort.receipt(job)
+        def call(_worker, job, _queue, &)
+          receipt = required_receipt(job)
           return yield unless receipt
 
-          case @store.state(receipt)
-          when 0 then yield
+          case authority_state(receipt)
+          when 0 then with_receipt(job, receipt, &)
           when 1, 2 then raise JobRetry::Skip
-          else raise AuthorityUnavailable, 'terminal generation authority is unavailable'
+          else raise Wurk::Shutdown, 'terminal replay authority unavailable'
           end
-        rescue InvalidReceipt, AuthorityUnavailable, *STORE_ERRORS => e
-          raise JobRetry::TerminalRegistrationFailed, 'terminal replay authority unavailable', cause: e
+        end
+
+        private
+
+        def required_receipt(job)
+          @cohort.receipt(job)
+        rescue InvalidReceipt, IndexError => e
+          raise Wurk::Shutdown, 'invalid terminal replay authority', cause: e
+        end
+
+        def authority_state(receipt)
+          @store.state(receipt)
+        rescue *STORE_ERRORS
+          Thread.handle_interrupt(Wurk::Shutdown => :immediate) { sleep(0.05) }
+          retry
+        rescue InvalidReceipt, AuthorityUnavailable => e
+          raise Wurk::Shutdown, 'terminal replay authority unavailable', cause: e
+        end
+
+        def with_receipt(job, receipt)
+          previous = job.instance_variable_get(:@wurk_terminal_receipt)
+          job.instance_variable_set(:@wurk_terminal_receipt, receipt)
+          yield
+        ensure
+          job.instance_variable_set(:@wurk_terminal_receipt, previous)
         end
       end
 

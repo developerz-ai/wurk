@@ -294,7 +294,9 @@ module Wurk
     BATCH_ACK_PRELUDE = %w[batch_ack_numbers batch_failure_finalize].reduce(BATCH_ACK_GUARD) do |source, helper|
       source + File.read(File.join(LUA_DIR, "helpers/#{helper}.lua"))
     end.freeze
-    BATCH_SUCCESS_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_success_ack.lua'))).freeze
+    BATCH_SUCCESS_FINALIZE = File.read(File.join(LUA_DIR, 'helpers/batch_success_finalize.lua')).freeze
+    BATCH_SUCCESS_ACK = (BATCH_ACK_PRELUDE + BATCH_SUCCESS_FINALIZE +
+                         File.read(File.join(LUA_DIR, 'helpers/batch_success_ack.lua'))).freeze
     BATCH_FAILURE_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_failure_ack.lua'))).freeze
     BATCH_DEATH_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_death_ack.lua'))).freeze
     FILE_SCRIPTS = Dir.glob(File.join(LUA_DIR, '*.lua')).to_h do |path|
@@ -304,6 +306,8 @@ module Wurk
                  File.read(File.join(LUA_DIR, 'helpers/batch_callback_finalize.lua')) + source
       elsif source.include?('wurk_success_ack(')
         source = BATCH_SUCCESS_ACK + source
+      elsif source.include?('wurk_finish_success_ack(')
+        source = BATCH_SUCCESS_FINALIZE + source
       elsif source.include?('wurk_failure_ack(')
         source = BATCH_FAILURE_ACK + source
       elsif source.include?('wurk_death_ack(')

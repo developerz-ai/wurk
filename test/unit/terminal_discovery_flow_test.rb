@@ -193,7 +193,8 @@ class TerminalDiscoveryFlowTest < TerminalDiscoveryCase
     assert_nil value(@body)
     assert_equal 1, length(private_queue)
     assert_equal('none', @pool.with { |connection| connection.call('TYPE', @due) })
-    refute_nil @processor.instance_variable_get(:@terminal_registration)
+    assert_nil @processor.instance_variable_get(:@terminal_registration)
+    assert_nil value(@before), 'missing run authority must not be registered as a job death'
   end
 
   def test_receipts_and_cohorts_reject_invalid_authority

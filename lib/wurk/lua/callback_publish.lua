@@ -17,8 +17,9 @@ end
 -- An accepted admission remains replayable; only fresh planner admissions require current authority.
 if ARGV[5] then
   if ARGV[5] ~= 'planner-v1' then error('unsupported callback admission requirement') end
-  if redis.call('HGET', KEYS[1], '_wurk_callback_planner') ~= 'v1' or
-     redis.call('HGET', KEYS[1], 'death') == '1' then
+  -- The child's notifications are existing work. The parent's death only
+  -- suppresses that batch's own success plan at its drain boundary.
+  if redis.call('HGET', KEYS[1], '_wurk_callback_planner') ~= 'v1' then
     error('callback parent planner authority unavailable')
   end
 end

@@ -126,12 +126,17 @@ module Wurk
 
     # BATCH_ACK_SUCCESS for `jid`, as Integers: [removed, pending, live, kids].
     # The last three are the fire-gate inputs `Callbacks.maybe_fire` takes.
-    def self.ack_success(conn, bid, jid)
+    def self.ack_success(conn, bid, jid, generation: nil)
+      unless generation.nil? || (generation.is_a?(String) && !generation.empty?)
+        raise ArgumentError, 'success generation must be a nonempty string'
+      end
+
       attempts = 0
       begin
+        keys = ["b-#{bid}", "b-#{bid}-jids", "b-#{bid}-failed", "b-#{bid}-pkids", "b-#{bid}-delivery-tokens"]
+        argv = generation ? [jid, generation] : [jid]
         Wurk::Lua::Loader.eval_cached(
-          conn, :batch_ack_success,
-          keys: ["b-#{bid}", "b-#{bid}-jids", "b-#{bid}-failed", "b-#{bid}-pkids"], argv: [jid]
+          conn, :batch_ack_success, keys: keys, argv: argv
         ).map(&:to_i)
       rescue RedisClient::CommandError => e
         attempts += 1
@@ -467,7 +472,13 @@ module Wurk
       return if @flushed_once
 
       now = ::Process.clock_gettime(::Process::CLOCK_REALTIME)
-      Wurk.redis { |conn| conn.pipelined { |pipe| pipelined_first_flush(pipe, now) } }
+      Wurk.redis do |conn|
+        if current_parent_bid
+          link_to_parent(conn, now)
+        else
+          conn.pipelined { |pipe| pipelined_first_flush(pipe, now) }
+        end
+      end
       @parent_bid = current_parent_bid
       @flushed_once = true
       # Pro statsd metric (spec §9.3); no-op without a dogstatsd client.
@@ -484,7 +495,6 @@ module Wurk
       pipe.call('ZADD', 'batches', now.to_s, @bid)
       Batch.trim_index(pipe, 'batches')
       @tags.each { |t| index_tag(pipe, "tags:#{t}") }
-      link_to_parent(pipe) if current_parent_bid
     end
 
     # The reverse index is shared by every batch carrying the tag, so it must
@@ -526,11 +536,14 @@ module Wurk
     # their clock. TTL is the default, not this batch's `@expires_in`: the keys
     # belong to the *parent*, and NX means the first link sets the retention for
     # every sibling that follows.
-    def link_to_parent(pipe)
+    def link_to_parent(conn, now)
       parent_key = "b-#{current_parent_bid}"
-      Wurk::Lua::Loader.eval_with_source(pipe, :batch_link_child,
-                                         keys: [parent_key, "#{parent_key}-kids", "#{parent_key}-pkids"],
-                                         argv: [@bid, DEFAULT_EXPIRY_SECONDS])
+      keys = [parent_key, "#{parent_key}-kids", "#{parent_key}-pkids", "b-#{@bid}", 'batches']
+      keys.concat(@tags.map { |tag| "tags:#{tag}" })
+      score, rank = Batch.trim_bounds
+      argv = [@bid, DEFAULT_EXPIRY_SECONDS, @expires_in, now.to_s, score, rank]
+      argv.concat(first_flush_hash(now).flatten)
+      Wurk::Lua::Loader.eval_with_source(conn, :batch_link_child, keys: keys, argv: argv)
     end
 
     # Read after the buffer flushed, so `total` reflects everything the block

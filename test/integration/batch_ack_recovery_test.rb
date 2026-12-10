@@ -176,8 +176,10 @@ class BatchAckRecoveryTest < Wurk::Test::UnitCase
       conn.call('HSET', @base, 'death', 1, '_wurk_death_ack', @jid,
                 '_wurk_death_ack_expiry', 60, '_wurk_death_ack_first', 1)
       source = Wurk::Lua::SCRIPTS.fetch(:batch_ack_complete)
-      source = source.sub("    redis.call('HSET', batch, 'death'",
-                          "    error('second commit unavailable')\n    redis.call('HSET', batch, 'death'")
+      marker = "    redis.call('HSET', batch, unpack(fields))"
+
+      assert_includes source, marker
+      source = source.sub(marker, "    error('second commit unavailable')\n#{marker}")
 
       error = assert_raises(RedisClient::CommandError) { conn.call('EVAL', source, 5, *keys, other, 60) }
       assert_match(/second commit unavailable/, error.message)

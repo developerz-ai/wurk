@@ -273,16 +273,16 @@ class TerminalRegistrationHoldTest < Wurk::Test::UnitCase
 
     assert ready.wait_readable(5), 'processor never reached its registration retry'
     assert_equal '.', ready.read(1)
-    @pool.with { |connection| connection.call('DEL', @journal) }
     @processor.kill(false)
     release << true
 
     assert @processor.thread.join(5), 'processor did not finish its protected bookkeeping frame'
 
-    assert_equal(1, @pool.with { |connection| connection.call('ZCARD', @journal) })
-    assert_equal 0, length(private_queue)
+    assert_equal('string', @pool.with { |connection| connection.call('TYPE', @journal) })
+    assert_equal 1, length(private_queue)
     assert_equal '1', value(@body)
     assert_equal '1', value(@before)
+    assert_nil value(@after)
   ensure
     release << true if release
     if @processor.thread

@@ -16,7 +16,7 @@
     []
     end
 - entry: 'Batch `b-<bid>-failinfo` is not written or imported'
-  anchor: 'lib/wurk/batch/server_middleware.rb#L127-L136'
+  anchor: 'lib/wurk/batch/server_middleware.rb#L137-L146'
   fragment: |-
     keys: ["b-#{bid}", "b-#{bid}-failed"],
     argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
@@ -36,11 +36,11 @@
   fragment: |-
     KEY_SUFFIXES = %w[jids failed died complete success death notify cbsucc kids pkids tags].freeze
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L469-L496'
+  anchor: 'lib/wurk/batch.rb#L470-L497'
   fragment: |-
     @tags.each { |t| index_tag(pipe, "tags:#{t}") }
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L579-L582'
+  anchor: 'lib/wurk/batch.rb#L592-L595'
   fragment: |-
     data = fetch_hash
     load_meta(data)
@@ -86,7 +86,7 @@
     # (sharded batches in Pro 8) inspect the first character.
     BID_BYTES = 10
 - entry: 'Batch IDs are random; the legacy global `BID` counter is unused'
-  anchor: 'lib/wurk/batch.rb#L181-L183'
+  anchor: 'lib/wurk/batch.rb#L186-L188'
   fragment: |-
     def initialize(bid = nil)
     @bid              = bid || SecureRandom.urlsafe_base64(BID_BYTES)

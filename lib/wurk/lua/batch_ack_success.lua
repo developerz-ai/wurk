@@ -19,10 +19,17 @@
 -- KEYS = [b-<bid>, b-<bid>-jids, b-<bid>-failed, b-<bid>-pkids]
 -- ARGV = [jid]
 -- Returns [removed (1/0), pending, live_jids, pending_kids].
+if ARGV[2] then
+  if KEYS[5] ~= KEYS[1] .. '-delivery-tokens' or
+     redis.call('HGET', KEYS[1], '_wurk_ack_protocol') ~= 'success-v1' or
+     redis.call('HGET', KEYS[5], ARGV[1]) ~= ARGV[2] then
+    return redis.error_reply('WURK success delivery generation changed')
+  end
+end
 if redis.call("exists", KEYS[1]) == 0 then
   return { redis.call("srem", KEYS[2], ARGV[1]), 0, -1, -1 }
 end
-local recovery = wurk_success_ack(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1])
+local recovery = wurk_success_ack(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1], ARGV[2], KEYS[5])
 if recovery then return recovery end
 if redis.call("srem", KEYS[3], ARGV[1]) == 1 then
   redis.call("hincrby", KEYS[1], "failures", -1)

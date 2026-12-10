@@ -21,4 +21,4 @@ end
 pool = Wurk.configuration.redis_pool
 scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: pool, checkpoint: key)
 result = scanner.call(limit: Integer(limit))
-puts JSON.generate(pid: Process.pid, visited: result.visited, recovered: result.recovered)
+puts JSON.generate(pid: Process.pid, visited: result.visited, recovered: result.recovered, malformed: result.malformed)
