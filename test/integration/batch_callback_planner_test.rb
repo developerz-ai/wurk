@@ -136,6 +136,10 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
     end
   end
 
+  def self.refuse_shape(job, mode)
+    job['args'].pop if mode == 'shape'
+  end
+
   def refused_middleware(mode)
     Class.new do
       define_method(:call) do |_worker, job, _queue, _pool, &block|
@@ -145,6 +149,7 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
         job['track'] = true if mode == 'track'
         job['bid'] = 'unowned-parent' if mode == 'parent'
         job['class'] = 'PlannerProofBody' if mode == 'class'
+        BatchCallbackPlannerTest.refuse_shape(job, mode)
         job['jid'] = 'a' * 24 if mode == 'jid'
         job['args'][0] = 'foreign-source' if mode == 'source'
         job['args'][1] = 'UnownedCallback' if mode == 'target'
@@ -155,7 +160,7 @@ class BatchCallbackPlannerTest < Wurk::Test::UnitCase
   end
 
   def test_unsupported_preparation_retains_intent_and_never_publishes
-    %w[halt schedule track parent class jid source target event].each do |mode|
+    %w[halt schedule track parent class shape jid source target event].each do |mode|
       seed
       actor('perform', 'SKIP_CALLBACK_FIRE' => '1')
       chain = Wurk.configuration.client_middleware.dup
