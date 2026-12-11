@@ -7,6 +7,10 @@ require_relative '../../bench/soak/chaos'
 require_relative '../../bench/soak/run'
 
 class SoakPartitionTest < Wurk::Test::UnitCase
+  # Healthy round trips need a bounded but generous deadline: the 50 ms window
+  # belongs to injected-fault assertions, which pass their own explicit timeouts.
+  HEALTHY_TIMEOUT = 2
+
   def setup
     super
     @dir = Dir.mktmpdir('soak-partition')
@@ -52,9 +56,10 @@ class SoakPartitionTest < Wurk::Test::UnitCase
   end
 
   def test_partition_blackholes_existing_and_new_connections_but_not_the_control_plane
-    client = proxied(timeout: 0.5)
+    client = proxied
 
     assert_equal 'PONG', client.call('PING')
+    client.timeout = 0.5
     @fault = Thread.new { @server.partition_for(5) }
     wait_for { @server.proxy_stats[:partitioned] }
 
@@ -74,6 +79,8 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     assert @fault.join(2), 'partition waiter did not finish after healing'
     assert partition_socket.wait_readable(2), 'partition-era socket stayed open after healing'
     assert_nil partition_socket.read(1)
+    client.timeout = HEALTHY_TIMEOUT
+
     assert_equal 'PONG', client.call('PING')
     assert_equal 'PONG', proxied(timeout: 1).call('PING')
     assert_equal 'yes', proxied(timeout: 1).call('GET', 'control-plane-works')
@@ -84,8 +91,12 @@ class SoakPartitionTest < Wurk::Test::UnitCase
   end
 
   def test_partition_discards_replies_to_commands_accepted_before_the_fault
-    client = proxied
+    # blocking_call's effective deadline is its timeout plus read_timeout; keep
+    # it inside the reader's 2s join bound.
+    client = proxied(timeout: 0.05)
+    client.timeout = HEALTHY_TIMEOUT
     client.call('PING')
+    client.timeout = 0.05
     outcome = Queue.new
     @readers << Thread.new do
       outcome << client.blocking_call(1, 'BLPOP', 'accepted-before-fault', 0)
@@ -154,6 +165,17 @@ class SoakPartitionTest < Wurk::Test::UnitCase
     @server.stop
   end
 
+  def test_healthy_proxy_default_timeout_is_bounded_above_the_fault_window
+    client = proxied
+
+    assert_operator client.read_timeout, :>=, 1
+    assert_operator client.write_timeout, :>=, 1
+    assert_operator client.connect_timeout, :>=, 1
+    assert_operator client.read_timeout, :<=, 2
+    assert_operator client.write_timeout, :<=, 2
+    assert_operator client.connect_timeout, :<=, 2
+  end
+
   def test_nonpartition_runs_keep_the_original_direct_connection_path
     @server.stop
     @server = WurkSoak::RedisServer.new(dir: @dir)
@@ -218,7 +240,7 @@ class SoakPartitionTest < Wurk::Test::UnitCase
 
   private
 
-  def proxied(timeout: 0.05)
+  def proxied(timeout: HEALTHY_TIMEOUT)
     client = RedisClient.config(url: @server.url, timeout:, reconnect_attempts: 0).new_client
     @clients << client
     client
