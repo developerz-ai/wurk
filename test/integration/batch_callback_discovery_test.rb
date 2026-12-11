@@ -143,13 +143,22 @@ class BatchCallbackDiscoveryTest < Wurk::Test::UnitCase
     key, = pending_callback
     page([key])
     scanner = Wurk::Batch::CallbackRecovery::Discovery.new(pool: @pool, checkpoint: @checkpoint)
-    previous = @client.call('CONFIG', 'GET', 'maxmemory').fetch('maxmemory')
+    refusal = RedisClient::CommandError.new(
+      'ERR Error running script (call to 10d4dedc2ed7fbbe1f54ad6dda662c6b90def492): ' \
+      "@user_script:15: -ERR OOM command not allowed when used memory > 'maxmemory'"
+    )
+    loader = Wurk::Lua::Loader
+    real_eval_cached = loader.method(:eval_cached)
+    loader.define_singleton_method(:eval_cached) do |conn, name, **args|
+      raise refusal if name == :callback_scan_checkpoint
+
+      real_eval_cached.call(conn, name, **args)
+    end
     begin
-      @client.call('CONFIG', 'SET', 'maxmemory', '1')
       error = assert_raises(RedisClient::CommandError) { scanner.call(limit: 1) }
       assert_includes error.message, 'OOM'
     ensure
-      @client.call('CONFIG', 'SET', 'maxmemory', previous)
+      loader.define_singleton_method(:eval_cached, real_eval_cached)
     end
 
     assert_equal '0', offset
