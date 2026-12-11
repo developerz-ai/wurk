@@ -4,6 +4,10 @@ All notable changes to Wurk are recorded here. Format: [Keep a Changelog](https:
 
 Each release's notes live in their own file under [`docs/changelog/`](docs/changelog/); this page is the index, newest first. Not released yet: [`docs/changelog/unreleased.md`](docs/changelog/unreleased.md) ([diff since the last release][Unreleased]). A pull request with a user-visible change adds its line there.
 
+## [1.25.1] - 2026-12-10
+
+Unique jobs release enqueue claims when dispatch proves no job was written. [Release notes](docs/changelog/1.25.1.md).
+
 ## [1.25.0] - 2026-12-10
 
 Native cron responds to leadership changes, and Sentry attributes wrapped jobs without duplicate Rails capture. [Release notes](docs/changelog/1.25.0.md).
@@ -212,7 +216,8 @@ Releases publish to RubyGems through GitHub Actions OIDC trusted publishing, and
 
 First public (pre-1.0) release. [Release notes](docs/changelog/0.0.1.md).
 
-[Unreleased]: https://github.com/developerz-ai/wurk/compare/v1.25.0...HEAD
+[Unreleased]: https://github.com/developerz-ai/wurk/compare/v1.25.1...HEAD
+[1.25.1]: https://github.com/developerz-ai/wurk/compare/v1.25.0...v1.25.1
 [1.25.0]: https://github.com/developerz-ai/wurk/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/developerz-ai/wurk/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/developerz-ai/wurk/compare/v1.22.0...v1.23.0
