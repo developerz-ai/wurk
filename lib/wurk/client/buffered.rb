@@ -964,7 +964,9 @@ module Wurk
           super
         end
 
-        def push_prepared(payloads)
+        def push_prepared(payloads, enqueue: nil)
+          return super if enqueue
+
           Buffered.drain!(self) unless Buffered.unbuffered?
           super
         end

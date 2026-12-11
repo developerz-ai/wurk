@@ -75,8 +75,10 @@ module Wurk
         return yield unless bid
 
         jid = job['jid']
-        run(bid, jid, &) if job['class'] == CALLBACK_JOB || !invalidated?(bid)
-        ack_success(bid, jid)
+        completed = job['class'] == CALLBACK_JOB &&
+                    redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", "_wurk_cb_done:#{jid}") } == '1'
+        run(bid, jid, &) unless completed || (job['class'] != CALLBACK_JOB && invalidated?(bid))
+        ack_success(bid, jid, **success_authority(job, bid, jid))
       end
 
       private
@@ -105,9 +107,19 @@ module Wurk
       # the fire. It still goes through the gate with the batch's current
       # state: if the batch is drained, the dead run's fire may never have
       # happened, and the callback markers absorb it if it did.
-      def ack_success(bid, jid)
+      def success_authority(job, bid, jid)
+        receipt = job.instance_variable_get(:@wurk_terminal_receipt)
+        return {} unless receipt
+        unless receipt.is_a?(TerminalDiscovery::Receipt) && receipt.bid == bid && receipt.jid == jid
+          raise ArgumentError, 'terminal success receipt names another delivery'
+        end
+
+        { generation: receipt.generation }
+      end
+
+      def ack_success(bid, jid, **authority)
         _removed, pending, live, kids = Callbacks.retrying(outage_budget: Callbacks::STORE_OUTAGE_BUDGET) do
-          redis_pool.with { |conn| Batch.ack_success(conn, bid, jid) }
+          redis_pool.with { |conn| Batch.ack_success(conn, bid, jid, **authority) }
         end
         fire(bid, pending, live, kids)
       end
@@ -134,6 +146,9 @@ module Wurk
             argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
           )
         end
+      rescue ::RedisClient::Error, ::ConnectionPool::TimeoutError => e
+        # JobRetry still needs the original exception for retry and death policy.
+        error_config.handle_exception(e, { context: "batch #{bid}: recording failed job", bid: bid, jid: jid })
       end
     end
   end

@@ -287,10 +287,37 @@ module Wurk
     # other per-feature scripts — live in `lib/wurk/lua/*.lua`, one script per
     # file. Loaded at boot, the file's basename (minus `.lua`) becomes the
     # SCRIPTS key as a symbol. Separate files keep each script diffable on its
-    # own and self-contained for the `redis-cli --eval` debug workflow.
+    # own. Recovery consumers prepend the shared helper; use SCRIPTS for their executable source.
     LUA_DIR = File.expand_path('lua', __dir__)
+    BATCH_ACK_GUARD = (File.read(File.join(LUA_DIR, 'helpers/batch_callback_admission.lua')) +
+                       File.read(File.join(LUA_DIR, 'helpers/batch_ack_guard.lua'))).freeze
+    BATCH_ACK_PRELUDE = %w[batch_ack_numbers batch_failure_finalize].reduce(BATCH_ACK_GUARD) do |source, helper|
+      source + File.read(File.join(LUA_DIR, "helpers/#{helper}.lua"))
+    end.freeze
+    BATCH_SUCCESS_FINALIZE = File.read(File.join(LUA_DIR, 'helpers/batch_success_finalize.lua')).freeze
+    BATCH_SUCCESS_ACK = (BATCH_ACK_PRELUDE + BATCH_SUCCESS_FINALIZE +
+                         File.read(File.join(LUA_DIR, 'helpers/batch_success_ack.lua'))).freeze
+    BATCH_FAILURE_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_failure_ack.lua'))).freeze
+    BATCH_DEATH_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_death_ack.lua'))).freeze
     FILE_SCRIPTS = Dir.glob(File.join(LUA_DIR, '*.lua')).to_h do |path|
-      [File.basename(path, '.lua').to_sym, File.read(path)]
+      source = File.read(path)
+      if source.include?('wurk_finish_callback_admission(')
+        source = BATCH_ACK_GUARD + File.read(File.join(LUA_DIR, 'helpers/batch_ack_numbers.lua')) +
+                 File.read(File.join(LUA_DIR, 'helpers/batch_callback_finalize.lua')) + source
+      elsif source.include?('wurk_success_ack(')
+        source = BATCH_SUCCESS_ACK + source
+      elsif source.include?('wurk_finish_success_ack(')
+        source = BATCH_SUCCESS_FINALIZE + source
+      elsif source.include?('wurk_failure_ack(')
+        source = BATCH_FAILURE_ACK + source
+      elsif source.include?('wurk_death_ack(')
+        source = BATCH_DEATH_ACK + source
+      elsif source.include?('wurk_increment_count(')
+        source = BATCH_ACK_GUARD + File.read(File.join(LUA_DIR, 'helpers/batch_ack_numbers.lua')) + source
+      elsif source.include?('wurk_assert_no_ack_witness(') || source.include?('wurk_finish_callback_admission(')
+        source = BATCH_ACK_GUARD + source
+      end
+      [File.basename(path, '.lua').to_sym, source]
     end.freeze
 
     SCRIPTS = {

@@ -10,6 +10,8 @@
 -- KEYS = [b-<bid>, b-<bid>-failed]
 -- ARGV = [jid, expiry_seconds]
 -- Returns 1.
+local recovered = wurk_failure_ack(KEYS[1], KEYS[2], ARGV[1], ARGV[2])
+if recovered then return recovered end
 if redis.call("sadd", KEYS[2], ARGV[1]) == 1 then
   redis.call("hincrby", KEYS[1], "failures", 1)
 end

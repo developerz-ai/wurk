@@ -53,6 +53,11 @@ if not expiry then
   return { -1, {}, {} }
 end
 
+for i = FIRST_DEP_ARG, #ARGV do
+  local k = FIRST_DEP_KEY + (i - FIRST_DEP_ARG) * 4
+  wurk_assert_no_ack_witness(KEYS[k + 1])
+end
+
 local state = redis.call('HGET', node_key, 'state')
 -- `dead` as well as `enqueued`: a job retried out of the morgue to success
 -- fires `:success` on a batch whose death mark BATCH_PUSH already cleared, and
