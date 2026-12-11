@@ -20,7 +20,7 @@ class ClientUniqueEnqueueFailureTest < Wurk::Test::UnitCase
 
   # Interrupt the actual transport before redis-client reads any enqueue reply.
   class PreAckReplyLoss < RedisClient::RubyConnection
-    def write_multi(commands)
+    def write_multi(commands, *)
       super
       queue = commands.find { |command| command.first == 'LPUSH' }&.fetch(1)
       return unless queue
