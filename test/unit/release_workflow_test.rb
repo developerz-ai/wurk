@@ -82,6 +82,20 @@ class ReleaseWorkflowTest < Minitest::Test
   # `release.yml`. RubyGems matches that against the token's job_workflow_ref, which
   # names the file DEFINING the job. A `gem push` moved to a called workflow would
   # present the callee's filename and be refused, after the release is underway.
+  # The suite spawns private redis-server processes (bench/soak, the zero-loss
+  # test). Without the binary the gate errors on ENOENT after the version bump
+  # merged, which is how the 1.25.1 run went red.
+  def test_build_installs_redis_server_before_the_release_gate
+    build = jobs.fetch('build')
+    runs = build.fetch('steps').map { |step| step['run'].to_s }
+    install = runs.index { |run| run.include?('install -m 0755') && run.include?('/usr/local/bin/redis-server') }
+    gate = runs.index { |run| run.include?('rake release:check') }
+
+    refute_nil install, '`build` must install the redis-server binary the suite spawns'
+    assert_operator install, :<, gate
+    assert_equal '1', build.dig('env', 'WURK_REQUIRE_REDIS_SERVER')
+  end
+
   def test_gem_push_is_defined_in_release_yml_itself
     publish = jobs.fetch('publish')
 
