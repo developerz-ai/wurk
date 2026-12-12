@@ -4,9 +4,9 @@ All notable changes to Wurk are recorded here. Format: [Keep a Changelog](https:
 
 Each release's notes live in their own file under [`docs/changelog/`](docs/changelog/); this page is the index, newest first. Not released yet: [`docs/changelog/unreleased.md`](docs/changelog/unreleased.md) ([diff since the last release][Unreleased]). A pull request with a user-visible change adds its line there.
 
-## [1.25.1] - 2026-12-10
+## [1.25.1] - 2026-12-12
 
-Unique jobs release enqueue claims when dispatch proves no job was written. [Release notes](docs/changelog/1.25.1.md).
+Unique jobs release enqueue claims when dispatch proves no job was written, the scheduler promotes due jobs on Redis server time, and batch failure and death bookkeeping holds when a Redis write fails or races. [Release notes](docs/changelog/1.25.1.md).
 
 ## [1.25.0] - 2026-12-10
 
