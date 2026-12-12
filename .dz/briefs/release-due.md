@@ -62,7 +62,7 @@ git log --format='%h %cI %s' "$last"..origin/main -- ':(glob)lib/**/*.rb' ':(glo
 
 - **Tag listing.** Completeness comes from pagination (`--paginate`), never a page size.
 - **Baseline.** The peeled commit must carry the version's dated `## [<version>] - <date>` heading, dated with its committer date, absent at its first parent — the commit introduced it.
-- **Release state.** Zero assets is the gem-less marker, not proof no gem shipped: `release.yml` pushes the gem before it uploads the asset. The release-deletion runbook (RELEASE.md:222-236) applies only once the RubyGems probe confirms the version was never published. A Release carrying the `.gem` is real, whoever authored it.
+- **Release state.** Zero assets is the gem-less marker, not proof no gem shipped: `release.yml` pushes the gem before it uploads the asset. The release-deletion runbook (RELEASE.md:223-237) applies only once the RubyGems probe confirms the version was never published. A Release carrying the `.gem` is real, whoever authored it.
 - **Window.** The pathspec names the sources whose change reaches the gem: `lib/**` (Ruby, Lua, ERB view partials), `app/**`, `config/**`, `exe/*`, `wurk.gemspec`, and the dashboard sources behind `vendor/assets/dashboard/**/*` — `frontend/src/**`, `frontend/index.html`, `frontend/public/**`, `frontend/package.json`, `frontend/bun.lock`. The gem ships the built dashboard, not the sources; prose, tests, CI, benchmarks ship nothing.
 
 | Window | Do |

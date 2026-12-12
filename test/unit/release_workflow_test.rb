@@ -82,6 +82,22 @@ class ReleaseWorkflowTest < Minitest::Test
   # `release.yml`. RubyGems matches that against the token's job_workflow_ref, which
   # names the file DEFINING the job. A `gem push` moved to a called workflow would
   # present the callee's filename and be refused, after the release is underway.
+  # The suite spawns private redis-server processes (bench/soak, the zero-loss
+  # test). Without the binary the gate errors on ENOENT after the version bump
+  # merged, which is how the 1.25.1 run went red. The step must be the one
+  # test.yml executes on every PR, so PR CI proves the commands that run here.
+  def test_build_installs_redis_server_before_the_release_gate
+    build = jobs.fetch('build')
+    steps = build.fetch('steps')
+    install = steps.index { |step| step['name'] == 'install redis-server binary' }
+    gate = steps.index { |step| step['run'].to_s.include?('rake release:check') }
+
+    refute_nil install, '`build` must install the redis-server binary the suite spawns'
+    assert_operator install, :<, gate
+    assert_equal pr_ci_redis_install, steps.fetch(install).fetch('run')
+    assert_equal '1', build.dig('env', 'WURK_REQUIRE_REDIS_SERVER')
+  end
+
   def test_gem_push_is_defined_in_release_yml_itself
     publish = jobs.fetch('publish')
 
@@ -342,6 +358,16 @@ class ReleaseWorkflowTest < Minitest::Test
   end
 
   private
+
+  def pr_ci_redis_install
+    test_yml = YAML.safe_load_file(File.join(ROOT, '.github', 'workflows', 'test.yml'), aliases: true)
+    runs = test_yml.fetch('jobs').values.flat_map { |job| job.fetch('steps', []) }
+                   .select { |step| step['name'] == 'install redis-server binary' }
+                   .map { |step| step.fetch('run') }.uniq
+
+    assert_equal 1, runs.size, 'test.yml installs redis-server one way'
+    runs.first
+  end
 
   def workflow = @workflow ||= YAML.load_file(RELEASE_YML)
   def jobs = workflow.fetch('jobs')

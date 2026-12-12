@@ -203,6 +203,7 @@ jobs:
           --health-start-period 1s
     env:
       REDIS_URL: redis://localhost:6379/0
+      WURK_REQUIRE_REDIS_SERVER: "1"
       VERSION: ${{ needs.preflight.outputs.version }}
       # Read by ReleaseHelpers.tag_matches_version! inside `rake release:check`.
       WURK_RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
@@ -231,6 +232,16 @@ jobs:
           cd test/dummy
           bundle install
           bin/rails db:prepare
+
+      # The suite's soak harness tests (bench/soak) and scheduled_zero_loss_test
+      # spawn private redis-server processes, so the gate needs the binary as
+      # test.yml's job does. Without it the 1.25.1 run went red on ENOENT before
+      # the push. From the image the service already pulled, not apt (PR #918).
+      - name: install redis-server binary
+        run: |
+          docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
+          sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
+          redis-server --version
 
       # Gate: derived tag ↔ Wurk::VERSION, dashboard bundle + manifest present,
       # changelog notes + index entry exist, clean tree, tests green.
