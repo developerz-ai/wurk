@@ -10,6 +10,8 @@
 -- Returns the parent's [pending, live_jids, pending_kids]; live = -1 when
 -- there is no parent to re-evaluate.
 local n = tonumber(ARGV[2])
+wurk_assert_no_ack_witness(KEYS[1])
+if ARGV[3] == "1" then wurk_assert_no_ack_witness(KEYS[n + 3]) end
 redis.call("unlink", unpack(KEYS, 1, n))
 redis.call("zrem", KEYS[n + 1], ARGV[1])
 redis.call("zrem", KEYS[n + 2], ARGV[1])

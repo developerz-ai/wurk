@@ -72,6 +72,7 @@ module Wurk
       @interrupted = false
       @performed = false
       @job = nil
+      @terminal_registration = nil
       @thread = nil
       @reloader = resolve_reloader(capsule.config[:reloader])
       @job_logger = (capsule.config[:job_logger] || JobLogger).new(capsule.config)
@@ -117,6 +118,8 @@ module Wurk
     # Single iteration: fetch one UoW, process it. Public so tests can drive
     # the loop step-by-step without spawning a thread.
     def process_one
+      return retry_terminal_registration if @terminal_registration
+
       FinishedJobCleanup.drain
       @job = fetch
       process(@job) if @job
@@ -251,6 +254,7 @@ module Wurk
     # `respond_to?` because a config[:fetch_class] fetcher need not defer, and
     # the capsule has no fetcher at all if the launcher died before prepare!.
     def flush_acks
+      finish_terminal_registration
       FinishedJobCleanup.give_up
       fetcher = @capsule.fetcher
       fetcher.flush_pending_acks if fetcher.respond_to?(:flush_pending_acks)
@@ -279,12 +283,12 @@ module Wurk
       @performed = false
       Thread.handle_interrupt(IGNORE_SHUTDOWN_INTERRUPTS) { process_deferred(uow) }
     ensure
-      uow.release_claim if uow.respond_to?(:release_claim)
+      held = @terminal_registration && @terminal_registration.last.equal?(uow)
+      uow.release_claim if !held && uow.respond_to?(:release_claim)
     end
 
     def process_deferred(uow)
       jobstr = uow.job
-      queue  = uow.queue_name
 
       ack = false
       begin
@@ -293,7 +297,7 @@ module Wurk
         # #parse_or_kill: one cleanup path, so the slot is released exactly once
         # on that exit as on every other.
         job_hash = parse_or_kill(jobstr)
-        run_job(uow, job_hash, queue, jobstr) if job_hash
+        run_job(uow, job_hash, uow.queue_name, jobstr) if job_hash
         ack = !cut_short?
       rescue Wurk::JobRetry::Skip
         # A middleware booked the outcome itself (Limiter::Rescheduled, the
@@ -301,7 +305,7 @@ module Wurk
         # failure, so nothing to report.
         ack = true
       rescue Wurk::JobRetry::Handled => e
-        ack = true
+        ack = !hold_terminal_registration?(e, uow)
         report_job_failure(e, job_hash)
       rescue Wurk::Shutdown
         # Don't ack — UoW stays in private list and is reclaimed on reboot.
@@ -323,11 +327,51 @@ module Wurk
         # paths that deliberately do not ACK — the shutdown and the requeue,
         # whose payload goes back to the queue for someone else to run —
         # release by themselves.
-        if ack
-          uow.acknowledge
-        elsif uow.respond_to?(:release_slot)
-          release_slot(uow)
-        end
+        ack ? uow.acknowledge : release_slot(uow)
+      end
+    end
+
+    def hold_terminal_registration?(handled, delivery)
+      return false unless handled.is_a?(JobRetry::TerminalRegistrationPending)
+
+      @terminal_registration = [handled, delivery]
+      @retrier.handle_exception(handled.registration_error, context: 'Required terminal registration pending',
+                                                            job: handled.job)
+      true
+    end
+
+    # One hold per processor is the saturation bound: no new fetch until its
+    # continuation completes. The existing claim also protects it from a live
+    # owner's SelfReconcile, without adding a second delivery registry.
+    def retry_terminal_registration(wait: true)
+      retry_needed = false
+      # Like process_deferred: a shutdown cannot be swallowed as a host hook
+      # error before the required write, ACK, and continuation cursor settle.
+      Thread.handle_interrupt(IGNORE_SHUTDOWN_INTERRUPTS) do
+        pending, delivery = @terminal_registration
+        pending.resume
+        delivery.acknowledge
+        @terminal_registration = nil
+        delivery.release_claim if delivery.respond_to?(:release_claim)
+      rescue JobRetry::TerminalRegistrationPending => e
+        @terminal_registration[0] = e
+        retry_needed = true
+      end
+      sleep(REQUEUE_PAUSE) if retry_needed && wait && !@done
+      nil
+    end
+
+    # A process cannot preserve volatile intent after it exits. Try once more,
+    # then leave the original raw delivery reclaimable; never ACK a refusal.
+    def finish_terminal_registration
+      retry_terminal_registration(wait: false) if @terminal_registration
+    ensure
+      if @terminal_registration
+        pending, delivery = @terminal_registration
+        @terminal_registration = nil
+        delivery.release_claim if delivery.respond_to?(:release_claim)
+        @retrier.handle_exception(pending.registration_error,
+                                  context: 'Terminal registration incomplete at processor exit', job: pending.job)
       end
     end
 
@@ -422,6 +466,8 @@ module Wurk
     # path, where a raise would replace the Wurk::Shutdown that got us here and
     # skip the rest of the unwind. The hold ages out on its TTL regardless.
     def release_slot(uow)
+      return unless uow.respond_to?(:release_slot)
+
       uow.release_slot
     rescue StandardError => e
       handle_exception(e, { context: 'Error releasing a queue slot' })

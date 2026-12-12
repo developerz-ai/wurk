@@ -10,7 +10,8 @@ module WurkSoak
   # and one that ran anyway shows up as accepted-despite-error.
   class Producer
     # kind => relative weight. Batch pushes 4 jobs in 2 nested batches.
-    MIX = { plain: 30, scheduled: 10, retry: 5, unique: 10, limited: 10, iterable: 5, batch: 10, tracked: 5 }.freeze
+    MIX = { plain: 30, scheduled: 10, retry: 5, unique: 10, limited: 10, iterable: 5, batch: 10, tracked: 5,
+            native_until: 5, native_runtime: 5, no_retry: 5 }.freeze
     WORK_MS = 0..40
 
     def initialize(rate:, rng: Random.new)
@@ -36,6 +37,8 @@ module WurkSoak
       end
     end
 
+    def push_no_retry = push(NoRetryJob, [work])
+
     def push_plain = push(PlainJob, [work])
     def push_tracked = push(TrackedJob, [work])
     def push_retry = push(RetryJob, [work])
@@ -50,10 +53,16 @@ module WurkSoak
     def push_unique
       args = [work, SecureRandom.hex(8)]
       at = Time.now.to_f + @rng.rand(2.0..5.0)
-      push(UniqueJob, args, 'at' => at)
-      jid = guarded(UniqueJob) { Wurk::Client.push('class' => UniqueJob, 'args' => args, 'at' => at) }
-      Ledger.record('push', jid, 'unique') if jid
-      Ledger.record(jid ? 'uniq_leak' : 'uniq_rej', jid || args.last, 'unique')
+      probe_unique_pair(UniqueJob, args, at)
+    end
+
+    def push_native_until
+      probe_unique_pair(NativeUntilJob, [250, SecureRandom.hex(8)], Time.now.to_f + 2)
+    end
+
+    def push_native_runtime
+      args = [250, SecureRandom.hex(8)]
+      2.times { push(NativeRuntimeJob, args) }
     end
 
     # Outer batch: 2 jobs plus a nested child batch of 2. Each :success
@@ -80,6 +89,21 @@ module WurkSoak
       batch.on(:success, 'WurkSoak::Callbacks#on_success')
     end
 
+    def probe_unique_pair(klass, args, at)
+      return unless push(klass, args, 'at' => at)
+      return if Time.now.to_f >= at
+
+      jid = SecureRandom.hex(12)
+      kind = KINDS.fetch(klass.name)
+      guarded(klass, jid) do
+        accepted = Wurk::Client.push('class' => klass, 'args' => args, 'at' => at, 'jid' => jid)
+        Ledger.record('push', jid, kind) if accepted
+        if Time.now.to_f < at
+          Ledger.record(accepted ? 'uniq_leak' : 'uniq_rej', accepted || args.last, kind)
+        end
+      end
+    end
+
     def push(klass, args, extra = {})
       jid = SecureRandom.hex(12)
       guarded(klass, jid) do
@@ -87,8 +111,10 @@ module WurkSoak
         if Wurk::Client.push({ 'class' => klass, 'args' => args, 'jid' => jid }.merge(extra))
           Ledger.record('push', jid, KINDS.fetch(klass.name))
           @pushed += 1
+          jid
         else
           Ledger.record('halted', jid, KINDS.fetch(klass.name))
+          nil
         end
       end
     end

@@ -6,6 +6,7 @@
 -- KEYS = [b-<bid>, b-<bid>-jids, b-<bid>-failed, b-<bid>-pkids]
 -- ARGV = [jid, ...]
 -- Returns [removed, pending, live_jids, pending_kids].
+wurk_assert_no_ack_witness(KEYS[1])
 local removed = 0
 local exists = redis.call("exists", KEYS[1]) == 1
 for i = 1, #ARGV do

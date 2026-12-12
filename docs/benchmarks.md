@@ -137,6 +137,8 @@ After warmup (the first 10k jobs) Pss grows 160–220 kB per 10k jobs per child.
 
 `bin/rake bench:soak` (bench/soak/) runs a mixed workload (plain, scheduled, retry, unique, limiter, iterable, status, nested batches, cron) against a 4-child swarm and its own AOF-backed Redis, injects faults, and checks a jid ledger: every pushed jid completed or dead, every extra run attributed to a window [`reliability.md`](reliability.md) documents. Short mode, 150s of load:
 
+The soak report records evidence by minute for the cron probe under `verdict.cron.slots`. A slot past the 90-second grace period needs evidence that it fired or was explicitly skipped by cron. The report lists slots still within grace separately. Conflicting outcomes or two distinct job IDs for one slot fail the soak.
+
 | pushed | completed | lost | duplicates | unattributed | batch callbacks | faults |
 |---|---|---|---|---|---|---|
 | 19,435 | 19,435 | 0 | 1 deferred ACK, 1 Redis outage | 0 | 3434/3434 | 3 SIGKILL (1 child, 2 parent), 1 SIGTERM, 5 rolling restarts, 2 Redis restarts, 1 pause |

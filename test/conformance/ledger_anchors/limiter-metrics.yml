@@ -129,7 +129,7 @@
       'state' => node.root? ? ENQUEUED : WAITING, 'payload' => json, 'at' => payload['at'].to_s,
 
 - entry: 'Flow nodes with `at:` carry an `at` field and show `enqueued` once released'
-  anchor: lib/wurk/lua/flow_advance.lua#L126-L143
+  anchor: lib/wurk/lua/flow_advance.lua#L131-L148
   fragment: |-
     if dep[7] and dep[7] ~= '' then
       redis.call('ZADD', schedule, dep[7], payload)

@@ -2,6 +2,7 @@
 
 require 'rbconfig'
 require_relative 'sampler'
+require_relative 'leadership/evidence'
 
 module WurkSoak
   # One `exe/wurkswarm` parent, spawned the way an operator runs it: its own
@@ -26,6 +27,10 @@ module WurkSoak
       # The suite's COVERAGE would make every child write a resultset.
       @pid = ::Process.spawn(@env.merge('COVERAGE' => nil), *ruby, EXE, *@argv,
                              chdir: ROOT, %i[out err] => [@log, 'a'])
+      if Leadership::Evidence.enabled?
+        @leadership_supervisor = Leadership::Evidence.lifetime(@pid)
+        Leadership::Evidence.record('supervisor_registered', 'supervisor' => @leadership_supervisor)
+      end
       self
     end
 
@@ -41,7 +46,16 @@ module WurkSoak
     def exited?
       return true unless @pid
 
-      !::Process.wait(@pid, ::Process::WNOHANG).nil?
+      return !::Process.wait(@pid, ::Process::WNOHANG).nil? unless Leadership::Evidence.enabled?
+
+      reaped, status = ::Process.wait2(@pid, ::Process::WNOHANG)
+      if reaped
+        known = status.is_a?(::Process::Status) && status.pid == @pid
+        Leadership::Evidence.record('supervisor_reaped', 'supervisor' => @leadership_supervisor,
+                                                         'known' => known,
+                                                         'success' => status.success?)
+      end
+      !reaped.nil?
     rescue Errno::ECHILD
       true
     end

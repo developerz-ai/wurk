@@ -113,8 +113,8 @@ module Wurk
     # or none, and a schedule or none: anything else is several writes, and one
     # can land before another fails.
     # @return [Array<String>] jids
-    def push_prepared(payloads)
-      buffered = push_with_enqueue_claims(payloads)
+    def push_prepared(payloads, enqueue: nil)
+      buffered = enqueue ? enqueue.call(payloads) : push_with_enqueue_claims(payloads)
       emit_enqueued(payloads, buffered)
       payloads.map { |payload| payload['jid'] }
     end

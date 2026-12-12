@@ -494,6 +494,14 @@ jobs:
           cd test/dummy
           bundle install
           bin/rails db:prepare
+      # Fault specs own their Redis processes even when the suite's service is
+      # Valkey or Dragonfly. The service container does not provide a host binary.
+      - name: install redis-server binary
+        if: env.RUN == 'true'
+        run: |
+          docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
+          sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
+          redis-server --version
       - name: rake test
         if: env.RUN == 'true'
         run: bundle exec rake test

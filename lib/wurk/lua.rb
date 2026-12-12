@@ -66,7 +66,9 @@ module Wurk
     # Each one moved is counted into the death counter the way
     # `lua/count_death.lua` counts (Metrics::Deaths), under queue `unknown`.
     # KEYS = [sorted_set, queues_set, dead_set, deaths_hash]
-    # ARGV = [now, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field]
+    # ARGV = [cutoff, queue_prefix, now_ms, batch, deaths_max_fields, deaths_overflow_field, dead_at, mode]
+    # mode=snapshot returns [cutoff, count]; an empty cutoff captures server TIME.
+    # Without snapshot mode the result is an integer; omitted dead_at uses cutoff.
     # Returns the number of members handled (promoted or moved to dead).
     # Order matters: decode + push BEFORE zrem. Redis Lua has no rollback,
     # so a failed cjson.decode after a zrem would lose the job. Decode first;
@@ -140,7 +142,13 @@ module Wurk
         end
         redis.pcall("hincrby", KEYS[4], field, 1)
       end
-      local jobs = redis.call("zrangebyscore", KEYS[1], "-inf", ARGV[1], "LIMIT", 0, tonumber(ARGV[4]))
+      local snapshot = ARGV[8] == "snapshot"
+      local cutoff = ARGV[1]
+      if snapshot and cutoff == "" then
+        local t = redis.call("TIME")
+        cutoff = string.format("%.6f", tonumber(t[1]) + (tonumber(t[2]) / 1000000))
+      end
+      local jobs = redis.call("zrangebyscore", KEYS[1], "-inf", cutoff, "LIMIT", 0, tonumber(ARGV[4]))
       for i = 1, #jobs do
         local job = jobs[i]
         local ok, decoded = pcall(cjson.decode, job)
@@ -149,11 +157,12 @@ module Wurk
           redis.call("sadd", KEYS[2], q)
           redis.call("lpush", ARGV[2] .. q, restamp(job, decoded["enqueued_at"] ~= nil))
         else
-          redis.call("zadd", KEYS[3], ARGV[1], job)
+          redis.call("zadd", KEYS[3], ARGV[7] or ARGV[1], job)
         end
         redis.call("zrem", KEYS[1], job)
         if type(q) ~= "string" then count_death(ok and decoded) end
       end
+      if snapshot then return {cutoff, #jobs} end
       return #jobs
     LUA
 
@@ -164,20 +173,25 @@ module Wurk
     #
     # Redis's clock decides both ends, so a host with a skewed clock can neither
     # cut a lease short nor see another host's lease as due: the window is the
-    # earlier of the caller's and the server's time, and the expiry counts from the
-    # server's. tostring() would round a 10-digit epoch, hence the format.
+    # earlier of the per-drain server snapshot and current server time, and the
+    # expiry counts from current server time. tostring() would round a 10-digit epoch, hence the format.
     # KEYS = [sorted_set]
-    # ARGV = [now, lease_seconds, limit]
-    # Returns the claimed members, lowest score first.
+    # ARGV = [cutoff, lease_seconds, limit, mode]
+    # Returns claimed members, lowest score first. Explicit mode=snapshot returns
+    # [cutoff, members]; an empty cutoff captures the server's current time.
     SCHEDULED_CLAIM = <<~LUA
       local t = redis.call("TIME")
       local server_now = tonumber(t[1]) + (tonumber(t[2]) / 1000000)
-      local window = math.min(tonumber(ARGV[1]), server_now)
+      local snapshot = ARGV[4] == "snapshot"
+      local cutoff = ARGV[1]
+      if snapshot and cutoff == "" then cutoff = string.format("%.6f", server_now) end
+      local window = math.min(tonumber(cutoff), server_now)
       local jobs = redis.call("zrange", KEYS[1], "-inf", string.format("%.6f", window), "byscore", "limit", 0, tonumber(ARGV[3]))
       local expiry = string.format("%.6f", server_now + tonumber(ARGV[2]))
       for i = 1, #jobs do
         redis.call("zadd", KEYS[1], "XX", expiry, jobs[i])
       end
+      if snapshot then return {cutoff, jobs} end
       return jobs
     LUA
 
@@ -273,10 +287,37 @@ module Wurk
     # other per-feature scripts — live in `lib/wurk/lua/*.lua`, one script per
     # file. Loaded at boot, the file's basename (minus `.lua`) becomes the
     # SCRIPTS key as a symbol. Separate files keep each script diffable on its
-    # own and self-contained for the `redis-cli --eval` debug workflow.
+    # own. Recovery consumers prepend the shared helper; use SCRIPTS for their executable source.
     LUA_DIR = File.expand_path('lua', __dir__)
+    BATCH_ACK_GUARD = (File.read(File.join(LUA_DIR, 'helpers/batch_callback_admission.lua')) +
+                       File.read(File.join(LUA_DIR, 'helpers/batch_ack_guard.lua'))).freeze
+    BATCH_ACK_PRELUDE = %w[batch_ack_numbers batch_failure_finalize].reduce(BATCH_ACK_GUARD) do |source, helper|
+      source + File.read(File.join(LUA_DIR, "helpers/#{helper}.lua"))
+    end.freeze
+    BATCH_SUCCESS_FINALIZE = File.read(File.join(LUA_DIR, 'helpers/batch_success_finalize.lua')).freeze
+    BATCH_SUCCESS_ACK = (BATCH_ACK_PRELUDE + BATCH_SUCCESS_FINALIZE +
+                         File.read(File.join(LUA_DIR, 'helpers/batch_success_ack.lua'))).freeze
+    BATCH_FAILURE_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_failure_ack.lua'))).freeze
+    BATCH_DEATH_ACK = (BATCH_ACK_PRELUDE + File.read(File.join(LUA_DIR, 'helpers/batch_death_ack.lua'))).freeze
     FILE_SCRIPTS = Dir.glob(File.join(LUA_DIR, '*.lua')).to_h do |path|
-      [File.basename(path, '.lua').to_sym, File.read(path)]
+      source = File.read(path)
+      if source.include?('wurk_finish_callback_admission(')
+        source = BATCH_ACK_GUARD + File.read(File.join(LUA_DIR, 'helpers/batch_ack_numbers.lua')) +
+                 File.read(File.join(LUA_DIR, 'helpers/batch_callback_finalize.lua')) + source
+      elsif source.include?('wurk_success_ack(')
+        source = BATCH_SUCCESS_ACK + source
+      elsif source.include?('wurk_finish_success_ack(')
+        source = BATCH_SUCCESS_FINALIZE + source
+      elsif source.include?('wurk_failure_ack(')
+        source = BATCH_FAILURE_ACK + source
+      elsif source.include?('wurk_death_ack(')
+        source = BATCH_DEATH_ACK + source
+      elsif source.include?('wurk_increment_count(')
+        source = BATCH_ACK_GUARD + File.read(File.join(LUA_DIR, 'helpers/batch_ack_numbers.lua')) + source
+      elsif source.include?('wurk_assert_no_ack_witness(') || source.include?('wurk_finish_callback_admission(')
+        source = BATCH_ACK_GUARD + source
+      end
+      [File.basename(path, '.lua').to_sym, source]
     end.freeze
 
     SCRIPTS = {

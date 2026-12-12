@@ -17,6 +17,7 @@
 -- KEYS = [schedule, b-<bid>, b-<bid>-jids]
 -- ARGV = [at_score, job_json, jid, expiry_seconds]
 -- Returns 1.
+wurk_assert_no_ack_witness(KEYS[2])
 if redis.call("sadd", KEYS[3], ARGV[3]) == 1 then
   redis.call("hincrby", KEYS[2], "total", 1)
   redis.call("hincrby", KEYS[2], "pending", 1)

@@ -60,6 +60,11 @@ if redis.call('EXISTS', flow_key) == 1 then
   return -1
 end
 
+for i = FIRST_NODE, #ARGV do
+  local k = FIRST_NODE_KEY + (i - FIRST_NODE) * 4
+  wurk_assert_no_ack_witness(KEYS[k + 1])
+end
+
 -- '%d' rather than letting Lua render the number: everything this script
 -- writes is a string the caller compares byte for byte, and a count has no
 -- business reaching Redis in Lua's default float notation.

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+require 'English'
 require_relative 'ledger'
 require_relative 'sampler'
 
@@ -15,17 +17,32 @@ module WurkSoak
   #                 parent is started at once (an orchestrator restart)
   #   redis_restart SIGKILL redis-server, boot it again from its AOF
   #   pause         CLIENT PAUSE ALL for `pause_ms`
+  #   partition     blackhole harness producer/workers through the owned proxy (5/35/90 s)
+  #   store_full    lower capacity for 20 s; native refusal is sampled with bounded refill
   #
   # The oldest child is the kill target because a child that dies young starts
   # its slot's crash streak, and a streak on every slot exits the swarm
   # (lib/wurk/swarm/crash_watch.rb) — that would test the chaos rate, not Wurk.
   class Chaos
-    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause].freeze
+    OPS = %w[kill9 term usr1 parent_kill9 redis_restart pause partition store_full store_rewind].freeze
 
-    def initialize(swarm:, redis:, ops:, interval:, pause_ms: 3000, rng: Random.new)
+    PARTITION_SECONDS = [5, 35, 90].freeze
+
+    def initialize(swarm:, redis:, ops:, interval:, pause_ms: 3000, rng: Random.new,
+                   partition_seconds: PARTITION_SECONDS, snapshot_age: 5)
       unknown = ops - OPS
       raise ArgumentError, "unknown chaos op(s) #{unknown.join(', ')}; known: #{OPS.join(', ')}" if unknown.any?
 
+      unless !partition_seconds.empty? && (partition_seconds - PARTITION_SECONDS).empty?
+        raise ArgumentError, "partition seconds must be chosen from #{PARTITION_SECONDS.join(', ')}"
+      end
+
+      @snapshot_age = Float(snapshot_age)
+      unless @snapshot_age.finite? && @snapshot_age.positive? && @snapshot_age <= 120
+        raise ArgumentError, 'snapshot age must be positive and <= 120 seconds'
+      end
+
+      @partition_seconds = partition_seconds
       @swarm = swarm
       @redis = redis
       @ops = ops
@@ -93,7 +110,70 @@ module WurkSoak
       c&.close
     end
 
+    # Only the harness URL is blackholed; direct store control stays reachable.
+    def partition
+      seconds = @partition_seconds.sample(random: @rng)
+      Ledger.record('chaos', @redis.port, 'partition', seconds)
+      Ledger.record('outage_start')
+      elapsed = @redis.partition_for(seconds)
+      Ledger.record('outage_end', '-', '-', format('%.2f', elapsed))
+    end
+
+    def store_full
+      started = nil
+      pressure = nil
+      window_id = nil
+      on_attempt = lambda do |id|
+        window_id = id
+        Ledger.record('store_pressure_start', id, 'store_full')
+      end
+      Ledger.record('chaos', @redis.port, 'store_full', 20)
+      @redis.with_store_full(on_attempt:) do |sampler|
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        if sampler
+          pressure = sampler
+          sampler.call
+        else
+          sleep 20
+        end
+      end
+      elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
+      cap_seconds = pressure ? pressure.receipt.fetch('cap_observed_seconds') : elapsed
+      Ledger.record('store_full_end', @redis.port, 'store_full', format('%.6f', cap_seconds))
+      Ledger.record('store_pressure_end', pressure.id, 'store_full', JSON.generate(pressure.receipt)) if pressure
+    ensure
+      record_pressure_failure(window_id, pressure, $ERROR_INFO) if window_id && $ERROR_INFO
+    end
+
+    # A rollback is not a generic outage waiver: exact storage differences get
+    # their own receipt while the original strict loss/batch verdict stays intact.
+    def store_rewind
+      checkpoint = @redis.snapshot
+      Ledger.record('snapshot', checkpoint.id, 'store_rewind', checkpoint.sha256)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @snapshot_age
+      sleep 0.05 until @stop || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      return if @stop
+
+      Ledger.record('chaos', @redis.port, 'store_rewind', checkpoint.id)
+      Ledger.record('rewind_start', checkpoint.id, 'store_rewind', checkpoint.sha256)
+      receipt = @redis.restore_snapshot(checkpoint)
+      Ledger.record('rewind_complete', checkpoint.id, 'store_rewind', JSON.generate(receipt.fetch('artifact')))
+    end
+
     private
+
+    def record_pressure_failure(window_id, pressure, error)
+      causes = []
+      while error && causes.size < 8
+        causes << { 'class' => error.class.name, 'message' => error.message,
+                    'site' => error.backtrace.to_a.find { |line| line.include?('bench/soak/') } }
+        error = error.cause
+      end
+      failure = (pressure&.receipt || { 'id' => window_id, 'samples' => [] }).merge(
+        'errors' => causes, 'error_chain_truncated' => !error.nil?
+      )
+      Ledger.record('store_pressure_failed', window_id, 'store_full', JSON.generate(failure))
+    end
 
     def oldest_child
       @swarm.children.filter_map { |pid| (age = Sampler.age(pid)) && [age, pid] }.max&.last

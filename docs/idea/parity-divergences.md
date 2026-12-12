@@ -909,8 +909,8 @@ U8 — the human-only action that obtains that dump
 a Pro batch in flight at the swap may skip its `:success` callback. Revisit
 with a dump.
 
-**Anchor:** `lib/wurk/batch/callbacks.rb` — [marker gate and writer](../../lib/wurk/batch/callbacks.rb#L282-L299),
-[callback spec reader](../../lib/wurk/batch/callbacks.rb#L405-L419),
+**Anchor:** `lib/wurk/batch/callbacks.rb` — [marker gate and writer](../../lib/wurk/batch/callbacks.rb#L291-L308),
+[callback spec reader](../../lib/wurk/batch/callbacks.rb#L409-L423),
 [Pro §2.8 batch callback-marker key types](../target/sidekiq-pro.md#28-redis-data-model-for-batches), and the parity
 oracle
 [`test_a_pro_shaped_success_marker_suppresses_the_success_callback`](../../test/parity/batch_test.rb),
@@ -941,9 +941,9 @@ include it. This is missing lifecycle sweeping, not a preservation guarantee;
 Wurk does not manage the old hash's retention or convert its contents.
 
 **Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L63-L74),
-[current failure writer](../../lib/wurk/batch/server_middleware.rb#L125-L134),
+[current failure writer](../../lib/wurk/batch/server_middleware.rb#L137-L146),
 [JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L10-L17),
-[death writer](../../lib/wurk/batch/death_handler.rb#L32-L39), and
+[death writer](../../lib/wurk/batch/death_handler.rb#L53-L60), and
 [sweep key scope](../../lib/wurk/batch.rb#L70-L109).
 `test/unit/batch_status_test.rb`, `test_failure_info_returns_empty_array`,
 pins the empty return, not migration or retention of old failinfo hashes.
@@ -974,14 +974,14 @@ none (`EXPIRE NX`). These operations can expire or delete an existing set;
 cleanup does not promise preservation, import or synchronization with the
 JSON field and reverse indexes.
 
-**Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L469-L496),
-[reopen reader](../../lib/wurk/batch.rb#L570-L573),
+**Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L470-L497),
+[reopen reader](../../lib/wurk/batch.rb#L592-L595),
 [status reader](../../lib/wurk/batch/status.rb#L80-L86),
 [reverse-index scan](../../lib/wurk/batch_set.rb#L68-L80),
 [carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),
 [delete key selection](../../lib/wurk/batch/status.rb#L130-L136),
-[linger expiry](../../lib/wurk/batch/callbacks.rb#L273-L277), and
-[death NX expiry](../../lib/wurk/batch/death_handler.rb#L60-L63).
+[linger expiry](../../lib/wurk/batch/callbacks.rb#L280-L284), and
+[death NX expiry](../../lib/wurk/batch/death_handler.rb#L72-L75).
 `test/unit/batch_status_test.rb`, `test_tags_round_trips_json`, covers the
 JSON reader, not import of a Pro-shaped per-batch set.
 
@@ -1005,8 +1005,8 @@ BIDs monotonic. The Pro-8 model is a deliberate choice, not evidence that
 every older schema row remains supported or that the counter disappeared in
 a particular upstream release.
 
-**Anchor:** [random byte count](../../lib/wurk/batch.rb#L63-L66) and
-[batch ID generation/reopen](../../lib/wurk/batch.rb#L171-L173).
+**Anchor:** [random byte count](../../lib/wurk/batch.rb#L64-L67) and
+[batch ID generation/reopen](../../lib/wurk/batch.rb#L186-L188).
 
 ### Scope of the existing batch §2.8 oracle
 
@@ -1076,7 +1076,7 @@ documents the silent skip; it does not resolve the callback-marker/`notify`/
 
 **Why:** the `at` record field *is* the release score — `flow_advance.lua` HMGETs it and ZADDs the stored payload onto `schedule` with it at a release that can come long after creation; it is carried on the record (`creation.rb` writes it as a string and stores the payload as the schedule member) so the advance script never JSON-decodes the payload — the cjson rule — and the dashboard/API can show the fire time without decoding the schedule member. `enqueued` means out of the flow's hands: the script writes it before the `at:` branch, and a schedule-bound node's remaining wait is ordinary scheduler promotion, not flow state, while `waiting` would misreport already-satisfied dependencies as pending and stall every progress view reading state.
 
-**Anchor:** `lib/wurk/flow/creation.rb:209-218`, `lib/wurk/lua/flow_advance.lua:126-143`.
+**Anchor:** `lib/wurk/flow/creation.rb:209-218`, `lib/wurk/lua/flow_advance.lua:131-148`.
 
 ## Sidekiq Enterprise / web internals not provided
 
@@ -1833,11 +1833,11 @@ deploy, where accepting it would quietly change how often a queue is served.
 
 ## The scheduler's claim window follows the server clock
 
-**Wurk:** `scheduled_claim` takes the earlier of the caller's `now` and the server's `TIME` as its window, and releases score from the server's clock too.
+**Wurk:** both schedulers capture one Redis `TIME` cutoff inside the first Lua batch per sorted-set drain and return it for reuse by all following batches. Empty warm sweeps remain two `EVALSHA` round trips, with no separate network `TIME` command. Default claims still cap that snapshot at the current server time, and leases/releases use server time. Promotion `enqueued_at` and poison-member dead timestamps retain their promoting host's wall clock; those fields do not decide eligibility.
 
 **Spec:** free §16 passes `now` from the client.
 
-**Why:** a lease on a local clock lets a host running behind cut another host's lease short, and one running ahead hold a released member out for as long as its skew. Cost: mocking the process clock forward no longer promotes a job (`Timecop.mock_process_clock = true` moved +2h). `travel_to` and plain Timecop don't touch that clock and are unaffected. Tests that need promotion should make the member due.
+**Why:** a lease on a local clock lets a host running behind cut another host's lease short, and one running ahead hold a released member out for as long as its skew. A local due cutoff also delays jobs on a slow host and promotes them early on a fast reliable scheduler. Capturing server time once keeps each drain bounded without a per-job extra round trip. Stock pollers and producers still use their own clocks; mixed-client schema compatibility does not imply cluster-wide clock immunity. Cost: mocking the process clock forward no longer promotes a job (`Timecop.mock_process_clock = true` moved +2h). `travel_to` and plain Timecop don't touch that clock and are unaffected. Tests that need promotion should make the member due.
 
 **Anchor:** `lib/wurk/lua.rb`, `lib/wurk/scheduled.rb`.
 
