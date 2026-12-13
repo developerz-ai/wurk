@@ -52,6 +52,26 @@ class SoakUniqueLockCensusTest < Wurk::Test::UnitCase
     assert_equal 0, result.fetch(:count)
   end
 
+  # A full drain of a large keyspace needs many SCAN pages. The old 5s
+  # deadline reported complete:false with count:0 and failed the soak.
+  def test_large_clean_keyspace_scans_to_completion
+    # The scheduled soak leaves hundreds of thousands of keys. Keep the
+    # keyspace deterministic but many pages wider than the old 5s deadline
+    # could traverse, so a wall-clock truncation would fail this test.
+    pages = 40
+    @control.pipelined do |pipe|
+      (WurkSoak::UniqueLockCensus::SCAN_COUNT * pages).times do |index|
+        pipe.call('SET', "other:#{index}", 'x')
+      end
+    end
+
+    result = WurkSoak::UniqueLockCensus.new(@control, max_scans: pages + 20).call
+
+    assert result.fetch(:complete)
+    assert_equal 0, result.fetch(:count)
+    assert_empty result.fetch(:sample)
+  end
+
   def test_wake_token_expiring_during_census_is_not_reported_as_retained
     assert_wake_token_expiry('LRANGE')
   end
