@@ -98,6 +98,23 @@ class ReleaseWorkflowTest < Minitest::Test
     assert_equal '1', build.dig('env', 'WURK_REQUIRE_REDIS_SERVER')
   end
 
+  # The scheduled canary runs the same suite on Ruby HEAD, where the soak tests
+  # spawn private redis-server processes. Its redis service is only a network
+  # endpoint, so without the host binary all spawns fail with ENOENT (the
+  # canary's 36 errors in run 49408663310).
+  def test_canary_installs_redis_server_before_rake_test
+    test_yml = YAML.safe_load_file(File.join(ROOT, '.github', 'workflows', 'test.yml'), aliases: true)
+    canary = test_yml.fetch('jobs').fetch('canary')
+    steps = canary.fetch('steps')
+    install = steps.index { |step| step['name'] == 'install redis-server binary' }
+    gate = steps.index { |step| step['run'].to_s.include?('rake test') }
+
+    refute_nil install, '`canary` must install the redis-server binary the soak tests spawn'
+    assert_operator install, :<, gate
+    assert_equal pr_ci_redis_install, steps.fetch(install).fetch('run')
+    assert_equal '1', canary.dig('env', 'WURK_REQUIRE_REDIS_SERVER')
+  end
+
   def test_gem_push_is_defined_in_release_yml_itself
     publish = jobs.fetch('publish')
 
