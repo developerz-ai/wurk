@@ -55,9 +55,6 @@ class SoakUniqueLockCensusTest < Wurk::Test::UnitCase
   # A full drain of a large keyspace needs many SCAN pages. The old 5s
   # deadline reported complete:false with count:0 and failed the soak.
   def test_large_clean_keyspace_scans_to_completion
-    # The scheduled soak leaves hundreds of thousands of keys. Keep the
-    # keyspace deterministic but many pages wider than the old 5s deadline
-    # could traverse, so a wall-clock truncation would fail this test.
     pages = 40
     @control.pipelined do |pipe|
       (WurkSoak::UniqueLockCensus::SCAN_COUNT * pages).times do |index|
@@ -65,8 +62,30 @@ class SoakUniqueLockCensusTest < Wurk::Test::UnitCase
       end
     end
 
-    result = WurkSoak::UniqueLockCensus.new(@control, max_scans: pages + 20).call
+    original_call = @control.method(:call)
+    original_clock = Process.method(:clock_gettime)
+    elapsed = 0
+    cursors = []
+    @control.define_singleton_method(:call) do |command, *args|
+      response = original_call.call(command, *args)
+      if command == 'SCAN'
+        cursors << response.first.to_s
+        elapsed = 6 if response.first.to_s != '0'
+      end
+      response
+    end
+    result = begin
+      Process.define_singleton_method(:clock_gettime) do |clock_id, *args|
+        original_clock.call(clock_id, *args) + (clock_id == Process::CLOCK_MONOTONIC ? elapsed : 0)
+      end
+      WurkSoak::UniqueLockCensus.new(@control, max_scans: pages + 20).call
+    ensure
+      Process.define_singleton_method(:clock_gettime, original_clock)
+    end
 
+    assert_operator cursors.size, :>, 1
+    refute_equal '0', cursors.first
+    assert_equal '0', cursors.last
     assert result.fetch(:complete)
     assert_equal 0, result.fetch(:count)
     assert_empty result.fetch(:sample)
