@@ -53,6 +53,8 @@ test/ecosystem/*/Gemfile.lock
 
 # ulsp index marker — per machine (the index itself lives in the user cache); never committed
 .ulsp/
+# left behind by CodeGraph in older checkouts
+.codegraph/
 
 # Local secrets — keep environment files and encryption keys out of version control.
 .env*
