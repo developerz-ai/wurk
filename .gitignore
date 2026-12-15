@@ -51,8 +51,8 @@ vendor/assets/dashboard/*
 test/ecosystem/.checkouts/
 test/ecosystem/*/Gemfile.lock
 
-# CodeGraph index — local per-machine SQLite DB (.codegraph/); never committed
-.codegraph/
+# ulsp index marker — per machine (the index itself lives in the user cache); never committed
+.ulsp/
 
 # Local secrets — keep environment files and encryption keys out of version control.
 .env*
