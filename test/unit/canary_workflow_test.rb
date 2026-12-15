@@ -31,6 +31,7 @@ class CanaryWorkflowTest < Wurk::Test::UnitCase
     refute_nil suite_index, 'canary must run the full suite'
     assert_operator install_indexes.first, :<, suite_index
     assert_includes canary_steps.fetch(install_indexes.first).fetch('run'), '/usr/local/bin/redis-server'
+    refute canary_steps.fetch(install_indexes.first).key?('if'), 'canary install must not be conditional'
   end
 
   # A second spelling of the same step would defeat the single-source install
