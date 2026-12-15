@@ -829,6 +829,7 @@ jobs:
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
       RAILS_VERSION: "8.1"
+      WURK_REQUIRE_REDIS_SERVER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -853,6 +854,13 @@ jobs:
           cd test/dummy
           bundle install
           bin/rails db:prepare
+      # Schedule-only job with no RUN gate; the soak and zero-loss tests spawn
+      # their own redis-server, so this job needs the binary on PATH too.
+      - name: install redis-server binary
+        run: |
+          docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
+          sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
+          redis-server --version
       - name: rake test
         run: bundle exec rake test
 
