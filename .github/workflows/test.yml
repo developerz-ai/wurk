@@ -846,11 +846,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - name: install redis-server binary
-        run: |
-          docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
-          sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
-          redis-server --version
       - name: build dashboard SPA
         run: bundle exec rake frontend:build
       - name: dummy app setup
