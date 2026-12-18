@@ -46,7 +46,8 @@ module Wurk
           ['POST', '/profiles/:key', ProfilesEndpoint, :upload]
         ].freeze
 
-        TABLE = (API + PROFILES).map do |verb, path, endpoint, action|
+        SHELL_ACTIONS = [['POST', '/change_locale', ShellEndpoint, :change_locale]].freeze
+        TABLE = (API + PROFILES + SHELL_ACTIONS).map do |verb, path, endpoint, action|
           [verb, path.split('/').reject(&:empty?), endpoint, action].freeze
         end.freeze
 

@@ -201,6 +201,7 @@ describe('bundleFor()', () => {
 function clearLocaleEnvironment(): void {
   history.replaceState({}, '', '/');
   localStorage.clear();
+  delete window.__WURK_SESSION_LOCALE__;
   document.getElementById('wurk-root')?.remove();
   // Drops the own-property stub, revealing jsdom's real prototype getter.
   delete (navigator as unknown as Record<string, unknown>).languages;
@@ -228,13 +229,22 @@ describe('detectLocale()', () => {
 
   it('prefers ?locale= over every persisted or detected source', () => {
     history.replaceState({}, '', '/?locale=fr');
+    window.__WURK_SESSION_LOCALE__ = 'ja';
+    localStorage.setItem('wurk.locale', 'de');
+    mountRoot('es');
+    stubLanguages(['zh-CN']);
+    expect(detectLocale()).toBe('fr');
+  });
+
+  it('prefers the session locale over a different stored pick', () => {
+    window.__WURK_SESSION_LOCALE__ = 'fr';
     localStorage.setItem('wurk.locale', 'de');
     mountRoot('ja');
     stubLanguages(['es']);
     expect(detectLocale()).toBe('fr');
   });
 
-  it('prefers the stored pick over the server hint', () => {
+  it('prefers the stored pick over the server hint when no session locale was set', () => {
     localStorage.setItem('wurk.locale', 'de');
     mountRoot('ja');
     stubLanguages(['es']);

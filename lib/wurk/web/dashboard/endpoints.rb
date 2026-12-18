@@ -16,7 +16,30 @@ module Wurk
       # Dashboard::Controller instead of ActionController.
       class ShellEndpoint < Controller
         def index
+          response.headers['cache-control'] = 'private, no-store'
           render html: Shell.new(request, asset_base: "#{request.script_name.chomp('/')}#{AssetMount::PREFIX}").html
+        end
+
+        # Sidekiq §25.4: remember the pick in the session, then reload the
+        # page. An unoffered tag is ignored, not rejected: the redirect is
+        # still non-error and the shell keeps its existing locale.
+        def change_locale
+          locale = params[:locale]
+          session[:locale] = locale if ::Wurk::Web.config.offered_locales.include?(locale)
+          redirect_to reload_page_target
+        end
+
+        private
+
+        # A strict referrer policy sends no Referer on a POST; land back on
+        # the mount rather than the host application's root.
+        def reload_page_target
+          referer = request.referer
+          return referer if referer && ::URI.parse(referer).host == request.host
+
+          "#{request.script_name}/"
+        rescue ::URI::InvalidURIError
+          "#{request.script_name}/"
         end
       end
 

@@ -129,6 +129,78 @@ class DashboardLocaleTest < Wurk::Test::EngineCase
     assert_match I18N_SCRIPT, last_response.body
   end
 
+  # Sidekiq §25.4: store the pick, reload the page, then render that pick on
+  # the next GET in the same session. The Accept-Language header disagrees on
+  # purpose: the stored choice has to win over a fresh first-paint hint.
+  def test_change_locale_stores_the_pick_and_reloads_the_page
+    post '/wurk/change_locale', { locale: 'de' }, 'HTTP_SEC_FETCH_SITE' => 'same-origin'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/', last_response['Location']
+
+    get '/wurk', {}, 'HTTP_ACCEPT_LANGUAGE' => 'ja'
+
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'data-locale="de"'
+    assert_includes last_response.body, 'window.__WURK_SESSION_LOCALE__ = "de"'
+  end
+
+  def test_change_locale_reloads_the_referring_page
+    post '/wurk/change_locale', { locale: 'de' },
+         'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_REFERER' => 'http://example.org/wurk/queues?sort=name'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/queues?sort=name', last_response['Location']
+  end
+
+  def test_change_locale_with_malformed_referer_falls_back_to_mount
+    post '/wurk/change_locale', { locale: 'de' },
+         'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_REFERER' => 'http://example.org/invalid path'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/', last_response['Location']
+  end
+
+  # A second, cookieless visitor carries none of the first visitor's session
+  # data: clearing the jar is the same request shape as a new browser here.
+  def test_change_locale_is_confined_to_the_posting_session
+    post '/wurk/change_locale', { locale: 'de' }, 'HTTP_SEC_FETCH_SITE' => 'same-origin'
+
+    assert_equal 302, last_response.status
+
+    clear_cookies
+    get '/wurk', {}, 'HTTP_ACCEPT_LANGUAGE' => 'ja'
+
+    assert_includes last_response.body, 'data-locale="ja"'
+    refute_includes last_response.body, '__WURK_SESSION_LOCALE__'
+  end
+
+  # A tag outside the offered list is ignored rather than rejected. The
+  # redirect stays non-error and leaves the shell's locale untouched.
+  def test_unsupported_locale_is_not_stored_but_still_reloads
+    post '/wurk/change_locale', { locale: 'he' }, 'HTTP_SEC_FETCH_SITE' => 'same-origin'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/', last_response['Location']
+
+    get '/wurk', {}, 'HTTP_ACCEPT_LANGUAGE' => 'ja'
+
+    assert_includes last_response.body, 'data-locale="ja"'
+    refute_includes last_response.body, '__WURK_SESSION_LOCALE__'
+  end
+
+  def test_missing_locale_is_not_stored_but_still_reloads
+    post '/wurk/change_locale', {}, 'HTTP_SEC_FETCH_SITE' => 'same-origin'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/', last_response['Location']
+
+    get '/wurk', {}, 'HTTP_ACCEPT_LANGUAGE' => 'ja'
+
+    assert_includes last_response.body, 'data-locale="ja"'
+    refute_includes last_response.body, '__WURK_SESSION_LOCALE__'
+  end
+
   private
 
   def get_shell(accept_language)
