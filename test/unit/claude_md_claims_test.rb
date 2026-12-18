@@ -36,7 +36,7 @@ class ClaudeMdClaimsTest < Minitest::Test
   # A relative filesystem path with at least one slash. Prose backticks in the
   # table are CLI invocations (`wurk boot-check`, `preflight --app`) with spaces,
   # so they never match. A wildcard stays a path and is expanded with Dir.glob.
-  PATH_TOKEN = %r{\A[A-Za-z0-9._-]+/[\w./*?\[\]{}!,+-]*\z}
+  PATH_TOKEN = %r{\A[\w.*?\[\]{}!,+-]+/[\w./*?\[\]{}!,+-]*\z}
 
   def setup
     @text = File.read(CLAUDE_MD)
@@ -86,7 +86,7 @@ class ClaudeMdClaimsTest < Minitest::Test
     Dir.mktmpdir do |root|
       FileUtils.mkdir_p(File.join(root, 'lib/wurk'))
       File.write(File.join(root, 'lib/wurk/engine.rb'), '')
-      %w[lib/wurk/removed?.rb lib/wurk/removed[ab].rb lib/wurk/{absent,missing}.rb].each do |stale|
+      %w[lib/wurk/removed?.rb lib/wurk/removed[ab].rb lib/wurk/{absent,missing}.rb */removed.rb].each do |stale|
         text = architecture_table("lib/wurk/engine.rb`, `#{stale}")
         error = assert_raises(Minitest::Assertion) { assert_architecture_paths_exist(text, root: root) }
         assert_includes error.message, stale
@@ -95,6 +95,20 @@ class ClaudeMdClaimsTest < Minitest::Test
         assert_empty architecture_path_problems(architecture_table(pattern), root: root)
       end
     end
+  end
+
+  def test_bare_table_row_does_not_hide_later_rows
+    text = "#{architecture_table('lib/wurk/engine.rb')}Engine\nOther | Owns | `lib/wurk/missing.rb`\n\n"
+    problems = architecture_path_problems(text)
+
+    assert(problems.any? { |problem| problem.include?('Engine') && problem.include?('Path') })
+    assert(problems.any? { |problem| problem.include?('lib/wurk/missing.rb') })
+  end
+
+  def test_escaped_pipe_in_table_cell_is_not_a_delimiter
+    text = "| Layer | Owns | Path |\n|---|---|---|\n| Engine | Input \\| output | `lib/wurk/engine.rb` |\n"
+
+    assert_empty architecture_path_problems(text)
   end
 
   def test_table_rows_accept_optional_outer_pipes
@@ -166,7 +180,7 @@ class ClaudeMdClaimsTest < Minitest::Test
     header = lines.find_index { |line| table_cells(line) == TABLE_HEADER }
     return ['architecture table header (`| Layer | Owns | Path |`) is missing'] unless header
 
-    rows = lines.drop(header + 2).take_while { |line| line.include?('|') && !line.strip.empty? }
+    rows = lines.drop(header + 2).take_while { |line| !line.strip.empty? }
     return ['architecture table has no data rows'] if rows.empty?
 
     rows.each_with_index.flat_map { |line, index| architecture_row_problems(line, index, root) }
@@ -175,7 +189,8 @@ class ClaudeMdClaimsTest < Minitest::Test
   def architecture_row_problems(line, index, root)
     cells = table_cells(line)
     label = cells[0].to_s.empty? ? "row #{index + 1}" : cells[0]
-    return ["architecture table row #{label} has #{cells.length} columns, expected 3"] if cells.length != 3
+    return ["architecture table row #{label} has a missing Path column"] if cells.length < 3
+    return ["architecture table row #{label} has #{cells.length} columns, expected 3"] if cells.length > 3
     return ["architecture table row #{label} has an empty Path column"] if cells[2].strip.empty?
 
     paths = cells[2].scan(/`([^`]+)`/).flatten.select { |token| repo_path_token?(token) }
@@ -188,7 +203,7 @@ class ClaudeMdClaimsTest < Minitest::Test
   end
 
   def table_cells(line)
-    parts = line.strip.split('|', -1)
+    parts = line.strip.split(/(?<!\\)(?:\\\\)*\K\|/, -1)
     parts.shift if parts.first == ''
     parts.pop if parts.last == ''
     parts.map(&:strip)
