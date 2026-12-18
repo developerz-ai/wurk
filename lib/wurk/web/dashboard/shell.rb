@@ -86,7 +86,28 @@ module Wurk
         # Block form deliberately: a string replacement would interpret `\0`/`\&`
         # backreferences inside the host-configured JSON these scripts carry.
         def inject_head(html)
-          html.sub('</head>') { "#{mount_base_script}#{host_translations_script}</head>" }
+          html.sub('</head>') do
+            "#{mount_base_script}#{session_locale_script}#{host_translations_script}</head>"
+          end
+        end
+
+        # A locale stored by change_locale is an explicit, current pick: the SPA
+        # gives it priority over localStorage. Only a configured offered tag is
+        # emitted, so a tampered session value cannot inject a script or select a
+        # bundle the host does not advertise. Absent it, the Accept-Language hint
+        # below stays the first-paint source exactly as before.
+        def session_locale
+          raw = @request.get_header('rack.session')&.[](:locale)
+          config = ::Wurk::Web.config
+          tag = raw.is_a?(String) ? raw : nil
+          config.offered_locales.find { |offered| offered == tag } if tag
+        end
+
+        def session_locale_script
+          locale = session_locale
+          return '' unless locale
+
+          %(<script>window.__WURK_SESSION_LOCALE__ = #{json_literal(locale)};</script>\n  )
         end
 
         # The SPA is mount-agnostic: it reads window.__WURK_BASE__ to build every API
@@ -116,7 +137,7 @@ module Wurk
         # no hint at all is the right answer for an unrecognized language: the SPA
         # then falls through to navigator.languages.
         def inject_locale_hint(html)
-          locale = negotiated_locale
+          locale = session_locale || negotiated_locale
           return html unless locale
 
           html.sub(ROOT_DIV) { %(#{ROOT_DIV} data-locale="#{::ERB::Util.html_escape(locale)}") }

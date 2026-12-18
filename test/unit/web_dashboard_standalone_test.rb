@@ -77,6 +77,62 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
     assert_equal [403, '1'], [status, headers['x-stamp']]
   end
 
+  def test_locale_pick_is_stored_in_the_session_and_rendered_on_the_next_get
+    skip 'dashboard build missing (run `bin/rake frontend:build`)' unless File.exist?(INDEX)
+    session = {}
+
+    status, headers, = app.call(env('POST', '/change_locale', input: { locale: 'de' }.to_json)
+                                    .merge(SAME_ORIGIN, 'HTTP_REFERER' => 'http://example.org/jobs/queues',
+                                                        'rack.session' => session))
+
+    assert_equal 302, status
+    assert_equal 'http://example.org/jobs/queues', headers['location']
+    assert_equal 'de', session[:locale]
+
+    _status, _headers, body = app.call(env('GET', '/', accept: 'text/html', script_name: '/jobs')
+                                           .merge('rack.session' => session))
+    html = body.join
+
+    assert_includes html, '<div id="wurk-root" data-locale="de">'
+    assert_includes html, 'window.__WURK_SESSION_LOCALE__ = "de";'
+  end
+
+  def test_locale_pick_is_confined_to_the_posting_session
+    skip 'dashboard build missing (run `bin/rake frontend:build`)' unless File.exist?(INDEX)
+    session = {}
+    request = env('POST', '/change_locale', input: { locale: 'de' }.to_json)
+    app.call(request.merge(SAME_ORIGIN, 'rack.session' => session))
+
+    _status, _headers, body = app.call(env('GET', '/', accept: 'text/html').merge('HTTP_ACCEPT_LANGUAGE' => 'ja'))
+    html = body.join
+
+    assert_includes html, 'data-locale="ja"'
+    refute_includes html, '__WURK_SESSION_LOCALE__'
+  end
+
+  def test_unsupported_and_missing_locales_redirect_without_storing
+    [nil, 'he'].each do |locale|
+      session = {}
+      input = locale ? { locale: locale }.to_json : ''
+
+      request = env('POST', '/change_locale', input: input, script_name: '/jobs')
+      status, headers, = app.call(request.merge(SAME_ORIGIN, 'rack.session' => session))
+
+      assert_equal 302, status
+      assert_equal '/jobs/', headers['location']
+      refute session.key?(:locale)
+    end
+  end
+
+  def test_locale_pick_still_requires_the_same_origin
+    session = {}
+    status, = app.call(env('POST', '/change_locale', input: { locale: 'de' }.to_json)
+                           .merge('HTTP_ORIGIN' => 'http://evil.example', 'rack.session' => session))
+
+    assert_equal 403, status
+    refute session.key?(:locale)
+  end
+
   # Plain HTTP on a LAN host sends no Fetch Metadata; the engine's U9 rule
   # (Origin equal to this origin) applies on this mount too.
   def test_a_matching_origin_passes_without_fetch_metadata

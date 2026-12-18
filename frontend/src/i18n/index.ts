@@ -34,6 +34,13 @@ const QUERY_KEY = 'locale';
 // strings, so a host can override copy without re-shipping a translation file.
 const RTL_LANGS = ['ar', 'he', 'fa'];
 
+declare global {
+  interface Window {
+    /** Server-side locale stored in the session by a POST to change_locale. */
+    __WURK_SESSION_LOCALE__?: string;
+  }
+}
+
 export function directionFor(loc: string): 'rtl' | 'ltr' {
   return RTL_LANGS.includes(loc.toLowerCase().split('-')[0]) ? 'rtl' : 'ltr';
 }
@@ -74,6 +81,10 @@ function fromQuery(): string | undefined {
   return normalizeTag(new URLSearchParams(window.location.search).get(QUERY_KEY));
 }
 
+function fromSession(): string | undefined {
+  return normalizeTag(window.__WURK_SESSION_LOCALE__);
+}
+
 function fromStorage(): string | undefined {
   // localStorage throws SecurityError / QuotaExceededError in private mode and
   // sandboxed iframes — same guard the nav-collapsed preference uses.
@@ -103,7 +114,11 @@ function fromNavigator(): string | undefined {
 
 /** Highest-precedence locale source that yields a usable tag. */
 export function detectLocale(): string {
-  return fromQuery() ?? fromStorage() ?? fromRoot() ?? fromNavigator() ?? 'en';
+  // The session pick outranks a stored pick: it is the explicit, current choice
+  // made through change_locale, while storage is just the last browser choice.
+  return (
+    fromQuery() ?? fromSession() ?? fromStorage() ?? fromRoot() ?? fromNavigator() ?? 'en'
+  );
 }
 
 /** Mirror a locale onto the document: `lang`, and `dir` on both html and root. */

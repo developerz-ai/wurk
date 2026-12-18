@@ -154,4 +154,9 @@ Wurk::Engine.routes.draw do
   static_file = /\.(?:js|mjs|css|map|json|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|txt)\z/i
   get '*path', to: 'dashboard#index', format: false,
                constraints: ->(req) { req.format == :html && !req.path.match?(static_file) }
+
+  # Sidekiq §25.4: store the SPA's language pick in the session, then reload
+  # the shell so the first paint uses it. Declared after the GET catch-all so
+  # its GET-only constraint keeps this POST out of the shell's path.
+  post 'change_locale', to: 'dashboard#change_locale'
 end

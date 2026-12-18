@@ -80,6 +80,10 @@ module Wurk
 
         def logger = ::Wurk.logger
 
+        # A host's Rack session middleware supplies the hash; without it the
+        # endpoint can still write a pick for this request harmlessly.
+        def session = (@request.env['rack.session'] ||= {})
+
         private
 
         def render(json: nil, html: nil, body: nil, status: 200, content_type: nil, layout: nil) # rubocop:disable Lint/UnusedMethodArgument -- ActionController's keyword

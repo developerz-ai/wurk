@@ -42,11 +42,12 @@ class CsrfSameOriginTest < Wurk::Test::EngineCase
                    .difference(::Wurk::SameOriginGuard::SAFE_METHODS).freeze
 
   # The guard-protected controllers, keyed by the engine-relative controller
-  # name route.defaults carries. DashboardController serves GET-only routes;
-  # the Wurk::API mount answers nil (no :controller
+  # name route.defaults carries. The Wurk::API mount answers nil (no :controller
   # default) and is token-authenticated, not cookie-ambient — outside the CSRF
   # surface by design.
-  GUARDED_CONTROLLERS = { 'wurk/api' => true, 'wurk/extensions' => true, 'wurk/profiles' => true }.freeze
+  GUARDED_CONTROLLERS = {
+    'wurk/api' => true, 'wurk/dashboard' => true, 'wurk/extensions' => true, 'wurk/profiles' => true
+  }.freeze
 
   # `/wurk` — where test/dummy mounts the engine. Route path specs are
   # engine-relative; the probes hit the full app.
@@ -105,12 +106,29 @@ class CsrfSameOriginTest < Wurk::Test::EngineCase
   end
 
   # `.../all/:cmd` bulk-drain routes wipe the whole global zset — excluded
-  # here (see class comment), as is the profile upload, which answers a 302 to
-  # a third party (ProfilesEndpointsTest drives it with the store stubbed);
-  # everything else must reach the controller and succeed for a genuine
-  # same-origin request.
+  # here (see class comment), as are the two POSTs whose contract is a 302
+  # redirect rather than a 2xx: the profile upload to a third party
+  # (ProfilesEndpointsTest drives it with the store stubbed) and the locale
+  # pick's reload-page (DashboardLocaleTest drives it). Everything else must
+  # reach the controller and succeed for a genuine same-origin request.
+  REDIRECT_ROUTES = ["#{ENGINE_MOUNT}/profiles/", "#{ENGINE_MOUNT}/change_locale"].freeze
+
   def safe_2xx_routes
-    all_mutating_routes.reject { |r| r[:path].include?('/all/') || r[:path].start_with?("#{ENGINE_MOUNT}/profiles/") }
+    all_mutating_routes.reject do |route|
+      route[:path].include?('/all/') || REDIRECT_ROUTES.any? { |prefix| route[:path].start_with?(prefix) }
+    end
+  end
+
+  # A cross-origin locale POST is rejected before the action runs, so its
+  # contract is the same 403. The 302 direction is covered by the locale test.
+  def test_locale_redirect_is_same_origin_only
+    post "#{ENGINE_MOUNT}/change_locale", { locale: 'de' }, 'HTTP_ORIGIN' => 'http://evil.example'
+
+    assert_equal 403, last_response.status
+
+    post "#{ENGINE_MOUNT}/change_locale", { locale: 'de' }, 'HTTP_SEC_FETCH_SITE' => 'same-origin'
+
+    assert_equal 302, last_response.status
   end
 
   def test_every_mutating_route_403s_without_same_origin_header
@@ -232,7 +250,7 @@ class CsrfSameOriginTest < Wurk::Test::EngineCase
   # All specs the probes cover — the fixture-backed ones plus the
   # segment-free routes that need no materialization.
   PROBED_SPECS = (PROBE_FIXTURES.keys + %w[
-    /api/retries /api/scheduled /api/dead /api/busy/quiet /api/busy/stop
+    /api/retries /api/scheduled /api/dead /api/busy/quiet /api/busy/stop /change_locale
   ]).freeze
 
   # Body params each action needs: a Symbol resolves to a seeded fixture,
