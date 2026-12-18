@@ -16,6 +16,7 @@ module Wurk
       # Dashboard::Controller instead of ActionController.
       class ShellEndpoint < Controller
         def index
+          response.headers['cache-control'] = 'private, no-store'
           render html: Shell.new(request, asset_base: "#{request.script_name.chomp('/')}#{AssetMount::PREFIX}").html
         end
 
@@ -36,6 +37,8 @@ module Wurk
           referer = request.referer
           return referer if referer && ::URI.parse(referer).host == request.host
 
+          "#{request.script_name}/"
+        rescue ::URI::InvalidURIError
           "#{request.script_name}/"
         end
       end

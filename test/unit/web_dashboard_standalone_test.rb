@@ -4,6 +4,7 @@ require_relative '../test_helper'
 require 'wurk/web/dashboard/routes'
 require 'rack'
 require 'rack/mock'
+require 'rack/session/cookie'
 require 'json'
 require 'wurk/web'
 
@@ -79,22 +80,30 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
 
   def test_locale_pick_is_stored_in_the_session_and_rendered_on_the_next_get
     skip 'dashboard build missing (run `bin/rake frontend:build`)' unless File.exist?(INDEX)
-    session = {}
+    session_app = Rack::Session::Cookie.new(app, secret: 'a' * 64)
 
-    status, headers, = app.call(env('POST', '/change_locale', input: { locale: 'de' }.to_json)
-                                    .merge(SAME_ORIGIN, 'HTTP_REFERER' => 'http://example.org/jobs/queues',
-                                                        'rack.session' => session))
+    status, headers, = session_app.call(env('POST', '/change_locale', input: { locale: 'de' }.to_json)
+                                            .merge(SAME_ORIGIN, 'HTTP_REFERER' => 'http://example.org/jobs/queues'))
 
     assert_equal 302, status
     assert_equal 'http://example.org/jobs/queues', headers['location']
-    assert_equal 'de', session[:locale]
+    cookie = headers.fetch('set-cookie').split(';', 2).first
 
-    _status, _headers, body = app.call(env('GET', '/', accept: 'text/html', script_name: '/jobs')
-                                           .merge('rack.session' => session))
+    _status, response_headers, body = session_app.call(env('GET', '/', accept: 'text/html', script_name: '/jobs')
+                                                            .merge('HTTP_COOKIE' => cookie))
     html = body.join
 
+    assert_equal 'private, no-store', response_headers['cache-control']
     assert_includes html, '<div id="wurk-root" data-locale="de">'
     assert_includes html, 'window.__WURK_SESSION_LOCALE__ = "de";'
+  end
+
+  def test_malformed_locale_referer_falls_back_to_mount
+    request = env('POST', '/change_locale', input: { locale: 'de' }.to_json, script_name: '/jobs')
+    status, headers, = app.call(request.merge(SAME_ORIGIN, 'HTTP_REFERER' => 'http://example.org/invalid path'))
+
+    assert_equal 302, status
+    assert_equal '/jobs/', headers['location']
   end
 
   def test_locale_pick_is_confined_to_the_posting_session
@@ -190,6 +199,7 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
       status, headers, body = app.call(env('GET', path, accept: 'text/html', script_name: '/jobs'))
 
       assert_equal 200, status, path
+      assert_equal 'private, no-store', headers['cache-control']
       assert_includes headers['content-type'], 'text/html'
       assert_includes body.join, 'window.__WURK_BASE__ = "/jobs";', path
     end

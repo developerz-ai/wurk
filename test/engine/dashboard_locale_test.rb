@@ -145,6 +145,22 @@ class DashboardLocaleTest < Wurk::Test::EngineCase
     assert_includes last_response.body, 'window.__WURK_SESSION_LOCALE__ = "de"'
   end
 
+  def test_change_locale_reloads_the_referring_page
+    post '/wurk/change_locale', { locale: 'de' },
+         'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_REFERER' => 'http://example.org/wurk/queues?sort=name'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/queues?sort=name', last_response['Location']
+  end
+
+  def test_change_locale_with_malformed_referer_falls_back_to_mount
+    post '/wurk/change_locale', { locale: 'de' },
+         'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_REFERER' => 'http://example.org/invalid path'
+
+    assert_equal 302, last_response.status
+    assert_equal 'http://example.org/wurk/', last_response['Location']
+  end
+
   # A second, cookieless visitor carries none of the first visitor's session
   # data: clearing the jar is the same request shape as a new browser here.
   def test_change_locale_is_confined_to_the_posting_session

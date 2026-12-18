@@ -35,6 +35,8 @@ module Wurk
       return referer if referer && ::URI.parse(referer).host == request.host
 
       "#{request.script_name}/"
+    rescue ::URI::InvalidURIError
+      "#{request.script_name}/"
     end
 
     # AssetMount sits in the host's stack, so its URL carries the host's own
