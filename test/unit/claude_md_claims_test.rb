@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'tmpdir'
+require 'fileutils'
 
 # Guards claims in CLAUDE.md the same way readme_claims_test.rb gates
 # README.md and llms_txt_test.rb gates llms.txt: any sidekiq-* gem claimed
@@ -34,7 +36,7 @@ class ClaudeMdClaimsTest < Minitest::Test
   # A relative filesystem path with at least one slash. Prose backticks in the
   # table are CLI invocations (`wurk boot-check`, `preflight --app`) with spaces,
   # so they never match. A wildcard stays a path and is expanded with Dir.glob.
-  PATH_TOKEN = %r{\A[A-Za-z0-9._-]+/[\w./*+-]*\z}
+  PATH_TOKEN = %r{\A[A-Za-z0-9._-]+/[\w./*?\[\]{}!,+-]*\z}
 
   def setup
     @text = File.read(CLAUDE_MD)
@@ -67,16 +69,46 @@ class ClaudeMdClaimsTest < Minitest::Test
   end
 
   def test_a_stale_architecture_path_fails_and_names_the_path
-    stale = 'lib/wurk/this_file_was_renamed.rb'
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, 'lib/wurk'))
+      File.write(File.join(root, 'lib/wurk/engine.rb'), '')
+      stale = 'lib/wurk/this_file_was_renamed.rb'
 
-    assert_empty architecture_path_problems(architecture_table('lib/wurk/engine.rb')),
-                 'the fixture itself must be clean before it can prove a failure'
+      assert_empty architecture_path_problems(architecture_table('lib/wurk/engine.rb'), root: root)
 
-    error = assert_raises(Minitest::Assertion) do
-      assert_architecture_paths_exist(architecture_table(stale))
+      text = architecture_table("lib/wurk/engine.rb`, `#{stale}")
+      error = assert_raises(Minitest::Assertion) { assert_architecture_paths_exist(text, root: root) }
+      assert_includes error.message, stale
     end
+  end
 
-    assert_includes error.message, stale
+  def test_glob_patterns_are_all_checked
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, 'lib/wurk'))
+      File.write(File.join(root, 'lib/wurk/engine.rb'), '')
+      %w[lib/wurk/removed?.rb lib/wurk/removed[ab].rb lib/wurk/{absent,missing}.rb].each do |stale|
+        text = architecture_table("lib/wurk/engine.rb`, `#{stale}")
+        error = assert_raises(Minitest::Assertion) { assert_architecture_paths_exist(text, root: root) }
+        assert_includes error.message, stale
+      end
+      %w[lib/wurk/engin?.rb lib/wurk/engin[ef].rb lib/wurk/{engine,missing}.rb].each do |pattern|
+        assert_empty architecture_path_problems(architecture_table(pattern), root: root)
+      end
+    end
+  end
+
+  def test_table_rows_accept_optional_outer_pipes
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, 'lib/wurk'))
+      File.write(File.join(root, 'lib/wurk/engine.rb'), '')
+      ['Engine | Dashboard | `lib/wurk/missing.rb`',
+       '| Engine | Dashboard | `lib/wurk/missing.rb`',
+       'Engine | Dashboard | `lib/wurk/missing.rb` |'].each do |row|
+        text = architecture_table('lib/wurk/engine.rb') + "#{row}\n"
+        error = assert_raises(Minitest::Assertion) { assert_architecture_paths_exist(text, root: root) }
+        assert_includes error.message, 'lib/wurk/missing.rb'
+      end
+    end
   end
 
   def test_a_missing_or_empty_path_column_cannot_pass_silently
@@ -134,7 +166,7 @@ class ClaudeMdClaimsTest < Minitest::Test
     header = lines.find_index { |line| table_cells(line) == TABLE_HEADER }
     return ['architecture table header (`| Layer | Owns | Path |`) is missing'] unless header
 
-    rows = lines.drop(header + 2).take_while { |line| line.strip.start_with?('|') }
+    rows = lines.drop(header + 2).take_while { |line| line.include?('|') && !line.strip.empty? }
     return ['architecture table has no data rows'] if rows.empty?
 
     rows.each_with_index.flat_map { |line, index| architecture_row_problems(line, index, root) }
@@ -157,7 +189,8 @@ class ClaudeMdClaimsTest < Minitest::Test
 
   def table_cells(line)
     parts = line.strip.split('|', -1)
-    parts = parts[1...-1] if parts.first == '' && parts.last == ''
+    parts.shift if parts.first == ''
+    parts.pop if parts.last == ''
     parts.map(&:strip)
   end
 
@@ -167,6 +200,6 @@ class ClaudeMdClaimsTest < Minitest::Test
 
   def path_exists?(path, root)
     full = File.join(root, path)
-    path.include?('*') ? Dir.glob(full).any? : File.exist?(full)
+    path.match?(/[*?\[\]{}]/) ? Dir.glob(full).any? : File.exist?(full)
   end
 end
