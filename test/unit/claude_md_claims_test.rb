@@ -30,7 +30,7 @@ class ClaudeMdClaimsTest < Minitest::Test
   # ("in the [`ecosystem` CI job](...)"), the form README.md:300 uses.
   CI_CLAIM = /\b(?:passes? \w+ own test suite against Wurk|in CI|in the \[?`ecosystem` CI job|on every push)\b/
 
-  TABLE_HEADER = ['Layer', 'Owns', 'Path'].freeze
+  TABLE_HEADER = %w[Layer Owns Path].freeze
   # A relative filesystem path with at least one slash. Prose backticks in the
   # table are CLI invocations (`wurk boot-check`, `preflight --app`) with spaces,
   # so they never match. A wildcard stays a path and is expanded with Dir.glob.
@@ -68,6 +68,7 @@ class ClaudeMdClaimsTest < Minitest::Test
 
   def test_a_stale_architecture_path_fails_and_names_the_path
     stale = 'lib/wurk/this_file_was_renamed.rb'
+
     assert_empty architecture_path_problems(architecture_table('lib/wurk/engine.rb')),
                  'the fixture itself must be clean before it can prove a failure'
 
@@ -120,6 +121,7 @@ class ClaudeMdClaimsTest < Minitest::Test
 
   def assert_architecture_paths_exist(text, root: ROOT)
     problems = architecture_path_problems(text, root: root)
+
     assert_empty problems,
                  "lib/CLAUDE.md architecture index points at missing paths:\n#{problems.join("\n")}"
   end
@@ -135,23 +137,21 @@ class ClaudeMdClaimsTest < Minitest::Test
     rows = lines.drop(header + 2).take_while { |line| line.strip.start_with?('|') }
     return ['architecture table has no data rows'] if rows.empty?
 
-    rows.each_with_index.flat_map do |line, index|
-      cells = table_cells(line)
-      label = cells[0].to_s.empty? ? "row #{index + 1}" : cells[0]
+    rows.each_with_index.flat_map { |line, index| architecture_row_problems(line, index, root) }
+  end
 
-      if cells.length != 3
-        ["architecture table row #{label} has #{cells.length} columns, expected 3"]
-      elsif cells[2].strip.empty?
-        ["architecture table row #{label} has an empty Path column"]
-      else
-        paths = cells[2].scan(/`([^`]+)`/).flatten.select { |token| repo_path_token?(token) }
-        if paths.empty?
-          ["architecture table row #{label} names no repository path in its Path column"]
-        else
-          paths.reject { |path| path_exists?(path, root) }
-               .map { |path| "#{path} (architecture table row #{label})" }
-        end
-      end
+  def architecture_row_problems(line, index, root)
+    cells = table_cells(line)
+    label = cells[0].to_s.empty? ? "row #{index + 1}" : cells[0]
+    return ["architecture table row #{label} has #{cells.length} columns, expected 3"] if cells.length != 3
+    return ["architecture table row #{label} has an empty Path column"] if cells[2].strip.empty?
+
+    paths = cells[2].scan(/`([^`]+)`/).flatten.select { |token| repo_path_token?(token) }
+    if paths.empty?
+      ["architecture table row #{label} names no repository path in its Path column"]
+    else
+      paths.reject { |path| path_exists?(path, root) }
+           .map { |path| "#{path} (architecture table row #{label})" }
     end
   end
 
