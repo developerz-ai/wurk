@@ -176,7 +176,8 @@ UNGATED_SCRIPTS = (%w[
 ] + ALGO_SCRIPTS).freeze
 GATE_SCRIPTS = BENCH_SCRIPTS.reject { |s| UNGATED_SCRIPTS.include?(File.basename(s)) }.freeze
 
-desc 'Run the benchmark gate (enqueue, fetch+execute, bulk enqueue, swarm boot, memory)'
+desc 'Run the benchmark gate (enqueue, fetch+execute, bulk enqueue, swarm boot, memory, ' \
+     'scheduled polling, command building, fetch+execute on 100 queues)'
 task :bench do
   GATE_SCRIPTS.each do |script|
     puts "\n=== #{File.basename(script)} ==="
