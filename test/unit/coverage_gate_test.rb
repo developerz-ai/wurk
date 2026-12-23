@@ -23,6 +23,17 @@ class CoverageGateTest < Wurk::Test::UnitCase
     super
   end
 
+  # SimpleCov does not see a file loaded before it starts, and the engine helper loads the
+  # whole app. A run whose first file was an engine test measured 72% of a 98% suite.
+  def test_the_engine_helper_measures_the_app_it_loads
+    script = "require './test/engine_test_helper'\n" \
+             "exit!(Coverage.peek_result.key?(File.expand_path('lib/wurk/client.rb')))"
+    env = { 'COVERAGE' => '1', PART::ENV_KEY => "probe-#{Process.pid}" }
+    output, status = Open3.capture2e(env, RbConfig.ruby, '-Ilib', '-Itest', '-e', script, chdir: Wurk::Test::SuiteWeights::ROOT)
+
+    assert_predicate status, :success?, output
+  end
+
   def test_parts_that_cover_the_suite_once_have_no_problem
     part('shard-1', files: FILES.first(1))
     part('shard-2', files: FILES.last(1))

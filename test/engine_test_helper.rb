@@ -6,6 +6,7 @@ ENV['RAILS_ENV'] ||= 'test'
 ENV['WURK_DISABLED'] = '1' # engine tests boot the host; integration tests
 # opt back into forking explicitly.
 
+require_relative 'support/coverage_start'
 require_relative 'dummy/config/environment'
 
 require_relative 'test_helper'

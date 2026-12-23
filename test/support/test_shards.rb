@@ -11,9 +11,14 @@ module Wurk
     # together they run every file exactly once (test/unit/test_shards_test.rb).
     module TestShards
       ENV_KEY = 'WURK_TEST_SHARD'
-      GLOBS = %w[test/unit/**/*_test.rb test/integration/**/*_test.rb test/engine/**/*_test.rb].freeze
+      # In load order: the engine tests load the dummy Rails app, the others must not find it loaded.
+      LAYERS = %w[unit integration engine].freeze
 
-      def self.all(root = SuiteWeights::ROOT) = Dir.glob(GLOBS, base: root).sort
+      def self.all(root = SuiteWeights::ROOT)
+        in_load_order(Dir.glob(LAYERS.map { |layer| "test/#{layer}/**/*_test.rb" }, base: root))
+      end
+
+      def self.in_load_order(files) = files.sort_by { |file| [LAYERS.index(file.split('/')[1]), file] }
 
       def self.pick(files, spec = ENV.fetch(ENV_KEY, nil))
         return files if spec.to_s.empty?
@@ -31,7 +36,7 @@ module Wurk
           shares[lightest].concat(group)
           loads[lightest] += weight_of(group)
         end
-        shares.map(&:sort)
+        shares.map { |share| in_load_order(share) }
       end
 
       def self.weight_of(group) = group.sum { |file| SuiteWeights.of(file) }

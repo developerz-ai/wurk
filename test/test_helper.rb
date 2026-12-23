@@ -1,12 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'support/coverage_part'
-
-if ENV['COVERAGE']
-  require_relative 'support/coverage_profile'
-  SimpleCov.coverage_dir Wurk::Test::CoveragePart.dir
-  SimpleCov.start { Wurk::Test::CoverageProfile.apply(self, gate: Wurk::Test::CoveragePart.name.nil?) }
-end
+require_relative 'support/coverage_start'
 
 $LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
 

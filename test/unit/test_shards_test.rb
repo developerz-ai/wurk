@@ -35,7 +35,7 @@ class TestShardsTest < Wurk::Test::UnitCase
   end
 
   def test_any_number_of_shards_covers_every_file_exactly_once
-    (1..8).each { |total| assert_equal SHARDS.all, SHARDS.split(SHARDS.all, total).flatten.sort }
+    (1..8).each { |total| assert_equal files_on_disk, SHARDS.split(SHARDS.all, total).flatten.sort }
   end
 
   # Loading a test file runs its tests, so a pair on two shards would run them twice.
@@ -50,6 +50,14 @@ class TestShardsTest < Wurk::Test::UnitCase
       shards = SHARDS.split(SHARDS.all, total)
 
       pairs.each { |pair| assert(shards.any? { |files| (pair - files).empty? }, "#{pair.inspect} split over #{total}") }
+    end
+  end
+
+  # Every file is loaded before the first test runs, so what loads first decides whether
+  # Rails is there when a unit test's file asks.
+  def test_every_shard_loads_the_engine_tests_last
+    [SHARDS.all, *SHARDS.split(SHARDS.all, 3)].each do |files|
+      assert_equal %w[unit integration engine], files.map { |file| file.split('/')[1] }.uniq
     end
   end
 
