@@ -54,6 +54,25 @@ class OrphanReclaimLostReplyTest < Wurk::Test::UnitCase
     assert_equal 0, @observer.call('LLEN', @public_queue)
   end
 
+  # Dragonfly stores an expiry set inside a script 1 to 3 ms off, so the counter
+  # does not hold the exact moment the kill drew.
+  def test_a_kill_is_recognised_when_the_store_moved_its_expiry_by_milliseconds
+    jid = SecureRandom.hex(12)
+    payload = orphan(jid, prior_recoveries: THRESHOLD)
+    @proxy.drop_reply_to(/#{jid}/)
+    observer = @observer
+    reaper = Wurk::Fetcher::OrphanReclaim.new(@config)
+    reaper.define_singleton_method(:settle_lost_reply) do |keys, *rest|
+      observer.call('PEXPIREAT', keys.last, observer.call('PEXPIRETIME', keys.last) + 3)
+      super(keys, *rest)
+    end
+
+    assert reaper.call(@private_list, @public_queue, payload), 'the kill this call made is reported as a move'
+
+    assert_equal 1, @proxy.dropped
+    assert_equal [[jid, Wurk::Middleware::PoisonPill::Poisoned]], @deaths, 'death handlers fire once'
+  end
+
   # Nothing is written for a discarded job but its recovery counter, which is
   # what has to prove the kill.
   def test_a_discard_whose_reply_was_lost_still_fires_the_death_handlers
