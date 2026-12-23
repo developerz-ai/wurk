@@ -3,19 +3,17 @@ import { screen, fireEvent, cleanup, waitFor, within } from '@solidjs/testing-li
 import appSource from './App.tsx?raw';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
 import { renderRouter } from './test-router-adapter';
-import { useNavigate, type RouteDefinition } from '@solidjs/router';
+import type { RouteDefinition } from '@solidjs/router';
 import { Loading, createSignal, type Component, type ParentProps } from 'solid-js';
 import { routes } from './App';
 import ErrorBoundary from './components/ErrorBoundary';
+import { appHref } from './basePath';
 import { t } from './i18n';
 
 type RouteList = readonly RouteDefinition[];
 
-// The shell's links navigate in-app, as the nav's anchors do.
-const Link = (props: ParentProps<{ href: string }>) => {
-  const navigate = useNavigate();
-  return <a href={props.href} onClick={(event) => { event.preventDefault(); navigate(props.href); }}>{props.children}</a>;
-};
+// Navigates in-app the way the nav's anchors do.
+const Link = (props: ParentProps<{ href: string }>) => <a href={appHref(props.href)}>{props.children}</a>;
 
 function RouteBoundary(props: ParentProps) {
   return <Loading fallback={<div>loading</div>}>{props.children}</Loading>;
@@ -261,6 +259,10 @@ describe('routed page heading coverage', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.queryByText(t('common.error'), { exact: true })).not.toBeInTheDocument();
       expect(unexpected).toEqual([]);
+      const hrefs = [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')]
+        .filter((link) => link.target !== '_blank')
+        .map((link) => link.getAttribute('href')!);
+      expect(hrefs.filter((href) => href !== '/wurk' && !href.startsWith('/wurk/'))).toEqual([]);
     });
   }
 });

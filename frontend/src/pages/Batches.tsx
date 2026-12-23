@@ -13,7 +13,7 @@ import { RefreshError } from '../components/RefreshError';
 import { PageHeader } from '../components/PageHeader';
 import { formatNumber, relativeTime, truncate } from '../utils';
 import { SkeletonTable } from '../components/Skeleton';
-import { basePath } from '../basePath';
+import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 import { FilterBox } from '../components/FilterBox';
 import { ariaBool } from '../aria';
@@ -138,7 +138,7 @@ export default function Batches() {
                           return (
                             <tr>
                               <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                                <a href={`/batches/${batch.bid}`} title={batch.bid}>
+                                <a href={appHref(`/batches/${batch.bid}`)} title={batch.bid}>
                                   {truncate(batch.bid, 14)}
                                 </a>
                               </td>

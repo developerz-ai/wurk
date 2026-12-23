@@ -5,7 +5,7 @@ import { useParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { formatNumber, relativeTime } from '../utils';
 import { SkeletonCards } from '../components/Skeleton';
-import { basePath } from '../basePath';
+import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 
 interface BatchDetailData {
@@ -81,7 +81,7 @@ export default function BatchDetail() {
       <Match when={q.isPending}>
         <div>
           <div class="section-header" style={{ gap: '0.75rem' }}>
-            <a href="/batches" class="btn btn-sm">← {t('nav.batches')}</a>
+            <a href={appHref('/batches')} class="btn btn-sm">← {t('nav.batches')}</a>
           </div>
           <div style={{ 'margin-top': '1rem' }}>
             <SkeletonCards count={8} />
@@ -98,7 +98,7 @@ export default function BatchDetail() {
           return (
             <div>
               <div class="section-header" style={{ gap: '0.75rem' }}>
-                <a href="/batches" class="btn btn-sm">← {t('nav.batches')}</a>
+                <a href={appHref('/batches')} class="btn btn-sm">← {t('nav.batches')}</a>
                 <h1 class="page-title" style={{ margin: 0, 'font-family': 'monospace', 'font-size': '16px' }}>{data().bid}</h1>
                 <Show when={data().complete} fallback={<span class="badge badge-accent">{pct()}%</span>}>
                   <span class="badge badge-success">{t('batches.complete')}</span>
