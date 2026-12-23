@@ -29,6 +29,10 @@ class SwarmCliTest < Wurk::Test::UnitCase
   POLL_INTERVAL = 0.1
   SHUTDOWN_TIMEOUT = 10
 
+  # A dashboard signal takes a beat to arrive and another to show: 20s at production's
+  # pace. The swarm forks inside #run, so its children beat at this one.
+  def run = Wurk::Test.with_constants(Wurk::Launcher, BEAT_PAUSE: 1) { super }
+
   def setup
     super
     @ns = "swarmcli-#{::Process.pid}-#{object_id}"

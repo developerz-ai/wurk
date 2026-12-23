@@ -33,7 +33,7 @@ class DemoWorkloadTest < Wurk::Test::UnitCase
 
   def setup
     super
-    url = ENV.fetch('REDIS_URL', 'redis://localhost:6379/0').sub(%r{/\d+\z}, "/#{DB}")
+    url = ENV.fetch('REDIS_URL').sub(%r{/\d+\z}, "/#{DB}")
     @prev_config = Wurk.configuration
     cfg = Wurk::Configuration.new
     cfg.logger = Logger.new(IO::NULL)

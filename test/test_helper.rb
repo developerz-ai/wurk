@@ -1,34 +1,6 @@
 # frozen_string_literal: true
 
-if ENV['COVERAGE']
-  require 'simplecov'
-  require 'simplecov-cobertura'
-  SimpleCov.start do
-    # Both line and branch coverage on lib/ are blocking gates (>= 90%). The
-    # Cobertura report is still uploaded by CI for per-file inspection. Branch
-    # was ratcheted from ~78% to >=90% in #67; keep new code at parity.
-    enable_coverage :branch
-    primary_coverage :line
-    add_filter '/test/'
-    add_filter '/bench/'
-    # Count lib files no test ever requires, so an untested file reads as 0%
-    # instead of silently dropping out of the denominator.
-    track_files 'lib/**/*.rb'
-    minimum_coverage line: 90, branch: 90
-    formatter SimpleCov::Formatter::CoberturaFormatter
-    # SimpleCov drops a resultset entry older than merge_timeout (600s by
-    # default) when it merges, and this suite runs longer than that: the
-    # workers store their results as they finish, so the first one to finish
-    # was already stale by the time the last one did, and the merged
-    # percentage described only part of the suite.
-    #
-    # A worker that stored its result during THIS run is not a stale leftover
-    # from an earlier one — test/support/coverage_merge.rb already tells those
-    # apart by the run's start time — and its coverage has to count. The
-    # window therefore has to outlast a whole run.
-    merge_timeout 24 * 3600
-  end
-end
+require_relative 'support/coverage_start'
 
 $LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
 
@@ -138,6 +110,8 @@ module Wurk
   end
 end
 
+# Read before the next line writes ENV: `require_redis!` refuses a run nobody pointed at a server.
+Wurk::Test::REDIS_URL_GIVEN = !ENV['REDIS_URL'].to_s.empty?
 Wurk::Test.assign_redis_db(0) # serial/parent baseline (DB 1), before Wurk loads
 
 require 'wurk'
@@ -165,6 +139,7 @@ COVERAGE_STARTED_AT = Time.now.to_i
 require_relative 'support/coverage_merge'
 require_relative 'support/redis_db_lock'
 require_relative 'support/suite_balance'
+require_relative 'support/suite_report'
 
 if ENV['COVERAGE'] && defined?(SimpleCov)
   require 'fileutils'
@@ -184,6 +159,7 @@ if ENV['COVERAGE'] && defined?(SimpleCov)
     # Last thing before SimpleCov's at-exit merge: every worker has been reaped
     # and has stored, so an entry missing now is missing from the merge.
     Wurk::Test::CoverageMerge.verify!(since: COVERAGE_STARTED_AT) if Minitest.respond_to?(:parallel_fork_number)
+    Wurk::Test::CoveragePart.record!(SimpleCov.coverage_path) if Wurk::Test::CoveragePart.name
   end
 end
 
@@ -235,7 +211,13 @@ module Wurk
 
     # Without this a suite with no server dies inside the forked workers, as a
     # connection backtrace followed by `Marshal.load: marshal data too short`.
+    # The default server, localhost:6379, is someone's data, and every teardown flushes a DB.
     def self.require_redis!
+      unless REDIS_URL_GIVEN
+        abort_preconditions('REDIS_URL is not set, and the suite never falls back to the shared localhost:6379: ' \
+                            'start a private server with `eval "$(bin/redis env)"`, or set REDIS_URL.')
+      end
+
       uri = URI.parse(ENV.fetch('REDIS_URL'))
       Socket.tcp(uri.host, uri.port, connect_timeout: 2).close
     rescue SystemCallError, SocketError, IOError => e
@@ -291,6 +273,7 @@ if Minitest.respond_to?(:parallel_fork_suites)
   Minitest.singleton_class.prepend(Module.new do
     def parallel_fork_suites = Wurk::Test::SuiteBalance.order(super, parallel_fork_number)
   end)
+  Minitest.singleton_class.prepend(Wurk::Test::SuiteReport::Workers)
 end
 
 if ENV.fetch(Wurk::Test::RedisDbLock::OWNER_ENV, nil) == Process.pid.to_s
@@ -356,7 +339,10 @@ if Minitest.respond_to?(:after_parallel_fork)
   end
 end
 
+require_relative 'support/constants'
+require_relative 'support/progress_wait'
 require_relative 'support/redis_namespace'
+require_relative 'support/redis_server_binary'
 require_relative 'support/swarm_teardown'
 require_relative 'support/command_spy'
 require_relative 'support/recording_pool'
@@ -394,6 +380,7 @@ module Wurk
     # Base class for non-engine tests.
     class UnitCase < ::Minitest::Test
       include RedisNamespace
+      include RedisServerBinary
       include SwarmTeardown
 
       def self.parallelize_me!

@@ -33,7 +33,10 @@ case "$role" in
     # none, so it would fork the node's 6 under a 768Mi memory limit. Two is
     # plenty for the demo's trickle; the deployment env can still override.
     export WURK_DISABLED=1 WURK_COUNT="${WURK_COUNT:-2}"
+    # `rails runner` leaves a piped stdout buffered, so `kubectl logs` showed the
+    # swarm's lines minutes late and lost the last ones when the pod was killed.
     exec bundle exec rails runner "
+      \$stdout.sync = true
       swarm = Wurk::Swarm.new(topology: Wurk.configuration.topology)
       swarm.boot
       swarm.supervise

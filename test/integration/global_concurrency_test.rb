@@ -96,6 +96,10 @@ class GlobalConcurrencyTest < Wurk::Test::UnitCase
   # is running something of its own.
   DRAIN_BUDGET = 60 * Integer(ENV.fetch('NCPU', 4)).clamp(4, 14)
 
+  # Production's slot TTL is a minute, and the SIGKILL test has to outwait it. Two
+  # heartbeats is the least that lets a live holder refresh its slot in time.
+  SHORT_SLOT_TTL = 2 * Wurk::Heartbeat::BEAT_PAUSE
+
   def setup
     super
     @ns = "gc-#{Process.pid}-#{object_id}"
@@ -143,30 +147,8 @@ class GlobalConcurrencyTest < Wurk::Test::UnitCase
   # exit path, so this test carries none of the shutdown-ordering risk the
   # class comment describes.
   def test_a_sigkilled_slot_holder_recovers_its_capacity_within_the_ttl
-    queue = "#{@ns}-kill9"
-    started_key = "#{@ns}-started"
-    config = build_config(queue => 1)
-    push(queue, GlobalConcurrencySleeperWorker, [Wurk::Test.redis_url, started_key])
-    elapsed = nil
-
-    with_swarm(config, Wurk::Topology.flat(count: 1, queues: [queue], concurrency: 1)) do |swarm|
-      assert wait_for(15) { started_count(started_key) >= 1 },
-             'the sleeper never started — never took the slot to begin with'
-      assert_equal 1, slot_count(queue), 'the job must hold the slot while it runs'
-
-      hold_taken_at = monotonic
-      ::Process.kill('KILL', swarm.children.keys.first)
-      recovered = wait_for(Wurk::QueueSlot::TTL_SECONDS + 30) { started_count(started_key) >= 2 }
-      elapsed = monotonic - hold_taken_at
-
-      assert recovered, 'the replacement worker never resumed — capacity never recovered ' \
-                        "(started #{started_count(started_key)} time(s))"
-      assert_operator elapsed, :>=, Wurk::QueueSlot::TTL_SECONDS - 10,
-                      'recovered suspiciously fast — the TTL should have to actually elapse'
-    end
-  ensure
-    cleanup_queue(queue)
-    @pool.with { |c| c.call('DEL', started_key) }
+    # The children are forked inside the block, so they run on the shorter TTL too.
+    Wurk::Test.with_constants(Wurk::QueueSlot, TTL_SECONDS: SHORT_SLOT_TTL) { assert_capacity_returns_after_the_ttl }
   end
 
   # The hard part of the slice, proven with real processes rather than a
@@ -225,6 +207,33 @@ class GlobalConcurrencyTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def assert_capacity_returns_after_the_ttl
+    queue = "#{@ns}-kill9"
+    started_key = "#{@ns}-started"
+    config = build_config(queue => 1)
+    push(queue, GlobalConcurrencySleeperWorker, [Wurk::Test.redis_url, started_key])
+    elapsed = nil
+
+    with_swarm(config, Wurk::Topology.flat(count: 1, queues: [queue], concurrency: 1)) do |swarm|
+      assert wait_for(15) { started_count(started_key) >= 1 },
+             'the sleeper never started — never took the slot to begin with'
+      assert_equal 1, slot_count(queue), 'the job must hold the slot while it runs'
+
+      hold_taken_at = monotonic
+      ::Process.kill('KILL', swarm.children.keys.first)
+      recovered = wait_for(Wurk::QueueSlot::TTL_SECONDS + 30) { started_count(started_key) >= 2 }
+      elapsed = monotonic - hold_taken_at
+
+      assert recovered, 'the replacement worker never resumed — capacity never recovered ' \
+                        "(started #{started_count(started_key)} time(s))"
+      assert_operator elapsed, :>=, Wurk::QueueSlot::TTL_SECONDS - Wurk::Heartbeat::BEAT_PAUSE,
+                      'recovered suspiciously fast — the TTL should have to actually elapse'
+    end
+  ensure
+    cleanup_queue(queue)
+    @pool.with { |c| c.call('DEL', started_key) }
+  end
 
   def build_config(caps)
     config = Wurk::Configuration.new

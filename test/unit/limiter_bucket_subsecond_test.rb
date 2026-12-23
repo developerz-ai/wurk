@@ -33,8 +33,7 @@ class LimiterBucketSubsecondTest < Wurk::Test::UnitCase
       slept << secs
       Kernel.sleep(secs)
     end
-    exhausted_in = redis_second_late_in_its_tail
-    lim.within_limit {} # exhausts a second whose boundary is ~0.15-0.3s out
+    exhausted_in = exhaust_a_second_late_in_its_tail(lim) # its boundary is ~0.15-0.3s out
     ran = false
     lim.within_limit { ran = true }
 
@@ -49,6 +48,16 @@ class LimiterBucketSubsecondTest < Wurk::Test::UnitCase
   end
 
   private
+
+  # A stalled box can run the call that should exhaust the second in the next one, whose
+  # boundary is up to a full second away. Try again until both clock reads agree.
+  def exhaust_a_second_late_in_its_tail(limiter)
+    loop do
+      second = redis_second_late_in_its_tail
+      limiter.within_limit {}
+      return second if redis_time.first == second
+    end
+  end
 
   def redis_time = @pool.with { |c| c.call('TIME').map(&:to_i) }
 

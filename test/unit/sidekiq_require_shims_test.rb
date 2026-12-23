@@ -1,15 +1,14 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/forked_probe'
 require 'fileutils'
 require 'json'
-require 'open3'
-require 'rbconfig'
 require 'tmpdir'
 
 # E12: every supported `require "sidekiq…"` path the specs document must resolve
 # to a Wurk shim once the real sidekiq gems are gone. Each path is required first
-# thing in a fresh process under this bundle, which keeps the globally installed
+# thing in a process that has loaded only this bundle, which keeps the globally installed
 # sidekiq / sidekiq-pro / sidekiq-ent gems off the load path — on a dev box
 # with them installed, an in-process require would quietly load the real gem
 # and mask a missing shim.
@@ -271,9 +270,5 @@ class SidekiqRequireShimsTest < Wurk::Test::UnitCase
 
   def probe(path, constant) = probe_script(PROBE, path, constant)
 
-  def probe_script(script, *)
-    env = { 'BUNDLE_GEMFILE' => File.join(ROOT, 'Gemfile') }
-    Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', *Wurk::Test::SUBPROCESS_COVERAGE,
-                   '-rjson', '-I', LIB, '-e', script, *)
-  end
+  def probe_script(script, *) = Wurk::Test::ForkedProbe.run(script, *)
 end

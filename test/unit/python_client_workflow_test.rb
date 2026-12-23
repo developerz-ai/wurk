@@ -3,9 +3,9 @@
 require 'minitest/autorun'
 require 'yaml'
 
-# Gates the `python-client` job of .github/workflows/test.yml — the job whose
-# required check is literally named `python-client (3.9)`, so every property
-# pinned here is also a branch-protection property.
+# Gates the `python-client` job of .github/workflows/test.yml. Its checks are named
+# `python-client (3.9)` and `python-client (3.13)`. Whether the ruleset requires one is
+# not written down here: `gh api repos/developerz-ai/wurk/rulesets` says.
 #
 # Why it exists: the job ran on `ubuntu-latest`, the label moved to Ubuntu
 # 26.04, and actions/python-versions publishes no linux-26.04 build for Python
@@ -18,7 +18,7 @@ require 'yaml'
 #
 # The migration temptations are pinned too, because each one silently deletes
 # coverage rather than failing: dropping "3.9" from the matrix (the matrix
-# label is in the required check's name, so the check would never report),
+# label is in the check's name, so the check would never report),
 # pinning the interpreter to one version inside setup-python (the 3.13 leg
 # would silently run 3.9), and `continue-on-error` on any step (the job goes
 # green while its tests are red). Each mutation case below proves the guard
@@ -32,8 +32,7 @@ class PythonClientWorkflowTest < Minitest::Test
   TEST_YML = File.join(ROOT, '.github', 'workflows', 'test.yml')
 
   JOB = 'python-client'
-  # The gated check's name. Branch protection requires `python-client (3.9)`,
-  # which only exists while the matrix supplies the suffix.
+  # The check's name; `(3.9)` only exists while the matrix supplies the suffix.
   JOB_NAME = 'python-client (${{ matrix.python-version }})'
   VERSIONS = %w[3.9 3.13].freeze
 
@@ -51,7 +50,7 @@ class PythonClientWorkflowTest < Minitest::Test
   INSTALL_COMMAND = 'pip install ./clients/python'
   TEST_COMMAND = 'python -m unittest discover -s clients/python/tests -v'
   # Gated per step, never per job: a skipped step still lets the job report,
-  # and a job-level `if:` would skip the required check itself.
+  # and a check skipped by a job-level `if:` reads as a pass.
   STEP_GATE = "env.RUN == 'true'"
 
   # --- the job as it is ----------------------------------------------------
@@ -60,8 +59,7 @@ class PythonClientWorkflowTest < Minitest::Test
     job = python_client_job
 
     assert_equal JOB_NAME, job['name'],
-                 'the job name carries the matrix version, and `python-client (3.9)` is the required ' \
-                 'check — renaming it leaves branch protection requiring a check that never reports'
+                 'the job name carries the matrix version: without it the two legs report as one check'
   end
 
   def test_the_matrix_still_runs_both_python_versions
@@ -102,7 +100,7 @@ class PythonClientWorkflowTest < Minitest::Test
   end
 
   # The tempting "fix" for the missing 3.9 build: drop 3.9 from the matrix.
-  # That deletes the required check's name instead of its failure.
+  # That deletes the check instead of its failure.
   def test_guard_rejects_a_matrix_that_dropped_python_39
     job = job_copy
     versions = job.fetch('strategy').fetch('matrix').fetch('python-version')
@@ -126,8 +124,7 @@ class PythonClientWorkflowTest < Minitest::Test
     assert_includes error.message, VERSION_SELECTION
   end
 
-  # A step that cannot fail this job: the tests run red, the required check
-  # still reports green.
+  # A step that cannot fail this job: the tests run red, the check still reports green.
   def test_guard_rejects_continue_on_error_on_any_step
     job = job_copy
     job.fetch('steps').last['continue-on-error'] = true
@@ -156,7 +153,7 @@ class PythonClientWorkflowTest < Minitest::Test
 
   def python_client_job
     workflow.fetch('jobs').fetch(JOB) do
-      flunk "test.yml lost its `#{JOB}` job — its required check `python-client (3.9)` would vanish"
+      flunk "test.yml lost its `#{JOB}` job, and with it the only run of the Python client's tests"
     end
   end
 
@@ -190,9 +187,8 @@ class PythonClientWorkflowTest < Minitest::Test
 
     VERSIONS.each do |version|
       assert_includes Array(versions), version,
-                      "the matrix must keep \"#{version}\": the required check is named " \
-                      "`#{JOB} (#{version})`, so dropping it silently deletes the check " \
-                      'instead of failing it'
+                      "the matrix must keep \"#{version}\": the check is named `#{JOB} (#{version})`, " \
+                      'so dropping it silently deletes the check instead of failing it'
     end
   end
 
@@ -234,11 +230,11 @@ class PythonClientWorkflowTest < Minitest::Test
                           .map { |step| step['name'] || step['uses'] }
 
     assert_empty offenders,
-                 "no step of `#{JOB}` may set `continue-on-error`: the required check would report " \
+                 "no step of `#{JOB}` may set `continue-on-error`: the check would report " \
                  'green while the client\'s tests are red'
   end
 
-  # A job-level `if:` would skip the required check itself, and a step with no
+  # A check skipped by a job-level `if:` reads as a pass, and a step with no
   # gate would run (and fail) on a change that cannot affect it.
   def assert_every_step_gated(job)
     ungated = steps(job).reject { |step| step['if'] == STEP_GATE }
@@ -246,6 +242,6 @@ class PythonClientWorkflowTest < Minitest::Test
 
     assert_empty ungated,
                  "every step of `#{JOB}` must carry `if: #{STEP_GATE}` — gate per step, never per " \
-                 'job, so the required check always runs and reports'
+                 'job, so the check always runs and reports'
   end
 end

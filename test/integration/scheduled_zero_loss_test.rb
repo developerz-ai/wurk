@@ -15,10 +15,11 @@ class ScheduledZeroLossTest < Wurk::Test::UnitCase
 
   def setup
     super
-    @binary = binary || binary_missing
+    require_redis_server!
     @port = free_port
     @dir = Dir.mktmpdir('wurk-zero-loss')
-    @server = spawn(@binary, '--port', @port.to_s, '--dir', @dir, '--save', '', '--enable-debug-command', 'yes',
+    @server = spawn(redis_server_binary, '--port', @port.to_s, '--dir', @dir, '--save', '',
+                    '--enable-debug-command', 'yes',
                     %i[out err] => File::NULL)
     @admin = RedisClient.config(url: url, timeout: 10).new_client
     wait_until('redis-server to answer') { ping? }
@@ -80,17 +81,6 @@ class ScheduledZeroLossTest < Wurk::Test::UnitCase
   end
 
   private
-
-  def binary_missing
-    flunk 'redis-server is required in this job' if ENV['WURK_REQUIRE_REDIS_SERVER']
-
-    skip 'no redis-server binary on PATH'
-  end
-
-  def binary
-    ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'redis-server') }
-       .find { |path| File.executable?(path) }
-  end
 
   def url = "redis://127.0.0.1:#{@port}/0"
 

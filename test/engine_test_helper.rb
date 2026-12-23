@@ -6,6 +6,7 @@ ENV['RAILS_ENV'] ||= 'test'
 ENV['WURK_DISABLED'] = '1' # engine tests boot the host; integration tests
 # opt back into forking explicitly.
 
+require_relative 'support/coverage_start'
 require_relative 'dummy/config/environment'
 
 require_relative 'test_helper'
@@ -17,6 +18,9 @@ module Wurk
   module Test
     class EngineCase < ::ActionDispatch::IntegrationTest
       include ::Rack::Test::Methods
+      # Wipes the worker's DB after every test, as for UnitCase. Without it a key an engine
+      # test left behind (`stat:deaths`) failed whichever class the worker ran next.
+      include RedisNamespace
 
       def app
         ::Rails.application

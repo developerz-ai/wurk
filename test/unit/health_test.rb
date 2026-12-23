@@ -394,24 +394,10 @@ class HealthTest < Wurk::Test::UnitCase
 
   # --- W7: slowloris-safe request handling --------------------------------
 
+  # The stalled client is cut off after REQUEST_TIMEOUT, so a probe that waited for it
+  # takes at least that long. 30s of it tells the two apart on any box.
   def test_stalled_client_does_not_block_a_second_probe
-    launcher = FakeLauncher.new(config: FakeConfig.new)
-    @server = build_server(launcher)
-    @server.start
-
-    stalled = ::TCPSocket.open('127.0.0.1', @server.port)
-    stalled.write('G')
-    started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-    raw = ::TCPSocket.open('127.0.0.1', @server.port) do |s|
-      s.write("GET /live HTTP/1.1\r\nHost: x\r\n\r\n")
-      s.read
-    end
-    elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
-
-    assert_equal 200, parse_response(raw)[:status_code]
-    assert_operator elapsed, :<, 0.5, "second probe waited #{elapsed}s behind a stalled client"
-  ensure
-    stalled&.close
+    Wurk::Test.with_constants(Wurk::Health::Server, REQUEST_TIMEOUT: 30) { assert_second_probe_does_not_wait }
   end
 
   def test_dribbling_client_is_cut_off_at_the_overall_deadline
@@ -500,6 +486,26 @@ class HealthTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def assert_second_probe_does_not_wait
+    launcher = FakeLauncher.new(config: FakeConfig.new)
+    @server = build_server(launcher)
+    @server.start
+
+    stalled = ::TCPSocket.open('127.0.0.1', @server.port)
+    stalled.write('G')
+    started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+    raw = ::TCPSocket.open('127.0.0.1', @server.port) do |s|
+      s.write("GET /live HTTP/1.1\r\nHost: x\r\n\r\n")
+      s.read
+    end
+    elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
+
+    assert_equal 200, parse_response(raw)[:status_code]
+    assert_operator elapsed, :<, 15, "second probe waited #{elapsed}s behind a stalled client"
+  ensure
+    stalled&.close
+  end
 
   # Spins long enough for the accept thread to traverse multiple
   # ACCEPT_TIMEOUT IO.select cycles with no inbound connection.

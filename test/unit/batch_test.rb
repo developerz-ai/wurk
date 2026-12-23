@@ -505,22 +505,6 @@ class BatchTest < Wurk::Test::UnitCase
     assert_same reopened, reopened.on(:success, 'X')
   end
 
-  def test_fetch_hash_array_branch_unreachable_under_resp3
-    # fetch_hash's `else` (raw.each_slice(2).to_h) only runs when HGETALL
-    # returns an Array, i.e. under RESP2. The pool negotiates RESP3 by default
-    # (redis-client), where HGETALL always returns a Hash. Exercising the else
-    # would require downgrading the protocol or mocking Redis — both barred by
-    # the test rules (real Redis only). Documented as intentionally uncovered.
-    sample =
-      Wurk.redis do |c|
-        c.call('HSET', "b-#{track(Wurk::Batch.new).bid}", 'k', 'v')
-        c.call('HGETALL', "b-#{@bids.last}")
-      end
-
-    assert_kind_of Hash, sample
-    skip 'fetch_hash array branch is unreachable under RESP3 (no mocking allowed)'
-  end
-
   private
 
   def track(batch)

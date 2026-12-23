@@ -4,6 +4,7 @@ test/unit/ai_config_test.rb
 test/unit/anchor_repin_test.rb
 test/unit/api_openapi_parity_test.rb
 test/unit/bin_check_frontend_parity_test.rb
+test/unit/bin_doctor_test.rb
 test/unit/canary_workflow_test.rb
 test/unit/changelog_index_test.rb
 test/unit/changelog_section_test.rb
@@ -16,6 +17,8 @@ test/unit/cutover_claims_test.rb
 test/unit/deploy_demo_workflow_test.rb
 test/unit/docs_links_test.rb
 test/unit/ecosystem_workflow_permissions_test.rb
+test/unit/examples_kubernetes_test.rb
+test/unit/examples_ops_test.rb
 test/unit/forbidden_claims_test.rb
 test/unit/global_test_mode_guard_test.rb
 test/unit/guard_manifest_test.rb
@@ -41,6 +44,7 @@ test/unit/sidekiq_require_shims_test.rb
 test/unit/site_code_blocks_test.rb
 test/unit/spec_constants_test.rb
 test/unit/spec_docs_test.rb
+test/unit/test_shards_test.rb
 test/unit/test_workflow_permissions_test.rb
 test/unit/toolchain_pins_test.rb
 test/unit/topology_workflow_test.rb

@@ -38,11 +38,15 @@ group :development, :test do
 end
 
 group :test do
-  # CI pins a Rails series via RAILS_VERSION ("8.1"); locally it floats to the
-  # newest supported Rails.
+  # CI pins a Rails series via RAILS_VERSION ("8.1", or "main" for the canary);
+  # locally it floats to the newest supported Rails.
   rails_version = ENV.fetch('RAILS_VERSION', nil)
   gem 'rack-test'
-  gem 'rails', rails_version ? "~> #{rails_version}.0" : '>= 7.1'
+  if rails_version == 'main'
+    gem 'rails', github: 'rails/rails', branch: 'main'
+  else
+    gem 'rails', rails_version ? "~> #{rails_version}.0" : '>= 7.1'
+  end
   # ActiveSupport 7.1's JSON encoder passes `quirks_mode:` to JSON.generate,
   # and json 3 (the default gem on Ruby 4.0) removed that keyword, so the 7.1
   # compat leg died with "unknown keyword: quirks_mode" in every `render json:`

@@ -60,7 +60,8 @@ class MaintainerPolicyContractTest < Minitest::Test
       'parity (oracle)',
       'spec docs (exist + non-empty)',
       'frontend (vitest)',
-      'actionlint (workflow lint)'
+      'actionlint (workflow lint)',
+      'compat (ruby 3.2.11, rails 8.1, redis)'
     ],
     'escalate.ask_before_acting' => [],
     'services' => ['redis']

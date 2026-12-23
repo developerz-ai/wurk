@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# What this machine has for working on Wurk, next to what CI runs. It changes nothing.
+#
+#   ✓  there            –  missing or different; the line says what goes without it
+#   ✗  bin/check cannot run without it
+#
+# Exits 75, bin/check's "environment missing", when there is a ✗, and 0 otherwise.
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+blocked=0
+
+ok() { printf '  ✓ %-14s %s\n' "$1" "$2"; }
+note() { printf '  – %-14s %s\n' "$1" "$2"; }
+stop() {
+  printf '  ✗ %-14s %s\n' "$1" "$2"
+  blocked=1
+}
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The pins are read where CI and mise read them, so there is no second copy to forget.
+mise_pin() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" mise.toml; }
+ci_pin() { sed -n "s/.*$1\([0-9][0-9.]*\).*/\1/p" .github/workflows/test.yml | head -1; }
+
+# tool, wanted, found: a pin of "24" is met by 24.1.0.
+compare() {
+  case "$3." in
+    "$2".*) ok "$1" "$3" ;;
+    *) note "$1" "$3, CI runs $2: a result here can differ from the pull request's" ;;
+  esac
+}
+
+echo "The gate (bin/check)"
+if have ruby; then
+  ruby_found="$(ruby -e 'print RUBY_VERSION')"
+  if [ "$(ruby -e 'print((RUBY_VERSION.split(".").map(&:to_i) <=> [3, 2]) >= 0)')" = true ]; then
+    compare ruby "$(mise_pin ruby)" "$ruby_found"
+  else
+    stop ruby "$ruby_found is older than 3.2, the oldest Wurk runs on"
+  fi
+else
+  stop ruby "missing: mise install, or any Ruby from 3.2 on"
+fi
+if ! have bundle; then
+  stop bundler "missing: gem install bundler"
+elif bundle check >/dev/null 2>&1; then
+  ok gems "installed"
+else
+  stop gems "not installed: bin/setup"
+fi
+
+# Only host:port is printed; a URL can hold a password.
+redis_url="${REDIS_URL:-$(bin/redis url 2>/dev/null || true)}"
+if [ -z "$redis_url" ]; then
+  stop redis "no private server: eval \"\$(bin/redis env)\""
+else
+  address="${redis_url#*://}"
+  address="${address##*@}"
+  address="${address%%/*}"
+  port="${address##*:}"
+  [ "$port" != "$address" ] || port=6379
+  if (exec 3<>"/dev/tcp/${address%:*}/$port") 2>/dev/null; then
+    if [ "$port" = 6379 ]; then
+      note redis "$address answers, but 6379 is usually someone's data: eval \"\$(bin/redis env)\""
+    else
+      ok redis "$address answers"
+    fi
+  else
+    stop redis "nothing answers on $address: eval \"\$(bin/redis env)\""
+  fi
+fi
+if have bun; then
+  compare bun "$(mise_pin bun)" "$(bun --version)"
+else
+  stop bun "missing: the frontend stage (SKIP_FRONTEND=1 drops it) and the dashboard build need it"
+fi
+if have node; then
+  compare node "$(mise_pin node)" "$(node --version | tr -d v)"
+else
+  note node "missing: vitest and Vite run on it"
+fi
+
+manifest=vendor/assets/dashboard/wurk-manifest.json
+version="$(sed -n "s/^ *VERSION = '\(.*\)'.*/\1/p" lib/wurk/version.rb)"
+if [ ! -s "$manifest" ]; then
+  note dashboard "not built: the first rake test builds it, or bin/rake frontend:build"
+elif grep -q "\"version\": *\"$version\"" "$manifest"; then
+  ok dashboard "built for $version"
+else
+  stop dashboard "built for another version than $version, and rake test refuses it: bin/rake frontend:build"
+fi
+if [ -f test/dummy/db/test.sqlite3 ]; then
+  ok "dummy app" "database prepared"
+else
+  stop "dummy app" "no test database, which the engine tests need: bin/dummy-bundle"
+fi
+
+echo
+echo "Tests that skip without it"
+if have redis-server; then
+  redis_version="$(redis-server --version | sed -n 's/.*v=\([0-9.]*\).*/\1/p')"
+  if [ "${redis_version%%.*}" -ge 7 ] 2>/dev/null; then
+    ok redis-server "$redis_version"
+  else
+    note redis-server "$redis_version: the tests that start their own need 7 or newer"
+  fi
+else
+  note redis-server "missing: maxmemory, partition and preflight tests skip, and bin/redis needs docker"
+fi
+if docker info >/dev/null 2>&1; then
+  ok docker "running"
+else
+  note docker "not usable: no Dragonfly tests, no CI images"
+fi
+
+echo
+echo "Other checks CI makes"
+if have python3; then
+  ok python3 "$(python3 -c 'import platform; print(platform.python_version())')"
+else
+  note python3 "missing: bin/check full leaves the Python client out"
+fi
+if have actionlint; then
+  compare actionlint "$(ci_pin 'ACTIONLINT_VERSION: "')" "$(actionlint -version | head -1 | tr -d v)"
+else
+  note actionlint "missing: .github/workflows is linted only in CI"
+fi
+if have zizmor; then
+  compare zizmor "$(ci_pin 'zizmor==')" "$(zizmor --version | awk '{ print $2 }')"
+else
+  note zizmor "missing: workflow security lint runs only in CI"
+fi
+for tool in shellcheck:'actionlint reads run: blocks with it' jq:'bin/ci-dup-push and the deploy probe need it' gh:'pull requests and CI logs'; do
+  if have "${tool%%:*}"; then ok "${tool%%:*}" "there"; else note "${tool%%:*}" "missing: ${tool#*:}"; fi
+done
+
+cat <<'COMMANDS'
+
+Commands
+  bin/setup              install everything the ✗ lines ask for
+  bin/check changed      what your changes can break, by name
+  bin/check fast         lint, anchors, unit tests
+  bin/check              the gate before a pull request
+  bin/check full         the gate, the ecosystem gems and the Python client
+  bin/rake test TEST=test/unit/x_test.rb
+  bin/dev                the dashboard on http://localhost:3000/wurk
+COMMANDS
+
+[ "$blocked" -eq 0 ] || exit 75

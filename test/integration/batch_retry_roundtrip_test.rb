@@ -163,6 +163,10 @@ class BatchRetryRoundtripTest < Wurk::Test::UnitCase
              "simple job's marker never appeared — batch job never ran"
       assert wait_until? { @observer.call('GET', attempts_key).to_i >= 1 },
              'flaky job never made its first (failing) attempt'
+      # Both markers are written inside #perform, before the ack and before the retry is
+      # stored, so wait for what each of those leaves behind.
+      assert wait_until? { batch_field(batch, 'pending') == '1' && @observer.call('ZCARD', 'retry') == 1 },
+             "the simple job's ack or the flaky job's retry never landed"
 
       # Observation window: the simple job succeeded (pending 2→1) and the
       # flaky job has failed once and is awaiting retry promotion — pending

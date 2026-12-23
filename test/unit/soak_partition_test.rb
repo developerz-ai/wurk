@@ -60,7 +60,9 @@ class SoakPartitionTest < Wurk::Test::UnitCase
 
     assert_equal 'PONG', client.call('PING')
     client.timeout = 0.5
-    @fault = Thread.new { @server.partition_for(5) }
+    # Far longer than the test needs, which heals it itself: a loaded box slept through
+    # a short fault and then waited for a partition that had already healed.
+    @fault = Thread.new { @server.partition_for(60) }
     wait_for { @server.proxy_stats[:partitioned] }
 
     assert_equal 'PONG', direct.call('PING')
@@ -255,7 +257,7 @@ class SoakPartitionTest < Wurk::Test::UnitCase
   end
 
   def wait_for
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
     until yield
       flunk 'proxy did not reach the requested state' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 

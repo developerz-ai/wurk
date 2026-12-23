@@ -218,7 +218,7 @@ jobs:
           skip=false
           if [ "$ALLOW_NEWER" = "true" ]; then
             body="$(curl -fsS --connect-timeout 2 --max-time 5 https://wurk.demo.developerz.ai/demo/build 2>/dev/null || true)"
-            seen="$(printf '%s' "$body" | ruby -rjson -e 'begin; print JSON.parse(STDIN.read)["sha"]; rescue StandardError; print ""; end' 2>/dev/null || true)"
+            seen="$(printf '%s' "$body" | jq -r '.sha // empty' 2>/dev/null || true)"
             if [[ "$seen" =~ ^[0-9a-f]{40}$ ]] && [ "$seen" != "$EXPECTED_SHA" ] \
               && [ "$(gh api "repos/${GITHUB_REPOSITORY}/compare/${EXPECTED_SHA}...${seen}" -q .status 2>/dev/null || true)" = "ahead" ]; then
               skip=true
@@ -360,7 +360,7 @@ jobs:
             # and a rollout can answer with HTML or an empty body for a moment. A
             # JSON parse error must not abort the probe — it must read as "no
             # commit yet" and retry.
-            seen="$(printf '%s' "$body" | ruby -rjson -e 'begin; print JSON.parse(STDIN.read)["sha"]; rescue StandardError; print ""; end' 2>/dev/null || true)"
+            seen="$(printf '%s' "$body" | jq -r '.sha // empty' 2>/dev/null || true)"
             if [ -n "$seen" ]; then
               last_sha="$seen"
               echo "attempt ${attempt}: demo serves ${last_sha} (expected ${EXPECTED_SHA})"

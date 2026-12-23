@@ -10,6 +10,8 @@ require_relative '../test_helper'
 # heartbeating leaves the old child alone and gets retried, (3) an orphaned
 # child really does self-terminate. NEVER mock Redis here.
 class SwarmSupervisionTest < Wurk::Test::UnitCase
+  include Wurk::Test::ProgressWait
+
   parallelize_me!
 
   POLL_TIMEOUT = 20.0
@@ -684,49 +686,6 @@ class SwarmSupervisionTest < Wurk::Test::UnitCase
       client.call('EXPIRE', key, 60)
       client.close
       exit!(1)
-    end
-  end
-
-  # Poll until the block answers, giving up only once the supervisor has made NO
-  # OBSERVABLE PROGRESS for POLL_TIMEOUT — `progress` returns a snapshot, and the
-  # deadline resets every time that snapshot changes.
-  #
-  # WHY NOT A TOTAL DEADLINE, WHICH IS WHAT THIS WAS. One fixed 20 s budget for
-  # the whole wait makes every assertion downstream a bet on how fast THIS HOST
-  # forks and boots a Ruby child. On a quiet machine the crash loop below logs
-  # three crashes in about 4 s; on a loaded runner a single fork + boot can eat
-  # the budget on its own, and the test then fails with an EMPTY crash log —
-  # nothing broken, the host was busy. Measured, not supposed: this file is the
-  # top cause of a red baseline on the platform's coding boxes — 83 refusals
-  # across 9 tasks in four days, every one on a 4-core 1.8 GHz box that also runs
-  # agents, while `bin/check` on the same SHA is green on a quiet machine
-  # (the class in #522).
-  #
-  # Progress is what the supervisor actually promises; elapsed wall-clock is what
-  # the host happens to be doing. So a slow host makes this poll LONGER and never
-  # changes its verdict, while a supervisor that has genuinely stopped moving
-  # still fails within POLL_TIMEOUT of its last move.
-  # `clock` and `nap` are the host, injected ONLY by the two cases that test this
-  # helper's own deadline arithmetic. Every other caller takes the real pair. A
-  # test of a timing rule that depends on the scheduler to produce its timing is
-  # the very class of flake this file is fixing, and a real mover thread can be
-  # descheduled past the idle budget it is meant to beat.
-  def wait_while_progressing(progress:, idle_timeout: POLL_TIMEOUT, interval: POLL_INTERVAL,
-                             clock: method(:monotonic_now), nap: method(:sleep))
-    seen = progress.call
-    deadline = clock.call + idle_timeout
-    loop do
-      found = yield
-      return found if found
-
-      now = progress.call
-      if now != seen
-        seen = now
-        deadline = clock.call + idle_timeout
-      end
-      return nil if clock.call >= deadline
-
-      nap.call(interval)
     end
   end
 
