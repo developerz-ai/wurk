@@ -141,7 +141,7 @@ Your job classes, initializers, `sidekiq_options` and `config/sidekiq.yml` stay 
 - **Keeping a `sidekiq-*` add-on gem?** It depends on `sidekiq`, which would install real Sidekiq next to Wurk. Satisfy it with the shim gem, pinned to the Wurk version you run:
 
   ```ruby
-  gem "sidekiq", github: "developerz-ai/wurk", tag: "v1.25.2", glob: "ecosystem/sidekiq-shim/*.gemspec"
+  gem "sidekiq", github: "developerz-ai/wurk", tag: "v1.26.0", glob: "ecosystem/sidekiq-shim/*.gemspec"
   ```
 
   sidekiq-cron, sidekiq-unique-jobs, sidekiq-failures, sidekiq-scheduler, sidekiq-status and sentry-sidekiq run their own test suites against Wurk in the [`ecosystem` CI job](https://github.com/developerz-ai/wurk/blob/main/.github/workflows/ecosystem.yml). sidekiq-throttled is unsupported. Treat other add-ons as untested; [the details and known limits](https://github.com/developerz-ai/wurk/blob/main/docs/idea/14-ecosystem-compat.md) are tracked.
