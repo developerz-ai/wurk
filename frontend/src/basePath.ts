@@ -18,3 +18,11 @@ export function basePath(): string {
   const injected = typeof window !== 'undefined' ? window.__WURK_BASE__ : undefined;
   return (injected ?? '/wurk').replace(/\/+$/, '');
 }
+
+/**
+ * The `href` of a page of this app. The router handles, and marks as current, only a
+ * link below its base: a bare `/busy` leaves the mount and asks the host app for it.
+ */
+export function appHref(path: string): string {
+  return path === '/' ? basePath() || '/' : basePath() + path;
+}

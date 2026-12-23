@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/solid-query';
 import { prefetchRoute } from '../routeQueries';
 import { preloadPage } from '../pageChunks';
 import { ariaBool } from '../aria';
+import { appHref } from '../basePath';
 
 interface NavProps {
   open: boolean;
@@ -84,7 +85,7 @@ export default function Nav(props: NavProps) {
       >
         <div class="nav-brand-wrap" style={{ padding: '1.25rem 1rem 0.75rem' }}>
           <a
-            href="/"
+            href={appHref('/')}
             onClick={handleNavClick}
             aria-label={t('nav.home_label')}
             style={{
@@ -161,7 +162,7 @@ export default function Nav(props: NavProps) {
             {(link) => (
               <li>
                 <a
-                  href={link.to}
+                  href={appHref(link.to)}
                   onClick={handleNavClick}
                   onPointerEnter={() => warm(link.to)}
                   onFocus={() => warm(link.to)}
@@ -194,7 +195,7 @@ export default function Nav(props: NavProps) {
                     Registered index paths end in "/" ("locks/"); strip it so the
                     route param round-trips to the same tab. */}
                 <a
-                  href={`/ext/${tab.path.replace(/\/+$/, '')}`}
+                  href={appHref(`/ext/${tab.path.replace(/\/+$/, '')}`)}
                   onClick={handleNavClick}
                   title={tab.name}
                   class="wurk-navlink"

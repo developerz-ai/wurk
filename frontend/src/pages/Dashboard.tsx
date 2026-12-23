@@ -8,7 +8,7 @@ import { t } from '../i18n';
 import { useSSE } from '../hooks/useSSE';
 import { formatBucket, formatDuration, formatNumber } from '../utils';
 import { timeZone } from '../tz';
-import { basePath } from '../basePath';
+import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
 import { HealthNotices } from '../components/HealthNotices';
@@ -177,7 +177,7 @@ export default function Dashboard() {
             <Header />
             <HealthNotices />
             <div class="obs-metrics">
-              <a class="obs-card obs-metric obs-card--link" href="/metrics">
+              <a class="obs-card obs-metric obs-card--link" href={appHref('/metrics')}>
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.processed')}</span>
                   <Icon name="circle-check" class="obs-metric__icon" />
@@ -188,7 +188,7 @@ export default function Dashboard() {
                 <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'processed')} goodWhenUp />
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-metric obs-card--link" href="/retries">
+              <a class="obs-card obs-metric obs-card--link" href={appHref('/retries')}>
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.failed')}</span>
                   <Icon name="triangle-exclamation" class="obs-metric__icon" />
@@ -199,7 +199,7 @@ export default function Dashboard() {
                 <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'failed')} goodWhenUp={false} />
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-metric obs-card--link" href="/dead">
+              <a class="obs-card obs-metric obs-card--link" href={appHref('/dead')}>
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.expired')}</span>
                   <Icon name="ban" class="obs-metric__icon" />
@@ -210,7 +210,7 @@ export default function Dashboard() {
                 <span class="obs-metric__sub">{s().expired === 0 ? t('dashboard.stable_threshold') : t('dashboard.above_threshold')}</span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-metric obs-card--link" href="/busy">
+              <a class="obs-card obs-metric obs-card--link" href={appHref('/busy')}>
                 <div class="obs-metric__head">
                   <span class="obs-mono">{t('dashboard.busy')}</span>
                   <Icon name="spinner" class="obs-metric__icon" />
@@ -285,28 +285,28 @@ export default function Dashboard() {
             </div>
 
             <div class="obs-stats">
-              <a class="obs-card obs-stat obs-card--link" href="/queues">
+              <a class="obs-card obs-stat obs-card--link" href={appHref('/queues')}>
                 <span class="obs-mono">{t('dashboard.enqueued')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().enqueued)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-stat obs-card--link" href="/retries">
+              <a class="obs-card obs-stat obs-card--link" href={appHref('/retries')}>
                 <span class="obs-mono">{t('dashboard.retries')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().retries)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-stat obs-card--link" href="/scheduled">
+              <a class="obs-card obs-stat obs-card--link" href={appHref('/scheduled')}>
                 <span class="obs-mono">{t('dashboard.scheduled')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().scheduled)}
                 </span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
-              <a class="obs-card obs-stat obs-card--link" href="/dead">
+              <a class="obs-card obs-stat obs-card--link" href={appHref('/dead')}>
                 <span class="obs-mono">{t('dashboard.dead')}</span>
                 <span class="obs-stat__value">
                   {formatNumber(s().dead)}
@@ -318,7 +318,7 @@ export default function Dashboard() {
             <div class="obs-card obs-table">
               <div class="obs-table__head">
                 <h2 class="obs-table__title">{t('table.queues')}</h2>
-                <a class="obs-table__link" href="/queues">
+                <a class="obs-table__link" href={appHref('/queues')}>
                   {t('dashboard.viewAll')} <Icon name="arrow-right" />
                 </a>
               </div>

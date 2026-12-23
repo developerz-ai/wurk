@@ -128,7 +128,7 @@ describe('FlowDetail', () => {
     expect(screen.getAllByText('Alpha')).toHaveLength(2);
     expect(screen.getAllByText('Beta')).toHaveLength(2);
     expect(screen.getAllByText('merge · #2')).toHaveLength(2);
-    expect(screen.getByRole('link', { name: 'jid-2' })).toHaveAttribute('href', '/batches/bid-2');
+    expect(screen.getByRole('link', { name: 'jid-2' })).toHaveAttribute('href', '/wurk/batches/bid-2');
   });
 
   it('badges each node with its own state', async () => {

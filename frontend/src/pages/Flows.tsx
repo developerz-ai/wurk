@@ -11,7 +11,7 @@ import { t } from '../i18n';
 import { PageHeader } from '../components/PageHeader';
 import { formatNumber, relativeTime, truncate } from '../utils';
 import { SkeletonTable } from '../components/Skeleton';
-import { basePath } from '../basePath';
+import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 import { FlowStateBadge, type FlowState } from '../components/FlowState';
 
@@ -115,7 +115,7 @@ export default function Flows() {
                         return (
                           <tr>
                             <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                              <a href={`/flows/${flow.fid}`} title={flow.fid}>
+                              <a href={appHref(`/flows/${flow.fid}`)} title={flow.fid}>
                                 {truncate(flow.fid, 14)}
                               </a>
                             </td>
