@@ -2,7 +2,7 @@ import { createRouter, type RouteDefinition, type RouterHistory } from '@solidjs
 import { preloadPages, registerPages } from './pageChunks';
 import RouteProgress from './components/RouteProgress';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
-import { Loading, lazy, createSignal, onSettled, type ParentProps } from 'solid-js';
+import { Loading, lazy, createEffect, createSignal, onSettled, type ParentProps } from 'solid-js';
 import { Show } from 'solid-js';
 import { useMeta } from './hooks/useMeta';
 import { basePath } from './basePath';
@@ -13,6 +13,7 @@ import { PageSkeleton } from './components/Skeleton';
 import ErrorBoundary from './components/ErrorBoundary';
 import { Toasts } from './toast';
 import Icon from './components/Icon';
+import { ariaBool } from './aria';
 
 // Each page is a lazy chunk: the initial load ships only the shell + landing
 // page, and every other tab streams in on navigation behind the Suspense
@@ -93,6 +94,41 @@ export function Layout(props: ParentProps) {
   onSettled(preloadPages);
 
   const [navOpen, setNavOpen] = createSignal(false);
+  // The phone drawer. While it is open the page behind the scrim is inert, so
+  // Tab goes from the toggle straight into the nav, which follows it in the DOM
+  // once <main> is skipped.
+  let toggle!: HTMLButtonElement;
+  let main!: HTMLElement;
+  // Where focus lands once the drawer has closed: <main> has to stop being
+  // inert before it can take it.
+  let focusNext: HTMLElement | null = null;
+  const closeNav = (next: HTMLElement) => {
+    if (!navOpen()) return;
+    focusNext = next;
+    setNavOpen(false);
+  };
+  createEffect(navOpen, (open) => {
+    if (!open) {
+      focusNext?.focus();
+      focusNext = null;
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      // A menu open inside the nav took this Escape for itself.
+      if (e.key === 'Escape' && !e.defaultPrevented) closeNav(toggle);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  });
+  onSettled(() => {
+    // Past the breakpoint the nav is pinned and its toggle is gone, so a drawer
+    // left open would strand the page inert.
+    const wide = window.matchMedia?.('(min-width: 768px)');
+    if (!wide) return;
+    const onChange = () => wide.matches && setNavOpen(false);
+    wide.addEventListener('change', onChange);
+    return () => wide.removeEventListener('change', onChange);
+  });
   // Desktop-only: pin the rail collapsed (icons) or expanded (full), persisted
   // so the choice survives reloads.
   const [collapsed, setCollapsed] = createSignal(
@@ -137,15 +173,22 @@ export function Layout(props: ParentProps) {
     <QueryClientProvider client={qc}>
       <div style={{ display: 'flex', 'min-height': '100vh' }}>
         <button
+          ref={toggle}
+          type="button"
           class="hamburger"
           style={{ position: 'fixed', top: '12px', 'inset-inline-start': '12px', 'z-index': 200 }}
           onClick={() => setNavOpen((o) => !o)}
           aria-label={t('nav.toggle')}
+          aria-expanded={ariaBool(navOpen())}
+          aria-controls="wurk-nav"
         >
           <Icon name="bars" />
         </button>
 
         <main
+          ref={main}
+          tabindex={-1}
+          inert={navOpen()}
           class="main-content"
           style={{
             flex: 1,
@@ -168,7 +211,7 @@ export function Layout(props: ParentProps) {
 
         <Nav
           open={navOpen()}
-          onClose={() => setNavOpen(false)}
+          onClose={() => closeNav(main)}
           collapsed={collapsed()}
           onToggleCollapse={toggleCollapsed}
         />

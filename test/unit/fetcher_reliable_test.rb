@@ -528,8 +528,8 @@ class FetcherReliableTest < Wurk::Test::UnitCase
     skip 'needs fork' unless Process.respond_to?(:fork)
 
     child = fork do
-      rebuilt = fetcher.send(:claim_keys, queues)
-      exit!(!rebuilt.equal?(keys) && rebuilt[1].include?("|#{Process.pid}|") ? 0 : 1)
+      publics, privates = fetcher.send(:claim_keys, queues).each_slice(2).to_a
+      exit!(publics == queues.drop(1) && privates.all? { |key| key.include?("|#{Process.pid}|") } ? 0 : 1)
     end
     _, status = Process.wait2(child)
 
@@ -555,9 +555,11 @@ class FetcherReliableTest < Wurk::Test::UnitCase
     fetcher, = many_queue_fetcher(4, mode: :weighted)
     first_list = fetcher.queues_cmd
     first = fetcher.send(:claim_keys, first_list)
-    expected = first_list.drop(1).flat_map { |q| [q, Wurk::Fetcher::Reliable.private_queue_name(q)] }
+    rest = first_list.drop(1)
 
-    assert_equal expected, first
+    assert_equal rest, first.first(3), 'the public queues, in the order they are to be tried'
+    assert_equal rest.map { |q| Wurk::Fetcher::Reliable.private_queue_name(q) }, first.drop(3),
+                 'each private list, in the place of its queue'
     second = fetcher.send(:claim_keys, fetcher.queues_cmd)
 
     assert_same first, second
@@ -816,6 +818,45 @@ class FetcherReliableTest < Wurk::Test::UnitCase
     assert_same keys, @fetcher.send(:queue_keys, @public_queue)
     assert_equal [private_queue, @queue_name, ['LMOVE', @public_queue, private_queue, 'RIGHT', 'LEFT']], keys
     assert_predicate keys.last, :frozen?
+  end
+
+  # Adding them one at a time copied the whole cache per queue, which cost a
+  # process serving thousands of queues most of a second of CPU at boot.
+  def test_the_first_lookup_builds_the_strings_of_every_served_queue_at_once
+    fetcher, queues = many_queue_fetcher(20, mode: :weighted)
+    fetcher.send(:queue_keys, queues.first)
+    built = fetcher.instance_variable_get(:@queue_keys)
+    queues.each { |queue| fetcher.send(:queue_keys, queue) }
+
+    assert_same built, fetcher.instance_variable_get(:@queue_keys)
+    assert_equal queues.sort, built.keys.sort
+  end
+
+  def test_processors_racing_for_the_first_lookup_build_each_queue_once
+    _, queues = many_queue_fetcher(200)
+    counting = Class.new(Wurk::Fetcher::Reliable) do
+      singleton_class.attr_reader :built
+      @built = Queue.new
+      def self.private_queue_name(queue, ...)
+        built << queue
+        Thread.pass
+        Wurk::Fetcher::Reliable.private_queue_name(queue, ...)
+      end
+    end
+    fetcher = counting.new(@capsule)
+    found = Array.new(5) { Thread.new { queues.map { |queue| fetcher.send(:queue_keys, queue).first } } }.map(&:value)
+
+    assert_equal 200, counting.built.size
+    assert_equal [queues.map { |queue| Wurk::Fetcher::Reliable.private_queue_name(queue) }], found.uniq
+  end
+
+  # #bulk_requeue can be handed a unit from a queue this capsule does not serve.
+  def test_a_queue_the_capsule_does_not_serve_gets_its_strings_too
+    other = "#{@public_queue}-elsewhere"
+
+    assert_equal [Wurk::Fetcher::Reliable.private_queue_name(other), "#{@queue_name}-elsewhere"],
+                 @fetcher.send(:queue_keys, other).first(2)
+    assert_same @fetcher.send(:queue_keys, other), @fetcher.send(:queue_keys, other)
   end
 
   # The pid is half the private list's identity. A fetcher materialized before a

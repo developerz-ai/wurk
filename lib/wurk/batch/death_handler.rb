@@ -30,16 +30,19 @@ module Wurk
         end
       end
 
+      # What BATCH_ACK_COMPLETE answers in `first_death` for a jid that had left
+      # the batch, or a batch that is gone.
+      NOT_A_MEMBER = -1
+
       def self.record(bid, jid, replay:, fence: nil)
         response = acknowledge(bid, jid, fence)
         return false if fence && !response
 
         live, died, first_death, kids, pending, recoverable = response.map(&:to_i)
-        restamp_ttls(bid)
-
-        missing_death_callback = replay || (recoverable == 1 && died.positive?)
-        Callbacks.fire_death(bid) if first_death == 1 || (missing_death_callback && !Callbacks.dedup_marked?(bid,
-                                                                                                             'death'))
+        unless first_death == NOT_A_MEMBER
+          restamp_ttls(bid)
+          fire_death(bid, first: first_death == 1, lost: replay || (recoverable == 1 && died.positive?))
+        end
 
         # Through the gated maybe_fire, not a direct fire_complete: this batch
         # may still have running child batches, and spec §2.4 ordering says
@@ -48,6 +51,13 @@ module Wurk
         result = Callbacks.maybe_fire(bid, pending: pending, live: live, kids: kids)
         fence ? true : result
       end
+
+      # `lost`: an earlier pass may have recorded the first death and gone before
+      # it fired, which only the claim marker can tell.
+      def self.fire_death(bid, first:, lost:)
+        Callbacks.fire_death(bid) if first || (lost && !Callbacks.dedup_marked?(bid, 'death'))
+      end
+      private_class_method :fire_death
 
       def self.acknowledge(bid, jid, fence)
         Wurk.redis do |conn|

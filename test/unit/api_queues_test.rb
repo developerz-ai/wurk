@@ -173,6 +173,25 @@ class ApiQueuesTest < Wurk::Test::UnitCase
     assert_empty body['jobs']
   end
 
+  def test_a_queue_with_a_non_ascii_name_can_be_read
+    Wurk::Client.push('class' => 'NamedWorker', 'args' => [], 'queue' => "#{@queue}-é")
+
+    status, _headers, body = get("/v1/queues/#{@queue}-%C3%A9")
+
+    assert_equal 200, status
+    assert_equal "#{@queue}-é", body['name']
+    assert_equal 1, body['size']
+  end
+
+  def test_bytes_that_are_not_text_are_a_bad_request_not_a_crash
+    ['/v1/queues/%ff', '/v1/batches/%ff', '/v1/processes/%ff', '/v1/jobs/%ff', '/v1/flows/%ff',
+     '/v1/limiters?filter=%ff'].each do |path|
+      status, _headers, body = get(path)
+
+      assert_equal [400, 'invalid_request'], [status, body['type']], path
+    end
+  end
+
   # The router percent-decodes a captured segment, so a name containing '/'
   # is addressable — the same constraint config/routes.rb puts on the
   # dashboard's :name.
@@ -186,19 +205,15 @@ class ApiQueuesTest < Wurk::Test::UnitCase
     assert_equal 1, body['size']
   end
 
-  def test_queue_rejects_a_name_carrying_whitespace
-    status, headers, body = get('/v1/queues/two%20words')
+  # A worker can be given either name, so jobs live under both, and a queue that
+  # could be filled but not read was out of an operator's reach.
+  def test_queue_reads_any_name_a_job_can_be_pushed_to
+    ["#{@queue} two words", "#{@queue}#{'a' * 256}"].each do |name|
+      enqueue(1, queue: name)
+      status, _headers, body = get("/v1/queues/#{name.gsub(' ', '%20')}")
 
-    assert_equal 400, status
-    assert_equal 'application/problem+json', headers['content-type']
-    assert_equal 'invalid_request', body['type']
-  end
-
-  def test_queue_rejects_an_oversized_name
-    status, _headers, body = get("/v1/queues/#{'a' * 256}")
-
-    assert_equal 400, status
-    assert_equal 'invalid_request', body['type']
+      assert_equal [200, name, 1], [status, body['name'], body['size']]
+    end
   end
 
   def test_queue_reports_being_paused
@@ -319,11 +334,22 @@ class ApiQueuesTest < Wurk::Test::UnitCase
     assert body['paused']
   end
 
-  def test_pause_rejects_a_malformed_queue_name
-    status, _headers, body = post('/v1/queues/two%20words/pause')
+  def test_pause_and_unpause_take_a_name_with_a_space
+    _status, _headers, paused = post("/v1/queues/#{@queue}%20b/pause")
 
-    assert_equal 400, status
-    assert_equal 'invalid_request', body['type']
+    assert_equal ["#{@queue} b", true], paused.values_at('name', 'paused')
+    assert_predicate Wurk::Queue.new("#{@queue} b"), :paused?
+
+    status, = post("/v1/queues/#{@queue}%20b/unpause")
+
+    assert_equal 200, status
+    refute_predicate Wurk::Queue.new("#{@queue} b"), :paused?
+  end
+
+  def test_pause_rejects_a_name_that_is_not_text
+    status, _headers, body = post('/v1/queues/%ff/pause')
+
+    assert_equal [400, 'invalid_request'], [status, body['type']]
   end
 
   def test_pause_answers_post_only
@@ -567,7 +593,7 @@ class ApiQueuesTest < Wurk::Test::UnitCase
   def env_for(method, path, query: '', token: ADMIN_TOKEN)
     {
       'REQUEST_METHOD' => method,
-      'PATH_INFO' => path,
+      'PATH_INFO' => path.b, # as Puma hands it over
       'SCRIPT_NAME' => '',
       'QUERY_STRING' => query,
       'rack.input' => StringIO.new,

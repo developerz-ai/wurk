@@ -31,12 +31,12 @@ module Wurk
       def within_limit(used: 1, &block)
         raise ArgumentError, 'block required' unless block
 
-        deadline = ::Time.now.to_f + @options[:wait_timeout]
+        deadline = monotime + @options[:wait_timeout]
         loop do
           ok, _current, _oldest = acquire(used)
           return block.call if ok.to_i == 1
 
-          remaining = deadline - ::Time.now.to_f
+          remaining = deadline - monotime
           raise OverLimit, self if remaining <= 0
 
           sleep [remaining, WAIT_SLEEP].min
@@ -68,7 +68,7 @@ module Wurk
       end
 
       def interval_seconds
-        @interval_seconds ||= Limiter.interval_seconds(@options[:interval], allow_integer: true)
+        Limiter.interval_seconds(@options[:interval], allow_integer: true)
       end
 
       def acquire(used)

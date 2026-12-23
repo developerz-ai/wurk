@@ -2,10 +2,13 @@ import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { Pagination } from '../components/Pagination';
 import { activatable } from '../components/activatable';
 import { ArgsValue } from '../components/ArgsValue';
+import { ErrorCell } from '../components/ErrorCell';
+import { ErrorGroups } from '../components/ErrorGroups';
+import { ViewSwitch } from '../components/ViewSwitch';
 import { t } from '../i18n';
 import { basePath } from '../basePath';
 import { PageHeader } from '../components/PageHeader';
-import { formatArgs, formatNumber, hoverTime, relativeTime, truncate } from '../utils';
+import { formatArgs, formatNumber, hoverTime, relativeTime } from '../utils';
 import JobDetailModal, { type JobEntry, usePrefetchJobDetail } from '../components/JobDetailModal';
 import JobSetActionBar, { type ActionDef } from '../components/JobSetActionBar';
 import { SortableTh } from '../components/SortableTh';
@@ -17,6 +20,7 @@ import { useJobSetActions, entryKey } from '../hooks/useJobSetActions';
 import { useJobSetList, jidFromKey, JOB_SET_PAGE_SIZE } from '../hooks/useJobSetList';
 import { SkeletonTable } from '../components/Skeleton';
 import { FilterBox } from '../components/FilterBox';
+import { ScanNotice } from '../components/ScanNotice';
 import { RefreshError } from '../components/RefreshError';
 
 interface RetryEntry {
@@ -36,8 +40,8 @@ interface RetryEntry {
 const SORT: Accessors<RetryEntry> = {
   klass: (e) => e.klass,
   args: (e) => formatArgs(e.args),
-  error_class: (e) => e.error_class,
-  error_message: (e) => e.error_message,
+  // One column holds both, so jobs failing the same way end up together.
+  error: (e) => (e.error_class === null ? null : `${e.error_class}: ${e.error_message ?? ''}`),
   retry_count: (e) => e.retry_count,
   at: (e) => e.at,
 };
@@ -62,7 +66,9 @@ export default function Retries() {
   const meta = useMeta();
   const readOnly = () => meta.data?.read_only ?? false;
   const sel = useSelection();
-  const { single, bulk, all, sweep, swept } = useJobSetActions('retries');
+  // Minutes to spread "Retry all" over; 0 retries at once.
+  const [spread, setSpread] = createSignal(0);
+  const { single, bulk, all, sweep, swept, runAll } = useJobSetActions('retries');
   const pending = () => single.isPending || bulk.isPending || all.isPending || sweep.isPending;
 
   const prefetchDetail = usePrefetchJobDetail();
@@ -88,13 +94,33 @@ export default function Retries() {
         </Show>
       </PageHeader>
 
-      <FilterBox value={list.filter()} onChange={list.onFilterChange} placeholder={t('common.filter_placeholder_errors')} />
+      <div class="list-controls">
+        <ViewSwitch byError={list.byError()} onChange={list.setByError} />
+        <Show when={!list.byError()}>
+          <FilterBox value={list.filter()} onChange={list.onFilterChange} placeholder={t('common.filter_placeholder_errors')} />
+        </Show>
+        <Show when={list.group() !== ''}>
+          <span class="badge badge-accent">{t('groups.one')}</span>
+          <button type="button" class="btn btn-sm btn-ghost" onClick={list.leaveGroup}>{t('groups.show_all')}</button>
+        </Show>
+      </div>
 
       <RefreshError when={query.isError && !!query.data} />
 
       <Switch>
+        <Match when={list.byError()}>
+          <ErrorGroups
+            set="retries"
+            actions={readOnly() ? [] : ALL}
+            pending={pending()}
+            progress={swept()}
+            spreadable
+            onAction={(cmd, group, minutes, onDone) => runAll(cmd, { group }, minutes, onDone)}
+            onShow={list.showGroup}
+          />
+        </Match>
         <Match when={query.isPending}>
-          <SkeletonTable rows={8} cols={7} />
+          <SkeletonTable rows={8} cols={6} />
         </Match>
         {/* Gate on the payload, not isError: a failed poll keeps the rows on screen
             and RefreshError says so (useQuery keeps the last good payload). */}
@@ -104,7 +130,14 @@ export default function Retries() {
         <Match when={query.data}>
           {(data) => (
             <div>
-              <Show when={sorted().length > 0} fallback={<div class="empty-state">{t('common.empty')}</div>}>
+              <Show when={list.scanned()}>
+                {(range) => <ScanNotice range={range()} empty={sorted().length === 0} onScan={list.scanFrom} />}
+              </Show>
+              {/* A stretch without a match still has the rest of the set to act on. */}
+              <Show
+                when={sorted().length > 0 || list.scanned()}
+                fallback={<div class="empty-state">{t('common.empty')}</div>}
+              >
                 <>
                   <Show when={!readOnly()}>
                     <JobSetActionBar
@@ -114,68 +147,65 @@ export default function Retries() {
                       total={data().total}
                       filtered={list.filtered()}
                       matching={list.matching()}
-                      pending={pending()}
+                      pending={pending() || list.stale()}
                       onBulk={(cmd) => { bulk.mutate({ keys: chosen(), cmd }); sel.clear(); }}
                       progress={swept()}
-                      onAll={(cmd) =>
-                        list.filtered()
-                          ? sweep.mutate({ cmd, substr: list.filter() }, { onSuccess: sel.clear })
-                          : (all.mutate(cmd), sel.clear())
-                      }
+                      grouped={list.group() !== ''}
+                      spread={spread()}
+                      onSpread={setSpread}
+                      onAll={(cmd) => runAll(cmd, { substr: list.filter(), group: list.group() }, spread(), sel.clear)}
                     />
                   </Show>
-                  <div class="table-wrapper">
-                    <table>
-                      <thead>
-                        <tr>
-                          <Show when={!readOnly()}>
-                            <th class="row-action">
-                              <input type="checkbox" checked={allChecked()} onChange={() => sel.toggleAll(pageKeys())} aria-label={t('table.select_all')} />
-                            </th>
-                          </Show>
-                          <SortableTh label={t('table.class')} sortKey="klass" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.args')} sortKey="args" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.error')} sortKey="error_class" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.message')} sortKey="error_message" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.count')} sortKey="retry_count" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.retry_at')} sortKey="at" sort={sort()} onSort={toggle} />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={sorted()}>
-                          {(entry) => {
-                            const argsStr = formatArgs(entry.args);
-                            const key = entryKey(entry);
-                            return (
-                              <tr
-                                class="row-clickable"
-                                {...activatable(() => { setSelected(entry); setSelectedKey(key); })}
-                                onPointerEnter={() => prefetchDetail(entry, detailUrl(key))}
-                                onFocus={() => prefetchDetail(entry, detailUrl(key))}
-                              >
-                                <Show when={!readOnly()}>
-                                  <td class="row-action" onClick={(e) => e.stopPropagation()}>
-                                    <input type="checkbox" checked={sel.selected().has(key)} onChange={() => sel.toggle(key)} aria-label={t('table.select_row')} />
+                  <Show when={sorted().length > 0}>
+                    <div class="table-wrapper">
+                      <table>
+                        <thead>
+                          <tr>
+                            <Show when={!readOnly()}>
+                              <th class="row-action">
+                                <input type="checkbox" checked={allChecked()} onChange={() => sel.toggleAll(pageKeys())} aria-label={t('table.select_all')} />
+                              </th>
+                            </Show>
+                            <SortableTh label={t('table.class')} sortKey="klass" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.error')} sortKey="error" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.count')} sortKey="retry_count" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.retry_at')} sortKey="at" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.args')} sortKey="args" sort={sort()} onSort={toggle} />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={sorted()}>
+                            {(entry) => {
+                              const argsStr = formatArgs(entry.args);
+                              const key = entryKey(entry);
+                              return (
+                                <tr
+                                  class="row-clickable"
+                                  {...activatable(() => { setSelected(entry); setSelectedKey(key); })}
+                                  onPointerEnter={() => prefetchDetail(entry, detailUrl(key))}
+                                  onFocus={() => prefetchDetail(entry, detailUrl(key))}
+                                >
+                                  <Show when={!readOnly()}>
+                                    <td class="row-action" onClick={(e) => e.stopPropagation()}>
+                                      <input type="checkbox" checked={sel.selected().has(key)} onChange={() => sel.toggle(key)} aria-label={t('table.select_row')} />
+                                    </td>
+                                  </Show>
+                                  <td class="cell-class" title={entry.klass}>{entry.klass}</td>
+                                  <ErrorCell errorClass={entry.error_class} message={entry.error_message} />
+                                  <td style={{ color: 'var(--warning)' }}>{entry.retry_count}</td>
+                                  <td title={hoverTime(entry.at)}>
+                                    {relativeTime(entry.at)}
                                   </td>
-                                </Show>
-                                <td style={{ 'font-weight': 500 }}>{entry.klass}</td>
-                                <td><ArgsValue str={argsStr} max={40} /></td>
-                                <td title={entry.error_class ?? ''} style={{ color: 'var(--danger)' }}>
-                                  {truncate(entry.error_class, 30)}
-                                </td>
-                                <td title={entry.error_message ?? ''}>{truncate(entry.error_message, 50)}</td>
-                                <td style={{ color: 'var(--warning)' }}>{entry.retry_count}</td>
-                                <td title={hoverTime(entry.at)}>
-                                  {relativeTime(entry.at)}
-                                </td>
-                              </tr>
-                            );
-                          }}
-                        </For>
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination page={list.page()} total={list.pagerTotal()} count={JOB_SET_PAGE_SIZE} maxPage={list.maxPage()} onChange={list.setPage} />
+                                  <td><ArgsValue str={argsStr} max={40} /></td>
+                                </tr>
+                              );
+                            }}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                    <Pagination page={list.page()} total={list.pagerTotal()} count={JOB_SET_PAGE_SIZE} maxPage={list.maxPage()} onChange={list.setPage} />
+                  </Show>
                 </>
               </Show>
               <JobDetailModal

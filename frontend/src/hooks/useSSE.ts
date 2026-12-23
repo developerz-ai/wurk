@@ -11,6 +11,7 @@ export interface StatsSnapshot {
   scheduled: number;
   dead: number;
   processes: number;
+  concurrency: number;
   latency: number;
   queues: Array<{ name: string; size: number; latency: number; paused: boolean }>;
   at: number;

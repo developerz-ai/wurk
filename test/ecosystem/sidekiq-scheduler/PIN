@@ -1,0 +1,5 @@
+# Upstream checkout this suite runs from. Bump sha only after re-running
+# `bin/rake test:ecosystem` green against the new tag.
+repo: https://github.com/sidekiq-scheduler/sidekiq-scheduler
+ref: v6.0.2
+sha: c169d7f41cf1721548198299e1d467ca11c1ef5f

@@ -39,12 +39,29 @@ module Wurk
         first = nil
         loop do
           argv = [needle, cursor, window, TOMBSTONE, max_removed]
-          cursor, count, payload = Loader.eval_cached(conn, :fast_delete_window, keys: [key], argv: argv)
+          cursor, count, payload, = Loader.eval_cached(conn, :fast_delete_window, keys: [key], argv: argv)
           removed += count
           first ||= payload
           return [removed, first] if cursor.negative?
         end
       end
+
+      # Removes the first match from the head and reads no further: its payload,
+      # nil without one.
+      def take_first(conn, key, needle, window: WINDOW)
+        cursor = 0
+        payload = nil
+        until payload || cursor.negative?
+          argv = [needle, cursor, window, TOMBSTONE, 1]
+          cursor, _count, payload, unfinished = Loader.eval_cached(conn, :fast_delete_window, keys: [key], argv: argv)
+        end
+        clear_tombstones(conn, key) if payload && unfinished == 1
+        payload
+      end
+
+      # Every delete clears the tombstones in the windows it walks; this walks the
+      # whole list for them alone.
+      def clear_tombstones(conn, key) = call(conn, key, TOMBSTONE)
 
       def delete_job(conn, key, jid)
         call(conn, key, %("jid":"#{jid}")).last

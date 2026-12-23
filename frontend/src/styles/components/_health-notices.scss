@@ -31,6 +31,12 @@
     color: var(--text-muted);
   }
 
+  // components/ScanNotice.tsx, above a filtered list or the error groups.
+  &.scan-notice {
+    flex-wrap: wrap;
+    margin-bottom: to-rem(13.6);
+  }
+
   // Standalone use outside the .health-notices stack (components/RefreshError.tsx).
   &.refresh-error {
     margin-bottom: to-rem(16);
@@ -42,4 +48,10 @@
     color: inherit;
     font-weight: 500;
   }
+}
+
+.scan-notice__actions {
+  display: flex;
+  gap: to-rem(6.4);
+  margin-inline-start: auto;
 }

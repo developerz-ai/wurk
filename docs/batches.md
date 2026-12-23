@@ -70,7 +70,7 @@ registered into the batch at *creation* time (not at promotion), so `total` and
 | `#callback_queue` / `#callback_queue=` | String | Queue for callback jobs (default `"default"`) |
 | `#callback_class` / `#callback_class=` | String or Class | The class a bare `"#method"` callback spec resolves against. A `Class` is normalized to its name; set it **before the first `#jobs` call** |
 | `#tags` / `#tags=` | Array&lt;String&gt; | Coerced to strings; indexed at `tags:<tag>` |
-| `#autoflush` / `#autoflush=` | `true` or positive Integer | Buffer pushes inside `#jobs` |
+| `#autoflush` / `#autoflush=` | `true` or positive Integer | How often `#jobs` writes what the block pushed |
 | `#linger` / `#linger=` | Integer seconds | Post-success retention override |
 | `#parent_bid` | String / nil | Set when flushed inside another batch's `#jobs` block |
 | `#parent` | `Sidekiq::Batch` / nil | Reopened parent batch |
@@ -91,14 +91,23 @@ happened.
 
 ### autoflush
 
-By default each `perform_async` inside `#jobs` is its own Redis round-trip.
-`autoflush` buffers them instead:
+`#jobs` holds what the block pushes in memory and writes it when the block ends,
+1000 jobs per round trip. A block that raises pushes nothing it was still
+holding. `autoflush` writes during the block instead, so a very large one does
+not sit in memory, at the cost of that all-or-nothing behaviour:
 
 ```ruby
 batch = Sidekiq::Batch.new
-batch.autoflush = true     # buffer the whole block, flush once at exit
-batch.autoflush = 500      # flush every 500 jobs
+batch.autoflush = 500      # write every 500 jobs
+batch.autoflush = true     # the default, spelled out: write once, at the end
 ```
+
+Each push takes a copy of its arguments when you call it, so reusing or editing an
+Array, Hash or String afterwards does not change a job already pushed.
+
+Retrying or re-queueing an entry of the retry, scheduled or dead set inside the
+block joins this batch too, but is written at once: the entry has already left its
+set, so a block that raised would lose the job.
 
 Anything else truthy (`0`, `-1`, `"5"`) raises `ArgumentError` rather than
 silently degrading. Scheduled (`at`) jobs bypass the buffer.

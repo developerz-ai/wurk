@@ -138,6 +138,16 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
     keys.reject { |k| k == 'uniquejobs:changelog' || k.end_with?(':QUEUED') }
   end
 
+  # What unlocks left in QUEUED for a waiter to take.
+  def signals(digest) = Wurk.redis { |c| c.call('LRANGE', "#{digest}:QUEUED", 0, -1) }
+
+  # The oldest job of `klass`, taken off its queue as a worker would.
+  def drain(klass)
+    job = queued(klass).first
+    Wurk.redis { |c| c.call('DEL', "queue:#{job['queue']}") }
+    job
+  end
+
   def dead = Wurk::DeadSet.new
   def scheduled = Wurk::ScheduledSet.new
 
@@ -189,6 +199,19 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
     assert third, 'the freed slot was not reused'
     assert_equal [second, third].sort, locked_jids(digest).sort
     assert_nil push(Jobs::Limited, 'acct-1')
+  end
+
+  # Each unlock leaves a "1" in QUEUED and renews its 5 seconds, so a lock taken
+  # more often than that kept one for every job it had ever run.
+  def test_a_busy_lock_keeps_no_more_wake_signals_than_it_has_slots
+    { Jobs::Starting => 1, Jobs::Limited => 2 }.each do |klass, slots|
+      jobs = Array.new(5) do
+        assert push(klass, 'acct-1')
+        drain(klass).tap { |job| assert perform(job) }
+      end
+
+      assert_equal ['1'] * slots, signals(jobs.last['lock_digest']), klass.name
+    end
   end
 
   def test_until_executed_reject_refuses_the_same_lock_args_and_buries_the_duplicate

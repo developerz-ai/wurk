@@ -25,9 +25,10 @@ module Wurk
       DEFAULT_BUFFER_CAP = 1_000
       DRAINING_KEY = :wurk_reliable_push_draining
       UNBUFFERED_KEY = :wurk_reliable_push_unbuffered
-      # What a failed replay's raw_push had already landed, handed from the
-      # prepended raw_push to Buffered.attempt_replay.
-      REPLAY_ACKED_KEY = :wurk_reliable_push_replay_acked
+      # The payloads a replay pass need not write again, by identity: in Redis, or
+      # refused there for good. Kept as each answer comes in, so that a pass cut short
+      # at any point knows them.
+      REPLAY_SETTLED_KEY = :wurk_reliable_push_replay_settled
       # Payloads per replayed raw_push. A backlog reaches Redis in about
       # N / REPLAY_SLICE calls, each one pipeline per queue.
       REPLAY_SLICE = 100
@@ -355,13 +356,19 @@ module Wurk
 
         def reject_overflow(entries)
           payloads = entries.map(&:payload)
-          payloads.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) }
+          payloads.each { |payload| Wurk::Client.abandon_native_claim(payload) }
           raise Overflow, payloads
         end
 
+        # The args are copied: a payload can wait out a whole outage here, and a
+        # caller refilling one Array for every job would otherwise rewrite the
+        # jobs it has already pushed.
         def entries_for(payloads, client)
           origin = Origin.for(client)
-          payloads.map { |payload| Entry.new(payload, origin, Wurk.dump_json(payload).bytesize) }
+          payloads.map do |payload|
+            payload['args'] = JobUtil.snapshot(payload['args'])
+            Entry.new(payload, origin, Wurk.dump_json(payload).bytesize)
+          end
         end
 
         # Both append helpers run with buffer_mutex held and return the entries
@@ -400,8 +407,8 @@ module Wurk
           buffer.size < cap && (bytes_cap.nil? || @buffer_bytes + entry.bytes <= bytes_cap)
         end
 
-        # The three buffer mutations, each under buffer_mutex, each keeping the
-        # byte total (`@buffer_bytes`) in step.
+        # The single-entry buffer mutations, each under buffer_mutex, each keeping
+        # the byte total (`@buffer_bytes`) in step.
         def push_entry(entry)
           if entry.payload.instance_variable_defined?(:@wurk_enqueue_claim)
             entry.payload.instance_variable_set(:@wurk_enqueue_buffered, true)
@@ -411,11 +418,7 @@ module Wurk
         end
 
         def take_oldest
-          remove_at(0)
-        end
-
-        def remove_at(index)
-          entry = buffer.delete_at(index)
+          entry = buffer.shift
           @buffer_bytes -= entry.bytes
           entry
         end
@@ -445,15 +448,28 @@ module Wurk
           drained
         end
 
+        # Records what the running replay pass need not write again.
+        def settle(payloads)
+          settled = Thread.current[REPLAY_SETTLED_KEY]
+          payloads.each { |payload| settled[payload] = true }
+        end
+
         # Pushes inside the block reach Redis or raise. For a caller that goes on to
         # delete its own copy of the job once push returns, which must not count
         # memory as delivered: a crash would then lose the only copy.
+        #
+        # That goes for the buffer of an enclosing `batch.jobs` too, which a raise
+        # later in that block throws away. A batch block opened in here is the
+        # block's own business and keeps its buffer.
         def unbuffered
           previous = Thread.current[UNBUFFERED_KEY]
+          enclosing_batch = Thread.current[Wurk::Batch::BUFFER_KEY]
           Thread.current[UNBUFFERED_KEY] = true
+          Thread.current[Wurk::Batch::BUFFER_KEY] = nil
           yield
         ensure
           Thread.current[UNBUFFERED_KEY] = previous
+          Thread.current[Wurk::Batch::BUFFER_KEY] = enclosing_batch
         end
 
         def unbuffered?
@@ -569,11 +585,19 @@ module Wurk
         # Leaves the circuit open on the first failed replay and closed once the
         # backlog for this Redis has run out. Jobs buffered while a pass is in
         # flight are taken by the next pass of the loop.
+        #
+        # A non-connection failure (OOM, LOADING, READONLY…) raises, with its
+        # entries back in the buffer. Redis answered, so the circuit closes and
+        # pushes go back to surfacing the refusal to their callers.
         def replay_all(client, target)
           drained = 0
-          until (entries = take_all(target)).empty?
-            landed, stalled = replay_entries(client, entries)
+          while (pass = replay_pass(client, target))
+            landed, stalled, error = pass
             drained += landed
+            if error
+              circuit.close(target)
+              raise error
+            end
             next unless stalled
 
             trip!(target)
@@ -581,6 +605,53 @@ module Wurk
           end
           circuit.close(target)
           drained
+        end
+
+        # Takes every entry bound for `target` and replays it: [how many reached
+        # Redis, whether the replay stalled, the non-connection error or nil], or
+        # nil when there was nothing to take.
+        #
+        # While it runs these entries are in memory nowhere else, and their pushes
+        # already told the caller "enqueued". So whatever ends the pass (a failed
+        # write, a request timeout raised into this thread, Thread#kill), the
+        # ones not known to be in Redis go back. Interrupts wait outside the replay
+        # itself, or one landing between the take and the hand-back would still
+        # lose them all.
+        def replay_pass(client, target)
+          Thread.handle_interrupt(Object => :never) do
+            taken = take_all(target)
+            next if taken.empty?
+
+            # An error handler that pushes can start a pass inside this one.
+            outer = Thread.current[REPLAY_SETTLED_KEY]
+            settled = Thread.current[REPLAY_SETTLED_KEY] = {}.compare_by_identity
+            begin
+              finished = Thread.handle_interrupt(Object => :immediate) { replay_entries(client, taken) }
+            ensure
+              Thread.current[REPLAY_SETTLED_KEY] = outer
+              hand_back(taken, settled, interrupted: finished.nil?)
+            end
+          end
+        end
+
+        # An interrupted pass cannot say what its last write did: a job that may
+        # have landed goes back, and can run twice. Only that case is logged: a
+        # stall happens on every probe of an outage.
+        def hand_back(taken, settled, interrupted:)
+          left = taken.reject { |entry| settled.key?(entry.payload) }
+          restore(left)
+          replay_settled(taken.size)
+          report_interrupted(left.size) if interrupted && left.any?
+        end
+
+        def report_interrupted(count)
+          Wurk.configuration.logger.warn do
+            "reliable_push: a replay was interrupted; #{count} buffered job(s) went back to the buffer"
+          end
+        rescue StandardError
+          # The interrupt is on its way to the caller; a failing logger must not
+          # replace it.
+          nil
         end
 
         # An app's own drainer keeps its interval; only the absence of one makes
@@ -626,11 +697,9 @@ module Wurk
           buffer_mutex.synchronize { buffer.map { |entry| entry.origin.resolve } }.uniq(&:object_id)
         end
 
-        # Replays `entries` slice by slice and returns [how many reached Redis,
-        # whether the replay stalled]. On the first slice that does not fully
-        # land, what did not land and every later slice go back at the absolute
-        # head of the buffer, in order: same-origin order is all that matters
-        # (other entries go to another server).
+        # Replays `entries` slice by slice, up to the first slice that does not fully
+        # land, and returns [how many reached Redis, whether the replay stalled, the
+        # error it stopped on or nil]. What need not go back is in REPLAY_SETTLED_KEY.
         #
         # A slice that Redis refused over one entry's own data (a WRONGTYPE on
         # its queue key) is replayed entry by entry instead, so the refused one
@@ -641,18 +710,12 @@ module Wurk
         # Client#atomic_push routes a whole call by its first payload.
         def replay_entries(client, entries)
           landed = 0
-          remaining = entries
           replay_slices(entries).each do |slice|
-            remaining = remaining.drop(slice.size)
             undelivered, error, count = replay_slice(client, slice)
             landed += count
-            next if undelivered.empty? && error.nil?
-
-            return [give_back(client, undelivered + remaining, error, landed), true]
+            return [landed, true, error] unless undelivered.empty? && error.nil?
           end
-          [landed, false]
-        ensure
-          replay_settled(entries.size)
+          [landed, false, nil]
         end
 
         # An error the payloads in the push caused rather than the server's
@@ -702,17 +765,20 @@ module Wurk
         end
 
         # Through the error handlers, so it reaches whatever an app watches; a
-        # dropped job also gets its own ERROR line, since it will never run.
+        # dropped job also gets its own ERROR line, since it will never run. Settled
+        # as soon as that line is out: the handlers are host code and may not return.
         def report_entry_error(error, dropped_payload)
           config = Wurk.configuration
           context = { context: 'reliable_push replay' }
           if dropped_payload
+            Wurk::Client.abandon_rejected_enqueue(dropped_payload)
             jid = dropped_payload['jid']
             context.merge!(jid: jid, class: dropped_payload['class'], queue: dropped_payload['queue'])
             config.logger.error do
               "reliable_push: Redis refused buffered #{dropped_payload['class']} jid=#{jid} " \
                 "(#{error.class}: #{error.message}); dropping it, it will never run"
             end
+            settle([dropped_payload])
           end
           config.handle_exception(error, context)
         end
@@ -722,36 +788,18 @@ module Wurk
                  .flat_map { |run| run.each_slice(REPLAY_SLICE).to_a }
         end
 
-        # Puts `entries` back and returns `landed`. Non-connection failures
-        # (OOM, LOADING, READONLY…) must not drop the taken payloads either, or
-        # a recovering-but-not-ready Redis silently eats buffered jobs; they
-        # are restored before the error is raised. Redis answered,
-        # so the circuit closes and pushes go back to surfacing the refusal to
-        # their callers.
-        def give_back(client, entries, error, landed)
-          restore(entries)
-          return landed unless error
-
-          circuit.close(client.send(:pool))
-          raise error
-        end
-
         # [entries that did not reach Redis, the non-connection error or nil].
         def replay(client, slice)
-          acknowledged, error = attempt_replay(client, slice.map(&:payload))
-          landed, undelivered = acknowledged ? split_acknowledged(slice, acknowledged) : [slice, []]
+          error = attempt_replay(client, slice.map(&:payload))
+          landed, undelivered = slice.partition { |entry| Thread.current[REPLAY_SETTLED_KEY].key?(entry.payload) }
           payloads = landed.map(&:payload)
           client.send(:emit_enqueued, payloads)
           payloads.each { Wurk::Metrics::Statsd.increment('jobs.recovered.push') }
           [undelivered, error]
         end
 
-        def split_acknowledged(slice, acknowledged)
-          seen = {}.compare_by_identity
-          acknowledged.each { |payload| seen[payload] = true }
-          slice.partition { |entry| seen.key?(entry.payload) }
-        end
-
+        # At the absolute head of the buffer: same-origin order is all that
+        # matters, since other entries go to another server.
         def restore(entries)
           return if entries.empty?
 
@@ -763,21 +811,20 @@ module Wurk
 
         # Drain marks the thread so our prepended raw_push re-raises the
         # transient error back here instead of swallowing it into the buffer
-        # (which would spin forever). Returns [nil, nil] when the call landed,
-        # else [the payloads Redis acknowledged, the non-connection error or
-        # nil]: one call is a pipeline per queue, so it can fail after some
-        # of them landed.
+        # (which would spin forever). Returns the non-connection error or nil. One
+        # call is a pipeline per queue, so it can fail after some of them landed;
+        # the prepended raw_push settles those (#close_ledger).
         def attempt_replay(client, payloads)
           Thread.current[DRAINING_KEY] = true
           client.send(:raw_push, payloads)
-          [nil, nil]
+          settle(payloads)
+          nil
         rescue RedisClient::ConnectionError, ConnectionPool::TimeoutError
-          [Thread.current[REPLAY_ACKED_KEY] || [], nil]
+          nil
         rescue StandardError => e
-          [Thread.current[REPLAY_ACKED_KEY] || [], e]
+          e
         ensure
           Thread.current[DRAINING_KEY] = false
-          Thread.current[REPLAY_ACKED_KEY] = nil
         end
       end
 
@@ -815,7 +862,7 @@ module Wurk
 
           log(dropped.first, cap, bytes_cap) if announce
           dropped.each do |payload|
-            Wurk::Client.abandon_rejected_enqueue(payload)
+            Wurk::Client.abandon_native_claim(payload)
             count_drop
           end
         end
@@ -991,7 +1038,7 @@ module Wurk
 
         def close_ledger
           ledger = Thread.current[DELIVERED_KEY]
-          Thread.current[Buffered::REPLAY_ACKED_KEY] = ledger if Thread.current[Buffered::DRAINING_KEY]
+          Buffered.settle(ledger) if ledger && Thread.current[Buffered::DRAINING_KEY]
           Thread.current[DELIVERED_KEY] = nil
         end
 

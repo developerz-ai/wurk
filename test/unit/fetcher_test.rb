@@ -124,6 +124,7 @@ class FetcherTest < Wurk::Test::UnitCase
     killed = false
     thread = Object.new
     thread.define_singleton_method(:alive?) { !killed }
+    thread.define_singleton_method(:backtrace) { |*| [] }
     worker.define_singleton_method(:thread) { thread }
     worker.define_singleton_method(:job) { in_progress }
     worker.define_singleton_method(:kill) { killed = true }

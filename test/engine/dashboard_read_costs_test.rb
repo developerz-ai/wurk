@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../engine_test_helper'
+require 'wurk/web/dashboard/api_actions'
 require 'wurk/web/dashboard/stats_tick'
 require_relative '../../bench/algo/support'
 
@@ -49,7 +50,7 @@ class DashboardReadCostsTest < Wurk::Test::EngineCase
     _, cost = tallied_get('/wurk/api/stats')
 
     assert_equal 2, cost.round_trips, cost.inspect
-    assert_equal({ 'llen' => 20, 'hget' => 10 }, cost.by_command.slice('llen', 'hget'))
+    assert_equal({ 'llen' => 20, 'hmget' => 10 }, cost.by_command.slice('llen', 'hmget'))
   end
 
   # Three streams ticking inside one second read Redis once between them.
@@ -124,7 +125,7 @@ class DashboardReadCostsTest < Wurk::Test::EngineCase
 
     assert_equal ["app/jobs/a.rb:1:in 'perform'"], row[:error_backtrace]
     assert_equal %i[jid klass args queue enqueued_at created_at score at error_class error_message retry_count
-                    error_backtrace], row.keys
+                    failed_at retried_at error_backtrace], row.keys
     assert_equal entry.score, row[:score]
   end
 

@@ -104,6 +104,9 @@ module Wurk
     SWARM_SIGNALS = { 'TERM' => :term, 'INT' => :term, 'TSTP' => :tstp, 'USR1' => :usr1, 'USR2' => :usr2,
                       'TTIN' => :ttin }.freeze
 
+    # Still passed on to children that are draining.
+    RELAYED_WHILE_STOPPING = %w[TTIN USR2].freeze
+
     # What ChildBoot exits with when Redis itself was unreachable. The parent
     # reads it to tell an outage (keep waiting) from a broken release (give up).
     # 75 is EX_TEMPFAIL.
@@ -190,6 +193,8 @@ module Wurk
     def boot(install_signals: true)
       raise 'Wurk::Swarm already booted' unless @assignments.empty?
       raise ArgumentError, 'Topology has no slots' if @topology.empty?
+
+      Cron.tick_interval(@config) # refused here, not by each child in turn
 
       @assignments = @topology.assignments.freeze
       @owner_pid = ::Process.pid
@@ -603,7 +608,7 @@ module Wurk
       return meta if @restart.claim_exit(pid)
 
       if @stopping
-        logger.info { "swarm: child #{pid} exited (status=#{status&.exitstatus})" }
+        logger.info { "swarm: child #{pid} exited (#{exit_reason(status)})" }
       else
         schedule_respawn(pid, status, meta, reason)
       end
@@ -622,6 +627,8 @@ module Wurk
       logger.info { "swarm: returned #{moved} job(s) held by child #{pid} to their queues" } if moved.positive?
     rescue StandardError => e
       handle_exception(e, { context: 'swarm-reclaim' })
+    ensure
+      @restart_counters&.record_reclaims
     end
 
     # What ChildBoot#apply_slot_to_config makes of the default capsule, parsed
@@ -644,9 +651,17 @@ module Wurk
       streak = @crash_watch.record(idx, lifetime: lifetime, now: monotonic, excused: redis_outage?(status))
       level = streak >= CRASH_STREAK_ERROR_AT ? :error : :warn
       logger.public_send(level) do
-        "swarm: child #{pid} died (status=#{status&.exitstatus}); respawning slot #{idx} in #{delay}s " \
+        "swarm: child #{pid} died (#{exit_reason(status)}); respawning slot #{idx} in #{delay}s " \
           "(crash streak #{streak})"
       end
+    end
+
+    # A signaled child has no exit status: `SIGKILL` is the kernel's OOM killer more
+    # often than an operator, `SIGSEGV` a native extension.
+    def exit_reason(status)
+      return "status=#{status&.exitstatus}" unless status.respond_to?(:signaled?) && status.signaled?
+
+      "killed by SIG#{::Signal.signame(status.termsig) || status.termsig}"
     end
 
     def redis_outage?(status)
@@ -730,11 +745,22 @@ module Wurk
       reterm_at = monotonic + RETERM_INTERVAL
       while monotonic < deadline && any_children?
         reap_children
+        relay_while_stopping
         if monotonic >= reterm_at
           relay_signal('TERM')
           reterm_at = monotonic + RETERM_INTERVAL
         end
         sleep 0.1
+      end
+    end
+
+    # The drain is when an operator asks what is stuck, and the supervise loop that
+    # reads signals is the thread waiting here. TERM and USR1 have nothing to add to
+    # a shutdown under way.
+    def relay_while_stopping
+      while (sig = read_pending_signal)
+        reopen_logs if sig == 'USR2'
+        relay_signal(sig) if RELAYED_WHILE_STOPPING.include?(sig)
       end
     end
 

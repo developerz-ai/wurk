@@ -32,7 +32,8 @@ module Wurk
     # middleware chain.
     #
     # Claims rather than pops: `scheduled_claim` rescores due members to a lease
-    # expiry, the job is pushed, and only then is the member ZREMed. Between any
+    # expiry, the job is pushed, and only then does `scheduled_settle` remove the
+    # member, if it still has that score. Between any
     # two of those steps the job exists in its set, so a lost reply (the re-sent
     # claim just leases a further batch), an out-of-memory push or a kill -9 ends
     # in a re-promotion once the lease lapses. The failure mode is therefore a
@@ -77,14 +78,14 @@ module Wurk
 
       private
 
-      # Claim and ZREM under their own checkouts, push outside them: `@client.push`
+      # Claim and settle under their own checkouts, push outside them: `@client.push`
       # checks out its own connection, so nesting it would hold two per job and
       # halve the pool's effective concurrency under load.
       def drain_set(sset)
         now = ''
         until @done
-          now, claimed = claim_due(sset, now, snapshot: true)
-          break unless promote_batch(sset, claimed) && claimed.size == CLAIM_BATCH
+          now, claimed, lease_end = claim_due(sset, now, snapshot: true)
+          break unless promote_batch(sset, claimed, lease_end) && claimed.size == CLAIM_BATCH
         end
       end
 
@@ -105,15 +106,15 @@ module Wurk
 
       # True when the whole batch was handled, so the drain may claim another.
       #
-      # Unbuffered, because the ZREM below is only safe once Redis holds the job. With
+      # Unbuffered, because removing the member is only safe once Redis holds the job. With
       # `reliable_push!` a push could otherwise land in memory and return, and a crash
       # would lose the only copy.
-      def promote_batch(sset, claimed)
+      def promote_batch(sset, claimed, lease_end)
         deadline = mono_ms + (@lease * 500)
         pushed = []
         Client::Buffered.unbuffered do
           claimed.each_with_index do |jobstr, index|
-            if @done || mono_ms > deadline || !push_promoted(jobstr, sset, pushed)
+            if @done || mono_ms > deadline || !push_promoted(jobstr, sset, pushed, lease_end)
               release(sset, claimed.drop(index))
               return false
             end
@@ -121,7 +122,7 @@ module Wurk
         end
         true
       ensure
-        settle(sset, pushed)
+        settle(sset, pushed, lease_end)
       end
 
       # False when the store is failing, so the rest of the batch is not attempted:
@@ -131,25 +132,74 @@ module Wurk
       # An error from this one job's push (WRONGTYPE on its queue key, a Lua error
       # from a middleware) must not hold back the others. It stays in its set under
       # the lease, so it is retried and reported about once a lease, not once a poll.
-      def push_promoted(jobstr, sset, pushed)
-        @client.push(Wurk.load_json(jobstr))
-        pushed << jobstr
-        Scheduled.record_promotions(sset, 1)
+      def push_promoted(jobstr, sset, pushed, lease_end)
+        job = Wurk.load_json(jobstr)
+        result = Batch::Repush.push(job) { @client.push(job) }
+        promoted = result && result != Batch::Repush::PUT_OFF
+        pushed << jobstr if promoted || leaves_set?(job, jobstr, sset, lease_end, put_off: !result.nil?)
+        Scheduled.record_promotions(sset, 1) if promoted
         true
       rescue *TRANSIENT_ERRORS => e
         handle_exception(e, { context: 'scheduler_promote', set: sset })
         !store_refusing?(e)
       rescue StandardError => e
         handle_exception(e, { context: 'scheduler_promote', set: sset })
-        bury(jobstr, sset)
+        bury(jobstr, sset, lease_end)
         true
+      end
+
+      # Whether a member whose push was halted is done with. Asked in this order: one
+      # that is no longer this sweep's must not cost its batch a job.
+      def leaves_set?(job, jobstr, sset, lease_end, put_off:)
+        held?(jobstr, sset, lease_end) && (put_off || let_go(job, sset))
+      end
+
+      # Client middleware halted the push, which is its right (a lock gem dropping
+      # a duplicate), and the member is about to leave its set for good. Nobody is
+      # told by a return value here, so the log says which job it was, and its batch
+      # must not go on waiting for it.
+      #
+      # False when the store failed before the batch's callbacks were out. The member
+      # then stays in its set, and a later sweep finishes the release. Any other
+      # failure is reported and the member goes, as a job's ack does it: it would fail
+      # again at every lease, and push the batch's other callbacks each time.
+      def let_go(job, sset)
+        logger.warn do
+          "Client middleware halted the promotion of #{job['class']} jid=#{job['jid']} from #{sset}; " \
+            'this push did not enqueue it'
+        end
+        Batch.release_dropped(job)
+        true
+      rescue StandardError => e
+        store_failed = store_failure?(e)
+        raise if store_failed && !e.is_a?(Batch::CallbackEnqueueError)
+
+        handle_exception(e, { context: 'scheduler_release', set: sset })
+        !store_failed
+      end
+
+      def store_failure?(error)
+        return error.errors.any? { |cause| store_failure?(cause) } if error.is_a?(Batch::CallbackEnqueueError)
+
+        Batch::Callbacks.store_not_serving?(error) ||
+          (TRANSIENT_ERRORS.any? { |type| error.is_a?(type) } && store_refusing?(error))
+      end
+
+      # Whether the member is still this sweep's: see lua/scheduled_settle.lua. Gone or
+      # rescored, another scheduler has it or the middleware put the job off, which
+      # pushes the same payload with a later `at`: the same member with a new score.
+      def held?(jobstr, sset, lease_end)
+        score = @config.redis { |conn| conn.call('ZSCORE', sset, jobstr) }
+        !score.nil? && (score.to_f - lease_end.to_f).abs < 0.001
       end
 
       # An undecodable payload, a payload the client rejects or a raising middleware
       # fails the same way on every retry, so the member moves to the dead set,
       # scored `now` like a kill and byte-identical to what was claimed: the same
       # place ReliableEnq's script puts a member it cannot promote.
-      def bury(jobstr, sset)
+      def bury(jobstr, sset, lease_end)
+        return unless held?(jobstr, sset, lease_end)
+
         # Two commands, no MULTI: a server that refuses the ZADD mid-transaction
         # (Dragonfly at maxmemory) still applies the ZREM, and the member is gone.
         # A crash between them costs one more trip through here. The count runs
@@ -185,10 +235,12 @@ module Wurk
 
       # A failure here means these jobs run again when the lease lapses. That is the
       # accepted duplicate; dropping the member before the push is the loss it avoids.
-      def settle(sset, pushed)
+      def settle(sset, pushed, lease_end)
         return if pushed.empty?
 
-        @config.redis(idempotent: true) { |conn| conn.call('ZREM', sset, *pushed) }
+        @config.redis(idempotent: true) do |conn|
+          Wurk::Lua::Loader.eval_cached(conn, :scheduled_settle, keys: [sset], argv: [lease_end, *pushed])
+        end
       rescue *TRANSIENT_ERRORS => e
         handle_exception(e, { context: 'scheduler_settle', set: sset })
       end

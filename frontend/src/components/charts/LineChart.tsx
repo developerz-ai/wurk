@@ -14,6 +14,7 @@ import {
   useSize,
   nearestPoint,
   localXY,
+  LTR,
   MONO,
   CURSOR,
   DOT_STROKE,
@@ -32,7 +33,8 @@ export interface LineChartProps {
   height: number;
   /** Render a monospace legend row below the plot. */
   legend?: boolean;
-  yAxisWidth?: number;
+  /** What the y axis counts, such as "Jobs per minute". */
+  unit?: string;
   yDecimals?: boolean;
   xMinTickGap?: number;
 }
@@ -44,7 +46,7 @@ export function LineChart(props: LineChartProps): JSX.Element {
   const [hover, setHover] = createSignal<number | null>(null);
   let svg: SVGSVGElement | undefined;
 
-  const g = createMemo(() => geometry(size().w, size().h, props.yAxisWidth ?? 0));
+  const g = createMemo(() => geometry(size().w, size().h, props.unit));
   const maxY = createMemo(() => {
     let m = 0;
     for (const d of props.data) for (const s of props.series) m = Math.max(m, Number(d[s.key]) || 0);
@@ -77,10 +79,11 @@ export function LineChart(props: LineChartProps): JSX.Element {
             ref={svg}
             width={size().w}
             height={size().h}
+            style={LTR}
             onMouseMove={onMove}
             onMouseLeave={() => setHover(null)}
           >
-            <Frame geo={g()} yTicks={scale().ticks} yAt={py} showY={props.yAxisWidth != null} xTicks={xTicks()} xAt={px} labels={labels()} />
+            <Frame geo={g()} yTicks={scale().ticks} yAt={py} unit={props.unit} xTicks={xTicks()} xAt={px} labels={labels()} />
 
             <For each={props.series}>
               {(s) => (

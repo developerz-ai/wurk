@@ -58,8 +58,27 @@ module Wurk
         def root_path = @embed ? "#{@mount}/ext/#{@ext_name}/" : "#{@mount}/"
         def current_path = @subpath.to_s.sub(%r{\A/}, '')
 
-        def asset_path(file)
-          @embed ? "#{@mount}/ext-assets/#{@ext_name}/#{file}" : "#{@mount}/#{@ext_name}/#{file}"
+        # Every mount serves `ext-assets/<name>/<file>` (ExtensionActions#asset).
+        def asset_path(file) = "#{@mount}/ext-assets/#{@ext_name}/#{file}"
+
+        # Upstream's asset tags. `location` is a URL, or the `<name>/<folder>/<file>`
+        # an extension registered through `asset_paths:`. A stylesheet goes ahead
+        # of the page wherever the view asks for it, so the call itself prints
+        # nothing: views use both `<%` and `<%=` for it.
+        def style_tag(location, **attrs)
+          tag = html_tag(:link, type: 'text/css', media: 'screen', rel: 'stylesheet', nonce: csp_nonce,
+                                href: asset_location(location), **attrs)
+          add_to_head { tag }
+        end
+
+        def script_tag(location, **attrs)
+          "#{html_tag(:script, type: 'text/javascript', nonce: csp_nonce, src: asset_location(location), **attrs)}" \
+            '</script>'
+        end
+
+        def add_to_head
+          (@head_tags ||= []) << yield.to_s
+          nil
         end
 
         # GET-form embeds don't need CSRF; return an empty, benign tag.
@@ -121,6 +140,18 @@ module Wurk
         def sorted_processes = processes.to_a.sort_by { |process| process['identity'] }
 
         private
+
+        def html_tag(name, attrs)
+          "<#{name}#{attrs.filter_map { |key, value| %( #{key}="#{h(value)}") if value }.join}>"
+        end
+
+        def asset_location(location)
+          return location if location.include?('://')
+
+          path = location.delete_prefix(root_path)
+          own = "#{@ext_name}/"
+          path.start_with?(own) ? asset_path(path.delete_prefix(own)) : "#{root_path}#{path}"
+        end
 
         def humanize_key(key)
           return key.tr('_', ' ').capitalize unless key.match?(/\A[A-Z]/)

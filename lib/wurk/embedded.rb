@@ -33,7 +33,7 @@ module Wurk
     # the worker threads have time to spin up before the host goes back to
     # serving traffic. Mirrors Sidekiq::Embedded#run.
     def run
-      Swarm::TestModeGuard.enforce!(logger)
+      TestModeGuard.enforce!(logger)
       housekeeping
       fire_event(:startup, reverse: false, reraise: true)
       @launcher = build_launcher

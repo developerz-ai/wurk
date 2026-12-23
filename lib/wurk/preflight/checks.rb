@@ -17,8 +17,9 @@ module Wurk
       KNOWN_BROKEN = {
         'sidekiq-pro' => 'licensed gem: remove it, Wurk replaces it',
         'sidekiq-ent' => 'licensed gem: remove it, Wurk replaces it',
-        'sidekiq-status' => 'untested on Wurk, and its web tab expects stock ERB rendering; prefer `track:`',
-        'sidekiq-throttled' => 'patches stock fetch classes, which Wurk does not use; use Sidekiq::Limiter'
+        'sidekiq-throttled' => 'its job classes fail to load on Wurk, and a job it throttles would stay on the ' \
+                               "process's private list and could run again; use Sidekiq::Limiter, or " \
+                               '`config.global_concurrency` for a per-queue cap'
       }.freeze
 
       def initialize(reader:, report:, keyspace:, owners:, sample:)

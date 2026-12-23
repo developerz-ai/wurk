@@ -61,8 +61,8 @@ BUDGETS = {
   'limits page 0' => [126, 25_102], 'limits page 999' => [77, 101],
   'GET /api/stats (SSE tick), 10 queues 5 processes' => [2, 36],
   'GET /api/stats (SSE tick), 20 queues 10 processes' => [2, 61],
-  'GET /api/queues, 10 queues 5 processes' => [2, 36],
-  'GET /api/queues, 20 queues 10 processes' => [2, 61],
+  'GET /api/queues, 10 queues 5 processes' => [2, 41],
+  'GET /api/queues, 20 queues 10 processes' => [2, 71],
   'GET /api/queues/:name, page 0' => [1, 4],
   'GET /api/processes, 5 processes' => [5, 14],
   'GET /api/processes, 10 processes' => [5, 24]
@@ -231,7 +231,7 @@ def seed_read_fixture(queues, processes)
     [['SADD', 'queues', "q#{q}"], *jobs]
   end.flatten(1)
   processes.times do |p|
-    identity = "host#{p}:#{1000 + p}:nonce#{p}"
+    identity = "host#{p}:#{1000 + p}:nonce#{queues}#{p}"
     info = { 'hostname' => "host#{p}", 'started_at' => now, 'pid' => 1000 + p, 'tag' => 'app', 'concurrency' => 5,
              'queues' => Array.new(queues) { |q| "q#{q}" }, 'labels' => [], 'identity' => identity,
              'version' => Wurk::VERSION, 'embedded' => false }

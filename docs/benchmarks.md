@@ -233,7 +233,7 @@ Every process beats every 10 seconds whatever its throughput, so the beat is a f
 |---|---|---|
 | plain | 5 | SADD, HSET, EXPIRE, UNLINK (no job running), RPOP of the signal list |
 | statsd follower | 6 | plain + GET of the leader lock |
-| statsd leader | 7 | statsd follower + one LLEN per queue (one queue here) |
+| statsd leader | 8 | statsd follower + SMEMBERS of the queue names + one LLEN per queue (one queue here) |
 
 `plain` is a process without `config.dogstatsd`, leader or not. A busy process swaps the UNLINK for a MULTI/UNLINK/HSET/EXPIRE/EXEC rewrite of its work hash, and a process holding [global-concurrency](plans/2026/08/07/101-beyond-sidekiq/10-global-concurrency.md) slots adds a slot-refresh script; neither case is counted. The cases run against a planted `dear-leader` value, so the leader GET is counted but leader election is not.
 

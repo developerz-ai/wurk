@@ -11,8 +11,9 @@ cd wurk
 bin/setup          # gem + frontend (bun) deps + dashboard bundle + dummy app db:prepare
 ```
 
-You'll need a local **Redis ≥ 7.0** running (tests use real Redis, never a mock)
-and [**bun**](https://bun.sh). Bun is not only for frontend work: the engine
+You'll need **Redis ≥ 7.0** (tests use real Redis, never a mock) and
+[**bun**](https://bun.sh). `eval "$(bin/redis env)"` starts a private Redis for this
+checkout and points `REDIS_URL` at it, so the tests never touch data on `:6379`. Bun is not only for frontend work: the engine
 tests render the dashboard shell, so the SolidJS SPA under `frontend/` has to be
 built before they can run. `vendor/assets/dashboard/` is gitignored rather than
 committed, so a fresh clone has no bundle — `bin/setup` installs the frontend
@@ -32,8 +33,9 @@ never blocks setup with `Bundler::PermissionError`.
 bin/dev            # Redis + Vite (SolidJS HMR) + the dummy Rails host
 ```
 
-Open <http://localhost:3000/wurk>. `bin/dev` reuses a Redis already on `:6379`
-or starts a throwaway Docker one, runs the Vite dev server, and boots
+Open <http://localhost:3000/wurk>. `bin/dev` uses `REDIS_URL` when it is set, or else
+starts a private Redis for this checkout (never the shared `:6379`; `bin/redis down dev`
+removes it), runs the Vite dev server, and boots
 `test/dummy` with `WURK_VITE_DEV=1` so the dashboard shell pulls modules and the
 HMR client straight from Vite. Edit anything under `frontend/src` and the browser
 updates instantly — no rebuild, no gem repackage.
@@ -50,12 +52,15 @@ Frontend unit + integration tests (Vitest, SolidJS Testing Library) run with
 
 ## Running the tests
 
-**`bin/check` is the one to remember.** It runs the stages in the order that
-fails fastest and prints a per-stage wall clock:
+`bin/doctor` lists what this machine is missing. **`bin/check` is the one to
+remember.** On 4 cores or more it runs lint, the suite and parity side by side, prints
+a line per stage with its wall clock, and shows the whole log of each stage that failed.
+On fewer cores the stages take turns:
 
 ```sh
+bin/check changed  # what the files changed since main can break, matched by name; quicker, not the gate
 bin/check fast     # rubocop + anchors + unit tests    — the inner loop
-bin/check          # rubocop + frontend + full suite + parity  — run this before opening a PR
+bin/check          # rubocop + anchors + frontend + full suite + parity  — run this before opening a PR
 bin/check full     # ...plus the ecosystem suites and the two python-client
                    # stages: the unittest suite, then the build in an isolated
                    # venv. Both are skipped with a notice when python3 is not on
@@ -71,8 +76,10 @@ total, so here is exactly where it stops. CI's `python-client` job in
 CI's `spec-docs` job does have a local equivalent: the suite stage runs
 `test/unit/spec_docs_test.rb`, which asserts the same three spec docs exist
 and are non-empty. These CI jobs have no local equivalent: `actionlint`
-(workflow lint), `zizmor` (workflow security audit), the `compat` matrix (gemspec Ruby floor, oldest supported
-Rails, Valkey backend), the `topology` leg in `.github/workflows/topology.yml`
+(workflow lint), `zizmor` (workflow security audit), the `compat` legs (the gemspec Ruby
+floor on a PR; on `main` and weekly also the oldest supported Rails, Redis 8, Valkey 8 and
+9, Dragonfly 1.34 and 1.39), `mixed fleet` (stock Sidekiq next to Wurk), `dragonfly-native`,
+the weekly `canary`, the `topology` leg in `.github/workflows/topology.yml`
 (Valkey 8, TLS, ACL, Sentinel) and the `bench vs base` job in
 `.github/workflows/bench.yml` (the head-vs-base benchmark comparison —
 `bin/rake bench` runs the benchmarks, not the comparison). They report on the
@@ -82,9 +89,10 @@ PR next to the gate; a green `bin/check` says nothing about them.
 
 `test/guards.txt` lists every test that reads docs, policy or workflow files.
 `bin/rake test:guards` runs just those, in about a minute, and it is the first thing
-worth running after editing a doc or a workflow. A pull request that touches only
-`*.md`, `docs/` or `.dz/` runs those instead of the full suite; on a code change a
-`guards` job answers first and the `compat` legs wait for it.
+worth running after editing a doc or a workflow. A pull request that touches only docs,
+policy, `clients/` or `examples/` (the exact list is `DOCS` in
+`test/unit/guard_manifest_test.rb`) runs those instead of the full suite. On a code change
+a `guards` job answers first; nothing waits for it.
 `test/unit/guard_manifest_test.rb` fails if a test that reads docs is missing from
 the list.
 
@@ -107,13 +115,14 @@ With no argument, mode defaults to `pr` (the same path `bin/check pr` takes).
 |---|---|
 | `0` | Every stage passed, OR `-h` / `--help` / `help` printed the help block without running any stage. |
 | `1` | At least one stage reported failure. |
-| `64` | Unrecognised mode argument — anything other than `''`, `pr`, `fast`, `full`, `-h`, `--help`, or `help`. |
+| `64` | Unrecognised mode argument — anything other than `''`, `pr`, `fast`, `changed`, `full`, `-h`, `--help`, or `help`. |
 | `75` | No bundler on `PATH` — the environment cannot run the Ruby gate at all. |
 | `75` | Bundler is on `PATH` but the gems are not installed — `bin/setup` has never run here. |
-| `75` | No Redis at `REDIS_URL` (default `redis://localhost:6379/0`). |
+| `75` | No Redis at `REDIS_URL`. When that is unset, the private server from `bin/redis` is used, and never `:6379`. |
 | `75` | No `bun` on `PATH` — frontend gate cannot execute. |
+| `75` | `changed` only: no `main` to compare with. |
 
-`75` is the platform's "preconditions unmet" code, and all four triggers share it
+`75` is the platform's "preconditions unmet" code, and all five triggers share it
 on purpose: none of them says anything about the diff. A gate that cannot reach its Redis,
 or cannot find the bundler it runs every stage through, has established NOTHING —
 so it must not exit `1`, which means "the gate ran and judged the change". An
@@ -125,6 +134,7 @@ nobody wrote.
 - `SKIP_LINT=1` — drop the rubocop stage.
 - `SKIP_PARITY=1` — drop the parity oracles stage.
 - `SKIP_FRONTEND=1` — drop the frontend stage (typecheck + oxlint + vitest in `frontend/`).
+- `CHECK_SERIAL=1` — one stage at a time, output as it comes.
 - `NCPU=<n>` — see [Worker count](#worker-count) below for the trade-off (ceiling 14).
 
 The individual tasks, when you want one:
@@ -220,9 +230,10 @@ These are non-negotiable — they're what keep Wurk a true drop-in:
   socket across a fork).
 - **Comments explain non-obvious _why_**, never restate the code.
 - **Coverage**: SimpleCov **line** and **branch** coverage on `lib/` must both
-  stay ≥ 90% (both are blocking; `minimum_coverage line: 90, branch: 90` in
-  `test/test_helper.rb`). Branch was ratcheted from ~78% to ≥90% in #67 —
-  keep new code at parity.
+  stay ≥ 90%, and both are blocking. The floors are in
+  `test/support/coverage_profile.rb`. In CI three shards each measure a part and
+  `rake test:coverage_gate` merges them. Branch was ratcheted from ~78% to ≥90%
+  in #67 — keep new code at parity.
 
 ## How this project is maintained
 
@@ -250,7 +261,7 @@ every comment it posts is marked as coming from a bot. What that means for you:
   `.dz/maintainer/maintainer.yml`) is closed with the rule it ran into, not left
   open.
 - **Not every comment gets a reply.** A "+1" or a thanks is read and left alone.
-- **A human is asked** for security reports, license questions and breaking changes. Report a
+- **A human is asked** for security reports and license questions. Report a
   vulnerability privately through the repository's Security tab, not in an
   issue.
 
@@ -271,12 +282,13 @@ Open an issue before a large feature PR so the direction is agreed first.
 3. Keep the change focused; add tests at the right layer.
    A user-visible change adds its line to `docs/changelog/unreleased.md`.
 4. Run `bin/check` (or `bin/check full` if you touched the compat surface or
-   anything under `clients/python/`).
-5. Open the PR — the required suite is one Ruby run on the newest Ruby +
-   Rails with the coverage gate folded in, plus the parity oracles, rubocop,
-   and the frontend suite. Alongside it, non-required compat legs
-   (gemspec Ruby floor, oldest supported Rails 7.1, and a Valkey backend) run
-   the same suite and report without gating merges. The bench bot comments per-benchmark deltas. A
+   anything under `clients/python/`). For `clients/typescript/`, run `bun test` and
+   `bun run typecheck` there.
+5. Open the PR — the suite runs on the newest Ruby + Rails, split over three shards
+   with the coverage gate in the job after them, plus the parity oracles, rubocop,
+   the frontend suite, and one compat leg that runs the same suite on the gemspec
+   Ruby floor. The other compat legs (Rails 7.1, the oldest supported; Redis 8; Valkey
+   8 and 9; Dragonfly 1.34 and 1.39) run after the merge, on pushes to `main`, and weekly. The bench bot comments per-benchmark deltas. A
    regression past the noise-adjusted 5% threshold (or a baseline benchmark
    missing on head) is flagged in that comment and fails the `bench vs base`
    job, so the PR shows a red job. Bench is advisory all the same: that job is

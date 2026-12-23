@@ -88,7 +88,7 @@ both deployment roles. The image entrypoint does not opt into soak for you.
 
 To disable, unset `WURK_DEMO_SOAK` on web and restart/roll out web. Already
 queued, scheduled, retried, or executing jobs can finish on workers; disabling
-the producer is not a queue purge. Keep the existing hourly reset unchanged.
+the producer is not a queue purge. Keep the existing daily reset unchanged.
 
 ### What a cycle exercises
 

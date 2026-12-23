@@ -345,8 +345,10 @@ class LimiterTest < Wurk::Test::UnitCase
     mw = Wurk::Limiter::ServerMiddleware.new
     mw.config = Wurk.configuration
 
-    # No re-raise: the brake ACKs by returning normally.
-    mw.call(nil, job, 'default') { raise Wurk::Limiter::OverLimit.new(l, job) }
+    # Not the OverLimit, which would book a retry: Dead is acked.
+    assert_raises(Wurk::JobRetry::Dead) do
+      mw.call(nil, job, 'default') { raise Wurk::Limiter::OverLimit.new(l, job) }
+    end
 
     assert_equal 2, job['overrated']
     dead = Wurk.redis { |c| c.call('ZRANGE', Wurk::Keys::DEAD, 0, -1) }.find { |p| p.include?(jid) }
@@ -521,22 +523,5 @@ class LimiterTest < Wurk::Test::UnitCase
   # A string that names a known unit is re-symbolized then resolved (line 210).
   def test_interval_seconds_accepts_known_string_unit
     assert_equal 60, Wurk::Limiter.interval_seconds('minute', allow_integer: false)
-  end
-
-  # ----- first_score: protocol-agnostic ZRANGE WITHSCORES parsing -------
-  # Pure-function unit test (no Redis): covers both wire shapes and empty. The
-  # integration paths only ever hit the RESP3 nested form, so the flat branch
-  # would otherwise go unexercised.
-
-  def test_first_score_reads_resp3_nested_pair
-    assert_in_delta 12.5, Wurk::Limiter.first_score([['member', '12.5']]), 0.0001
-  end
-
-  def test_first_score_reads_resp2_flat_pair
-    assert_in_delta 12.5, Wurk::Limiter.first_score(['member', '12.5']), 0.0001
-  end
-
-  def test_first_score_nil_when_empty
-    assert_nil Wurk::Limiter.first_score([])
   end
 end

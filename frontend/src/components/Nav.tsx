@@ -64,6 +64,7 @@ export default function Nav(props: NavProps) {
         />
       </Show>
       <nav
+        id="wurk-nav"
         class={{
           'wurk-nav': true,
           'wurk-nav--open': props.open,
@@ -87,7 +88,6 @@ export default function Nav(props: NavProps) {
           <a
             href={appHref('/')}
             onClick={handleNavClick}
-            aria-label={t('nav.home_label')}
             style={{
               color: 'var(--text)',
               'text-decoration': 'none',
@@ -98,7 +98,7 @@ export default function Nav(props: NavProps) {
           >
             <img
               src={logoUrl}
-              alt="Wurk"
+              alt={t('nav.home_label')}
               style={{
                 height: '36px',
                 width: 'auto',
@@ -315,13 +315,22 @@ export default function Nav(props: NavProps) {
           .wurk-navlink:hover .wurk-navlink__icon { transform: none; }
         }
         @media (max-width: 767px) {
+          /* Hidden, not just off-screen, when closed: its links must leave the
+             tab order too. Visibility flips once the slide-out is done. */
           .wurk-nav {
             transform: translateX(-100%);
-            transition: transform var(--dur-slow) var(--ease-standard);
+            visibility: hidden;
+            transition: transform var(--dur-slow) var(--ease-standard), visibility 0s linear var(--dur-slow);
           }
           .wurk-nav--open {
             transform: translateX(0);
+            visibility: visible;
+            transition: transform var(--dur-slow) var(--ease-standard);
           }
+          /* Clear the toggle, which floats over the drawer's top corner. The
+             status line wraps in the width that leaves. */
+          .nav-brand-wrap { padding-inline: 4.25rem 0.5rem !important; }
+          .nav-brand-wrap .nav-label { white-space: normal; min-width: 0; }
           /* RTL: the rail is pinned to the right edge, so it slides off to the
              right when closed. */
           [dir="rtl"] .wurk-nav {

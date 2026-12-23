@@ -132,6 +132,7 @@ module Wurk
         @pending_lock = ::Mutex.new
         @queue_keys = {}
         @queue_keys_pid = ::Process.pid
+        @queue_keys_lock = ::Mutex.new
         @prefixed_queues = nil
         @prefixed_source = nil
         @claim_keys = nil
@@ -421,25 +422,32 @@ module Wurk
       # pid, which the Reaper reads as owned by a live process — so nothing this
       # child leaves behind would ever be reclaimed.
       #
-      # Copy-on-write rather than mutated in place: processor threads share one
-      # fetcher and read this without a lock. A racing writer's entry can be
-      # lost, and the next fetch rebuilds it.
+      # Processor threads share one fetcher and read this without a lock, so a
+      # miss publishes a new Hash instead of changing the one they are reading.
       def queue_keys(public_q)
-        pid = PidCache.pid
-        if @queue_keys_pid != pid
-          @queue_keys = {}
+        cached = @queue_keys[public_q] if @queue_keys_pid == PidCache.pid
+        cached || add_queue_keys(public_q)
+      end
+
+      # Every queue the capsule serves, on the first miss: one copy of the cache,
+      # not one per queue. Under a lock, so that processors starting together
+      # wait for that build rather than each repeat it. The pid is published last:
+      # a reader that trusts it can never see the parent's Hash.
+      def add_queue_keys(public_q)
+        @queue_keys_lock.synchronize do
+          pid = PidCache.pid
+          known = @queue_keys_pid == pid ? @queue_keys : {}
+          missing = (prefixed_queues.first | [public_q]).reject { |key| known.key?(key) }
+          @queue_keys = known.merge(missing.to_h { |key| [key, build_queue_keys(key)] })
           @queue_keys_pid = pid
+          @queue_keys[public_q]
         end
+      end
 
-        cache = @queue_keys
-        cached = cache[public_q]
-        return cached if cached
-
+      def build_queue_keys(public_q)
         priv = self.class.private_queue_name(public_q).freeze
-        built = [priv, public_q.delete_prefix(Keys::QUEUE_PREFIX).freeze,
-                 ['LMOVE', public_q, priv, 'RIGHT', 'LEFT'].freeze].freeze
-        @queue_keys = cache.merge(public_q => built)
-        built
+        [priv, public_q.delete_prefix(Keys::QUEUE_PREFIX).freeze,
+         ['LMOVE', public_q, priv, 'RIGHT', 'LEFT'].freeze].freeze
       end
 
       # Both LMOVE forms claim apply-safety, so fetch keeps the full

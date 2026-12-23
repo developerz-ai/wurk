@@ -189,7 +189,7 @@ module Wurk
         # common path — the ext's own helper reads the file) or a Symbol naming
         # a `*.erb` under the ext's root_dir/views, or a built-in partial.
         def erb(content, options = {})
-          template = content.is_a?(::Symbol) ? read_view(content) : content.to_s
+          template = content.is_a?(::Symbol) ? read_view(content) : utf8(content.to_s)
           ::ERB.new(template, trim_mode: '-').result(view_binding(options[:locals]))
         end
 
@@ -204,6 +204,10 @@ module Wurk
         def run(block = @block)
           catch(:halt) { instance_exec(&block) }
         end
+
+        # What the view queued for `<head>`. The page is a fragment with no head
+        # of its own, so the renderer puts it in front.
+        def head_html = @head_tags&.join.to_s
 
         private
 
@@ -228,7 +232,15 @@ module Wurk
           path = dirs.map { |dir| ::File.join(dir, "#{name}.erb") }.find { |file| ::File.file?(file) }
           raise ::ArgumentError, "extension #{@ext_name} has no view #{name}" unless path
 
-          ::File.read(path)
+          ::File.read(path, encoding: ::Encoding::UTF_8)
+        end
+
+        # An extension that reads its own view file gets it tagged with the
+        # locale's encoding, which under LANG=C is US-ASCII whatever is in it.
+        def utf8(template)
+          return template unless template.encoding == ::Encoding::US_ASCII
+
+          template.dup.force_encoding(::Encoding::UTF_8)
         end
 
         # A binding of its own, so a view sees its locals and not this method's.
@@ -306,8 +318,9 @@ module Wurk
             return nil unless ext
 
             Array(ext[:asset_paths]).each do |dir|
-              path = ::File.expand_path(::File.join(dir, file.to_s))
-              next unless path.start_with?("#{::File.expand_path(dir)}/") && ::File.file?(path)
+              base, served = asset_dirs(ext, dir.to_s)
+              path = ::File.expand_path(::File.join(base, file.to_s))
+              next unless path.start_with?("#{served}/") && ::File.file?(path)
 
               return [path, ext[:cache_for] || 86_400]
             end
@@ -315,6 +328,17 @@ module Wurk
           end
 
           private
+
+          # The folder a URL is read from, and the one it must stay in. Upstream's
+          # `asset_paths: ["css"]` names a folder of `<root_dir>/assets/<name>`, and it
+          # stays part of the URL (`css/app.css`). An absolute entry, or any entry
+          # without a `root_dir`, is served as the root itself.
+          def asset_dirs(ext, dir)
+            return [::File.expand_path(dir)] * 2 if ext[:root_dir].nil? || dir.start_with?('/')
+
+            base = ::File.join(ext[:root_dir], 'assets', ext[:name].to_s)
+            [base, ::File.expand_path(dir, base)]
+          end
 
           def registered_extension(name)
             ::Wurk::Web.config.extensions.find { |e| e[:name].to_s == name.to_s }
@@ -347,7 +371,7 @@ module Wurk
               status, headers, body = result
               [status.to_i, action.response_headers.merge(headers.to_h), body_string(body)]
             else
-              [200, action.response_headers.merge(html_headers), result.to_s]
+              [200, action.response_headers.merge(html_headers), "#{action.head_html}#{result}"]
             end
           end
 

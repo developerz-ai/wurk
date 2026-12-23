@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { relativeTime, absoluteTime, hoverTime, formatDuration, formatKb, truncate } from './utils';
+import { hourlyChange, lastTwoHours, relativeTime, absoluteTime, hoverTime, formatCompact, formatDuration, formatKb, rolledUp, truncate } from './utils';
 
 // Fixed instant so every ladder rung lands on a deterministic value; jsdom
 // resolves navigator.language to en-US, so unqualified expectations are English.
@@ -327,6 +327,64 @@ describe('formatKb', () => {
     expect(formatKb(500)).toBe('500 kB');
     expect(formatKb(524288)).toBe('512 MB');
     expect(formatKb(16777216)).toBe('16.0 GB');
+  });
+});
+
+describe('rolledUp', () => {
+  const every = (step: number) => (...processed: number[]) => processed.map((n, i) => ({ at: i * step, processed: n, failed: 0 }));
+  const minutes = every(60);
+  const hours = every(3600);
+
+  // The bucket under way holds part of its jobs, or none: every live chart used
+  // to end in a drop.
+  it('leaves off the bucket still filling', () => {
+    expect(rolledUp(minutes(5, 7, 0))).toEqual(minutes(5, 7));
+    expect(rolledUp(hours(500, 700, 90))).toEqual(hours(500, 700));
+  });
+
+  // The leader totals a minute up to a minute after it is over.
+  it('leaves off a finished minute that has no total yet', () => {
+    expect(rolledUp(minutes(5, 7, 0, 0))).toEqual(minutes(5, 7));
+    expect(rolledUp(minutes(5, 0, 7, 0))).toEqual(minutes(5, 0, 7));
+  });
+
+  it('still shows a fleet that has stopped', () => {
+    expect(rolledUp(minutes(5, 0, 0, 0, 0))).toEqual(minutes(5, 0, 0));
+    expect(rolledUp(hours(500, 0, 0))).toEqual(hours(500, 0));
+    expect(rolledUp(minutes())).toEqual([]);
+  });
+
+  it('keeps the first bucket ever filled, whole or not', () => {
+    expect(rolledUp(hours(0, 0, 90))).toEqual(hours(0, 0, 90));
+    const failing = [{ at: 0, processed: 0, failed: 3 }];
+    expect(rolledUp(failing)).toEqual(failing);
+  });
+});
+
+describe('the change against the hour before', () => {
+  const change = (minutes: number[]) =>
+    hourlyChange(lastTwoHours(minutes.map((processed, i) => ({ at: i * 60, processed, failed: 0 })), 'processed'));
+  const steady = (n: number, each: number) => Array<number>(n).fill(each);
+
+  it('leaves the minute under way out of both hours', () => {
+    expect(change([...steady(120, 100), 0])).toBe(0);
+    expect(change([...steady(120, 100), 0, 0])).toBe(0);
+    expect(change([...steady(60, 100), ...steady(60, 150), 30])).toBe(50);
+  });
+
+  it('has nothing to say when that hour had no job', () => {
+    expect(change([...steady(60, 0), ...steady(60, 100), 0])).toBeNull();
+    expect(change([])).toBeNull();
+  });
+});
+
+describe('formatCompact', () => {
+  it('shortens a count to a few characters', () => {
+    expect([0, 950, 2500, 12_000, 1_500_000].map(formatCompact)).toEqual(['0', '950', '2.5K', '12K', '1.5M']);
+  });
+
+  it('keeps the decimals of a small value', () => {
+    expect([0.002, 0.5, 1.5].map(formatCompact)).toEqual(['0.002', '0.5', '1.5']);
   });
 });
 

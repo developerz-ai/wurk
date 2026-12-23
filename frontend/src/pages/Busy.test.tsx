@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query';
 import Busy from './Busy';
+import { requests, renderPage, stubFetch } from '../test-page';
 import { t } from '../i18n';
 import { TICK_MS, __resetTick, useLiveTick } from '../tick';
 
@@ -378,5 +379,38 @@ describe('Busy', () => {
       now.mockRestore();
       __resetTick();
     }
+  });
+});
+
+// Quiet is one-way: nothing resumes a quieted process but a restart.
+describe('Quiet all', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const posts = (fetchMock: ReturnType<typeof stubFetch>) => requests(fetchMock).filter(({ method }) => method === 'POST');
+  const quietAll = () => screen.findByRole('button', { name: `${t('actions.quiet')} ${t('actions.all_suffix')}` });
+
+  it('asks first, and sends nothing when declined', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const fetchMock = stubFetch(() => PROCESSES);
+    renderPage('/busy', '/busy', Busy);
+
+    fireEvent.click(await quietAll());
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(t('actions.confirm_quiet_all'));
+    expect(posts(fetchMock)).toHaveLength(0);
+  });
+
+  it('quiets every process once confirmed', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const fetchMock = stubFetch(() => PROCESSES);
+    renderPage('/busy', '/busy', Busy);
+
+    fireEvent.click(await quietAll());
+
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+    expect(posts(fetchMock)[0].url.pathname).toBe('/wurk/api/busy/quiet');
   });
 });

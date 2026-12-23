@@ -1,19 +1,19 @@
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L611-L624"
+  anchor: "lib/wurk/client.rb#L785-L798"
   fragment: |-
     # One pipeline per queue, marked delivered the moment its reply is in.
     # A push can die between groups — or land its whole plain phase and then
     # lose the connection in the batched phase above — and whatever Redis
 
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L769-L771"
+  anchor: "lib/wurk/client.rb#L954-L956"
   fragment: |-
     def mark_delivered(payloads)
       Thread.current[DELIVERED_KEY]&.concat(payloads)
       Thread.current[WRITE_STATE_KEY] &&= :applied
 
 - entry: "Immediate plain multi-queue pushes register queues per group"
-  anchor: "lib/wurk/client.rb#L637-L662"
+  anchor: "lib/wurk/client.rb#L818-L843"
   fragment: |-
     conn.pipelined do |pipe|
       enqueue_command(pipe, 'SADD', 'queues', queue)
@@ -61,51 +61,51 @@
     end
 
 - entry: "Rolling restart drives itself from the supervise loop; no einhorn"
-  anchor: "lib/wurk/swarm.rb#L275-L277"
+  anchor: "lib/wurk/swarm.rb#L280-L282"
   fragment: |-
     def rolling_restart
       @lock.synchronize { @restart.enqueue(@children.keys, :rolling) }
     end
 
 - entry: "Rolling restart drives itself from the supervise loop; no einhorn"
-  anchor: "lib/wurk/swarm.rb#L527-L541"
+  anchor: "lib/wurk/swarm.rb#L532-L546"
   fragment: |-
     when :usr1 then rolling_restart
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm/child_boot.rb#L30"
+  anchor: "lib/wurk/swarm/child_boot.rb#L33"
   fragment: |-
     CHILD_SIGNALS = { 'TERM' => :term, 'INT' => :term, 'TSTP' => :tstp, 'USR2' => :usr2, 'TTIN' => :ttin }.freeze
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm/child_boot.rb#L234-L255"
+  anchor: "lib/wurk/swarm/child_boot.rb#L267-L288"
   fragment: |-
     when :tstp then launcher.quiet
     when :usr2 then reopen_logs
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L527-L541"
+  anchor: "lib/wurk/swarm.rb#L532-L546"
   fragment: |-
     when :usr2
       reopen_logs
       relay_signal('USR2')
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L556-L560"
+  anchor: "lib/wurk/swarm.rb#L561-L565"
   fragment: |-
     def reopen_logs
       log = @config.logger
       log.reopen if log.respond_to?(:reopen)
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L713-L715"
+  anchor: "lib/wurk/swarm.rb#L728-L730"
   fragment: |-
     def relay_signal(sig)
       child_pids.each { |pid| safe_kill(pid, sig) }
     end
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L357-L362"
+  anchor: "lib/wurk/swarm.rb#L362-L367"
   fragment: |-
     recycle: ->(pid) { @lock.synchronize { @restart.enqueue([pid], :recycle) } })
 
@@ -115,7 +115,7 @@
     return mark(pid, size_kb, age, slot) if age < @fresh
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L275-L277"
+  anchor: "lib/wurk/swarm.rb#L280-L282"
   fragment: |-
     @lock.synchronize { @restart.enqueue(@children.keys, :rolling) }
 

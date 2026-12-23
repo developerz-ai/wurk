@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require 'open3'
 
 # Wurk::Middleware::InterruptHandler against real Redis and the real reliable
 # fetcher. MiddlewareBuiltinsTest already pins the wire shape (RPUSH cmd/key/
@@ -8,7 +9,8 @@ require_relative '../test_helper'
 # for: F7 regressed when the repush used LPUSH (head of queue) instead of
 # RPUSH (tail) — the interrupted job landed *behind* whatever backlog was
 # already sitting in the queue instead of being the very next fetch, since
-# the fetcher's LMOVE pops from the tail (RIGHT).
+# the fetcher's LMOVE pops from the tail (RIGHT). The one exception is a run that
+# used up `max_iteration_runtime`: there the backlog is meant to get its turn.
 #
 # Spec: docs/target/sidekiq-free.md §10.3 (IterableJob interrupt/resume).
 class InterruptHandlerTest < Wurk::Test::UnitCase
@@ -78,6 +80,42 @@ class InterruptHandlerTest < Wurk::Test::UnitCase
 
     refute_nil uow
     assert_equal interrupted_job, ::JSON.parse(uow.job)
+  end
+
+  def test_a_job_past_its_runtime_limit_waits_behind_the_backlog
+    seed_backlog('older-1', 'older-2')
+    limited_job = { 'class' => 'X', 'jid' => 'irqh-jid-4', 'args' => [] }
+
+    assert_raises(Wurk::JobRetry::Skip) do
+      @handler.call(nil, limited_job, @qname) { raise Wurk::IterableJob::Paused }
+    end
+
+    fetched = Array.new(3) { ::JSON.parse(@fetcher.retrieve_work.job) }
+
+    assert_equal([['older-1'], ['older-2'], []], fetched.map { |job| job['args'] })
+    assert_equal limited_job, fetched.last
+  end
+
+  # Neither registering the handler nor an ordinary interruption may load the
+  # iterable tier, which most processes never use.
+  def test_an_ordinary_interruption_leaves_iterable_job_unloaded
+    code = <<~RUBY
+      require 'wurk'
+      Wurk.configuration.redis = { url: #{Wurk::Test.redis_url.inspect} }
+      handler = Wurk::Middleware::InterruptHandler.new
+      handler.config = Wurk.configuration
+      begin
+        handler.call(nil, { 'class' => 'X', 'jid' => 'j', 'args' => [] }, #{@qname.inspect}) { raise Wurk::Job::Interrupted }
+      rescue Wurk::JobRetry::Skip
+        print Wurk.autoload?(:IterableJob) ? 'unloaded' : 'loaded'
+      end
+    RUBY
+    out, err, status = Open3.capture3(RbConfig.ruby, *Wurk::Test::SUBPROCESS_COVERAGE,
+                                      '-I', File.expand_path('../../lib', __dir__), '-e', code)
+
+    assert_predicate status, :success?, err
+    assert_equal 'unloaded', out
+    refute_nil @fetcher.retrieve_work, 'the interrupted job is back on its queue'
   end
 
   private

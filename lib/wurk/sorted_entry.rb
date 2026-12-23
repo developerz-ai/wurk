@@ -53,9 +53,11 @@ module Wurk
     # Sidekiq's ZINCRBY does. `ZADD XX INCR` is that ZINCRBY minus its one
     # surprise: on a member already promoted or deleted it returns nil instead
     # of re-creating it, so a stale dashboard row can't resurrect a job that
-    # has since run.
+    # has since run. #score follows the move, since the next delta starts there.
     def reschedule(at)
-      Wurk.redis { |conn| conn.call('ZADD', @parent.name, 'XX', 'INCR', at.to_f - @score, value) }
+      moved = Wurk.redis { |conn| conn.call('ZADD', @parent.name, 'XX', 'INCR', at.to_f - @score, value) }
+      @score = at.to_f if moved
+      moved
     end
 
     # Removes this entry and re-enqueues it via the client with the payload
@@ -107,14 +109,36 @@ module Wurk
       Wurk.logger.error("#{@parent.name} entry lost, ZADD refused (#{e.class}): #{loggable_payload}")
     end
 
+    # For an entry already out of its set whose push client middleware halted (a
+    # lock gem dropping a duplicate). It stays out, as in Sidekiq: put back, a
+    # duplicate dropped on purpose would come round on every retry_all. Nothing
+    # else tells anyone the job is gone, so the log does, and its batch stops
+    # waiting for it. A dead job is no longer one its batch waits for, so there
+    # the batch keeps the death it recorded. Internal: #push_to_redis, and JobSet's
+    # batched pushes.
+    #
+    # The batch first: when it cannot be told, this raises for the caller to put
+    # the entry back, and the job is not gone after all.
+    def release_after_halted_push
+      Batch.release_dropped(item)
+      Wurk.logger.warn do
+        "Client middleware halted the push of #{display_class} jid=#{jid} from #{@parent.name}; " \
+          'this push did not enqueue it'
+      end
+    end
+
     private
 
     # Unbuffered, because the entry is already out of its set: with
     # `reliable_push!` an open outage circuit would otherwise take the push into
     # memory and return, and a crash would lose the only copy. Raising instead
     # lets #remove_job put the entry back.
+    #
+    # Repush answers for a batched job that middleware halted only to push it
+    # again for later: that one is still on its way, so it is not released.
     def push_to_redis(job)
-      Client::Buffered.unbuffered { Client.new.push(job) }
+      pushed = Client::Buffered.unbuffered { Batch::Repush.push(job) { Client.new.push(job) } }
+      release_after_halted_push unless pushed
     end
 
     # Pulls the message out of Redis, yields its raw JSON for the caller's

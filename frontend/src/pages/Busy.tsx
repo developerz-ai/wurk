@@ -599,7 +599,9 @@ export default function Busy() {
                     <button
                       class="btn btn-sm btn-ghost"
                       disabled={control.isPending}
-                      onClick={() => control.mutate({ signal: 'quiet', scope: 'all' })}
+                      onClick={() =>
+                        window.confirm(t('actions.confirm_quiet_all')) && control.mutate({ signal: 'quiet', scope: 'all' })
+                      }
                     >
                       {`${t('actions.quiet')} ${t('actions.all_suffix')}`}
                     </button>

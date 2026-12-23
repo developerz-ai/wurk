@@ -320,7 +320,7 @@ is still withheld either way.
 
 `Wurk::Status` is deliberately **not** aliased as `Sidekiq::Status`, and its
 Redis key (`status:<jid>`) is deliberately **not** `sidekiq:status:<jid>` —
-that's the third-party [`sidekiq-status`](https://github.com/utgarda/sidekiq-status)
+that's the third-party [`sidekiq-status`](https://github.com/kenaniah/sidekiq-status)
 gem's own row shape (`Sidekiq::Status.status_key`). A host running both at
 once — migrating off `sidekiq-status` gradually, or keeping it for a plugin
 that depends on its specific API — gets two independent, non-colliding

@@ -761,7 +761,7 @@ class EncryptionTest < Wurk::Test::UnitCase
       job = { 'class' => 'X', 'args' => [nil, env], 'encrypt' => true, 'jid' => jid }
 
       perform_ran = false
-      assert_raises(Wurk::JobRetry::Skip) do
+      assert_raises(Wurk::JobRetry::Dead) do
         invoke_server(job) { perform_ran = true }
       end
 

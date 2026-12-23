@@ -26,25 +26,18 @@ module Wurk
       # Apply refill on read so the size matches what the *next* acquire
       # would see. Stored balance only updates on acquire/refund; without
       # this, a fully-refilled bucket reports stale low numbers.
-      def size # rubocop:disable Metrics/AbcSize
-        cap = @options[:initial].to_f
-        data = Wurk::Limiter.redis { |c| c.call('HMGET', state_key, 'points', 'last') }
-        stored = data[0]
-        return cap if stored.nil?
-
-        last = (data[1] || ::Time.now.to_f).to_f
-        elapsed = [::Time.now.to_f - last, 0.0].max
-        [cap, stored.to_f + (elapsed * @options[:refill].to_f)].min
+      def size
+        balance_now.first
       end
 
       # used = points consumed (cap − available); limit = the cap; reset_at =
       # when the bucket refills to full, or nil when already full (#16).
       def status
         cap = @options[:initial].to_f
-        available = size
+        available, now = balance_now
         used = cap - available
         refill = @options[:refill].to_f
-        reset_at = available < cap && refill.positive? ? ::Time.now.to_f + ((cap - available) / refill) : nil
+        reset_at = available < cap && refill.positive? ? now + ((cap - available) / refill) : nil
         build_status(used: used, limit: cap, reset_at: reset_at)
       end
 
@@ -71,16 +64,29 @@ module Wurk
         "lmtr-p:#{@name}"
       end
 
+      # The balance as the next acquire will see it, and the Redis time it holds for.
+      def balance_now
+        cap = @options[:initial].to_f
+        (points, last), now = read_with_time('HMGET', state_key, 'points', 'last')
+        return [cap, now] if points.nil?
+
+        elapsed = [now - (last || now).to_f, 0.0].max
+        [[cap, points.to_f + (elapsed * @options[:refill].to_f)].min, now]
+      end
+
       def acquire(estimate)
         lua(:limiter_points_acquire,
             keys: [state_key],
             argv: [@options[:initial], @options[:refill], estimate, ttl])
       end
 
+      # The new balance, or nil when Redis did not take the adjustment.
       def refund(delta)
-        lua(:limiter_points_refund,
-            keys: [state_key],
-            argv: [delta, @options[:initial], ttl]).to_f
+        after_the_work('settling points') do
+          lua(:limiter_points_refund,
+              keys: [state_key],
+              argv: [delta, @options[:initial], ttl]).to_f
+        end
       end
     end
   end

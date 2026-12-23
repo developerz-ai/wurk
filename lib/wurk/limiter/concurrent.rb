@@ -6,19 +6,28 @@ module Wurk
     # script first evicts expired slots (bumping the `reclaimed` metric)
     # then ZADDs if there's headroom (bumping the `held` metric).
     #
-    # On exhaustion: spin loop with backoff. The spec says "blocks via
+    # On exhaustion: retry loop with backoff. The spec says "blocks via
     # Redis stream XREAD" — that's a perf optimization; the visible
     # behavior is identical: blocks up to `wait_timeout` then OverLimit
     # (or silent return for `policy: :ignore`).
     class Concurrent < Base
+      # Pause between two attempts, in seconds: a tenth of the time already waited,
+      # within these bounds, give or take half. Growing it keeps a long queue of
+      # waiters from polling Redis at full rate to the end; tying it to the wait
+      # keeps a freed slot from sitting idle for longer than the caller would notice.
+      # The spread is there because waiters turned away together would otherwise ask
+      # together for as long as they wait.
       WAIT_SLEEP = 0.05
+      WAIT_SLEEP_MAX = 0.25
+      WAIT_SLEEP_SHARE = 0.1
+      WAIT_SLEEP_SPREAD = (0.5..1.5)
 
       METRIC_FIELDS = %w[held held_time immediate waited wait_time overages reclaimed].freeze
 
       def type = :concurrent
 
       def size
-        Wurk::Limiter.redis { |c| c.call('ZCARD', state_key).to_i }
+        held_slots.first
       end
 
       # Uniform `{ used:, limit:, reset_at:, available? }` (#16) merged with
@@ -27,7 +36,7 @@ module Wurk
       # is the soonest in-flight slot expiry (a worst-case "available by"),
       # or nil when idle.
       def status
-        used = size
+        used, soonest_expiry = held_slots
         build_status(used: used, limit: @options[:limit], reset_at: soonest_expiry)
           .merge(metrics)
       end
@@ -62,10 +71,12 @@ module Wurk
         METRIC_FIELDS.to_h { |k| [k, (h[k] || '0').to_i] }
       end
 
-      # Lowest slot expiry epoch (the next slot to free), or nil when empty.
-      def soonest_expiry
-        row = Wurk::Limiter.redis { |c| c.call('ZRANGE', state_key, 0, 0, 'WITHSCORES') }
-        Wurk::Limiter.first_score(row)
+      # Slots an acquire would respect, and the lowest of their expiry epochs (the
+      # next one to free), nil when there is none.
+      def held_slots
+        held, soonest = lua(:limiter_concurrent_status, keys: [state_key], argv: [])
+        expiry = soonest.to_f
+        [held.to_i, expiry.negative? ? nil : expiry]
       end
 
       def state_key
@@ -76,7 +87,7 @@ module Wurk
         "lmtr-stats:#{@name}"
       end
 
-      # Spins until a slot frees up. Returns the monotonic acquire time, nil
+      # Retries until a slot frees up. Returns the monotonic acquire time, nil
       # when `policy: :ignore` gives up; raises OverLimit past `wait_timeout`.
       # A slot taken on the first attempt counts as `immediate`, any later one
       # as `waited` with its whole seconds in `wait_time`; the acquire script
@@ -88,12 +99,18 @@ module Wurk
           return monotime if acquire(slot, waited)[0].to_i == 1
           return if @options[:policy] == :ignore
 
-          remaining = deadline - monotime
-          raise OverLimit, self if remaining <= 0
-
-          sleep [remaining, WAIT_SLEEP].min
-          waited = (monotime - started).to_i
+          waited = pause(started, deadline)
         end
+      end
+
+      # Returns the whole seconds waited so far.
+      def pause(started, deadline)
+        now = monotime
+        raise OverLimit, self if now >= deadline
+
+        seconds = ((now - started) * WAIT_SLEEP_SHARE).clamp(WAIT_SLEEP, WAIT_SLEEP_MAX) * rand(WAIT_SLEEP_SPREAD)
+        sleep [deadline - now, seconds].min
+        (monotime - started).to_i
       end
 
       def acquire(slot, waited)
@@ -107,13 +124,11 @@ module Wurk
       # `wait_timeout` is a different event — it raises OverLimit and the server
       # middleware counts it in the job's `overrated` field.
       def release(slot, acquired_at)
-        lua(:limiter_concurrent_release,
-            keys: [state_key, stats_key],
-            argv: [slot, (monotime - acquired_at).to_i, ttl])
-      end
-
-      def monotime
-        ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        after_the_work('releasing a slot') do
+          lua(:limiter_concurrent_release,
+              keys: [state_key, stats_key],
+              argv: [slot, (monotime - acquired_at).to_i, ttl])
+        end
       end
     end
   end

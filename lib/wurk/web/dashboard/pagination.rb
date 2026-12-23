@@ -8,9 +8,10 @@ module Wurk
     #   * `?substr=` case-insensitive filter on a row's klass, jid, error
     #     class, error message or args
     #
-    # Helpers expect an Enumerable that yields whatever JSON-shaped Hash the
-    # caller built; substr filtering and slicing happen after serialization so
-    # filters work on the same fields the UI reads.
+    # Job sets and queues are filtered by Web::Dashboard::JobFilter over a
+    # JobScan, before a row is built. The helpers here (#slice, #walk) filter
+    # the listings that have no job payload, batches and flows, on the Hash the
+    # caller built.
     module Pagination
       DEFAULT_PAGE_SIZE = 25
       MAX_PAGE_SIZE = 200
@@ -30,19 +31,39 @@ module Wurk
       # rather than one per 50 rows.
       FIRST_FILTER_PAGE = 50
       FILTER_PAGE = 1_000
-      # Entries one filtered `<set>/all/:cmd` request acts on, the cap the
-      # bulk `keys[]` action already has.
-      SWEEP_LIMIT = 1_000
       MATCHED_FIELDS = %i[klass jid error_class error_message].freeze
+      # Characters of `?substr=`. Longer than anyone types or a row shows, and
+      # short enough that comparing it all along a payload stays cheap.
+      MAX_SUBSTR = 500
+
+      # A parameter the request cannot be answered with: a 400 that says why.
+      class BadParam < ::ArgumentError; end
 
       module_function
+
+      def substr(params)
+        text = params[:substr].to_s
+        return text if text.size <= MAX_SUBSTR
+
+        raise BadParam, "substr is too long (max #{MAX_SUBSTR} characters)"
+      end
 
       def window(params)
         {
           page: clamp_int(params[:page], 0, MAX_PAGE, 0),
           count: clamp_int(params[:count], 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE),
-          substr: params[:substr].to_s
+          substr: substr(params)
         }
+      end
+
+      # #meta for a narrowed job listing, with the matches counted
+      # (`filtered_total`, a lower bound unless `filtered_total_exact`) and the
+      # stretch of the set they were counted in: `scanned` entries from `cursor`.
+      # `next_cursor` is the `?cursor=` that carries on, nil once the end was
+      # reached.
+      def scan_meta(page, scan, matched)
+        meta(page).merge(filtered_total: matched, filtered_total_exact: scan.from.zero? && scan.done?,
+                         cursor: scan.from, scanned: scan.scanned, next_cursor: scan.next_offset)
       end
 
       # The paging fields every listing answers with. `page` is the page
@@ -102,27 +123,11 @@ module Wurk
         page[:exhausted] = examined <= FILTER_SCAN_LIMIT && served < page[:count]
       end
 
-      # Up to SWEEP_LIMIT of `rows`' members whose row (the block maps a member
-      # to it) matches `substr`, within FILTER_SCAN_LIMIT examined:
-      # [members, rows examined, whether `rows` ran out].
-      def matching(rows, substr)
-        members = []
-        examined = 0
-        rows.each do |member|
-          return [members, examined, false] if examined >= FILTER_SCAN_LIMIT || members.size >= SWEEP_LIMIT
-
-          examined += 1
-          members << member if match?(yield(member), substr)
-        end
-        [members, examined, true]
-      end
-
-      # Every row from raw offset `from` on, read page by page through the
-      # block, which answers `count` rows from `offset` in listing order.
-      # Stops after the first short page.
-      def walk(from = 0, &read)
+      # Every row, read page by page through the block, which answers `count`
+      # rows from `offset` in listing order. Stops after the first short page.
+      def walk(&read)
         ::Enumerator.new do |out|
-          offset = from
+          offset = 0
           size = FIRST_FILTER_PAGE
           loop do
             rows = read.call(offset, size)

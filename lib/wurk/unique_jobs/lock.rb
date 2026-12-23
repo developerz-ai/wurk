@@ -149,11 +149,17 @@ module Wurk
           jid
         end
 
+        # A push replaces once. When another push takes the lock this one has just
+        # freed, that one is the replacement and this one is dropped: replacing again
+        # would delete the winner without being allowed another try, and leave
+        # neither. The gem does that.
         def call_strategy(origin:)
-          new_job_id = nil
           strategy = strategy_for(origin)
+          return if strategy.replace? && @attempt.positive?
+
+          new_job_id = nil
           @attempt += 1
-          strategy.call { new_job_id = lock if strategy.replace? && @attempt < 2 }
+          strategy.call { new_job_id = lock if strategy.replace? }
           yield if new_job_id && block_given?
         end
 
@@ -239,12 +245,12 @@ module Wurk
           item[JID]
         end
 
-        def execute(&)
-          executed = locksmith.execute { perform_and_unlock(&) }
+        def execute(&block)
+          executed = locksmith.execute { perform_and_unlock(&block) }
           return if executed
 
           reflect(:execution_failed, item)
-          call_strategy(origin: :server, &)
+          call_strategy(origin: :server, &block)
         end
 
         private

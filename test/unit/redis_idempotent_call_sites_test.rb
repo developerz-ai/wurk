@@ -177,7 +177,7 @@ class RedisIdempotentCallSitesTest < Wurk::Test::UnitCase
 
   # --- reaper -------------------------------------------------------------
 
-  # The sweep is all reads until it finds an orphan: SMEMBERS + HGET for
+  # The sweep is all reads until it finds an orphan: SMEMBERS + HEXISTS for
   # liveness, SCAN for the private lists.
   def test_reaper_read_paths_claim_apply_safety
     seed_processes_member
@@ -185,7 +185,7 @@ class RedisIdempotentCallSitesTest < Wurk::Test::UnitCase
     reaper.reclaim!
 
     assert_equal [true], @main.claims_for('SMEMBERS')
-    assert_equal [true], @main.claims_for('HGET')
+    assert_equal [true], @main.claims_for('HEXISTS')
     assert_equal [true], @main.claims_for('SCAN').uniq
   end
 
@@ -298,15 +298,16 @@ class RedisIdempotentCallSitesTest < Wurk::Test::UnitCase
     assert_equal [false], @main.claims_for('LPUSH')
   end
 
-  # Scheduler promotion, both halves: the destructive ZPOPBYSCORE and the LPUSH
-  # that re-queues what it popped.
+  # Scheduler promotion, both halves: the claim, which leases a further batch when it is
+  # sent again, and the LPUSH that re-queues what it claimed. The settle in between may be
+  # sent again: it removes a member only while the member still has this sweep's score.
   def test_scheduler_pop_and_promote_do_not_claim_apply_safety
     sset = "#{@ns}-schedule"
     @main.with { |c| c.call('ZADD', sset, '0', %({"class":"HardJob","args":[],"queue":"#{@queue_name}"})) }
 
     Wurk::Scheduled::Enq.new(@config).enqueue_jobs([sset])
 
-    assert_equal [false], @main.claims_for('EVALSHA').uniq
+    assert_equal [false, true], @main.claims_for('EVALSHA').first(2), 'claim, then settle'
     assert_equal [false], @main.claims_for('LPUSH').uniq
     assert_equal 1, @main.with { |c| c.call('LLEN', @public_queue) }.to_i
   end
@@ -387,8 +388,8 @@ class RedisIdempotentCallSitesTest < Wurk::Test::UnitCase
     key
   end
 
-  # `live_owners` only pipelines the HGET liveness probe when `processes` has at
-  # least one member, so the HGET claim needs a member to exist.
+  # `live_owners` only pipelines the HEXISTS liveness probe when `processes` has at
+  # least one member, so the HEXISTS claim needs a member to exist.
   def seed_processes_member
     identity = "#{@ns}:1:nonce"
     @main.with do |conn|

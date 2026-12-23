@@ -22,9 +22,11 @@ module Wurk
       # (`ref:` in test/ecosystem/<gem>/PIN, which preflight_app_scan_test.rb
       # holds this to).
       TESTED_PLUGINS = {
-        'sentry-sidekiq' => '6.5.0',
+        'sentry-sidekiq' => '7.3.0',
         'sidekiq-cron' => '2.4.0',
         'sidekiq-failures' => '1.1.0',
+        'sidekiq-scheduler' => '6.0.2',
+        'sidekiq-status' => '4.0.0',
         'sidekiq-unique-jobs' => '8.1.0'
       }.freeze
 

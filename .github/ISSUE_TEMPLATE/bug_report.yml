@@ -9,26 +9,33 @@ body:
         [private advisory form](https://github.com/developerz-ai/wurk/security/advisories/new)
         instead of a public issue.
   - type: textarea
-    id: what-happened
-    attributes:
-      label: What happened?
-      description: What did you observe, and what did you expect instead?
-      placeholder: Enqueuing X with Wurk did Y; with Sidekiq it does Z.
-    validations:
-      required: true
-  - type: textarea
     id: repro
     attributes:
       label: Steps to reproduce
-      description: A minimal job class + the calls that trigger it, ideally runnable.
+      description: A minimal job class and the calls that trigger the problem, ideally runnable.
       render: ruby
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should have happened? If Sidekiq does it, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead? Include the error message and backtrace if there is one.
     validations:
       required: true
   - type: input
     id: wurk-version
     attributes:
       label: Wurk version
-      placeholder: "1.0.0"
+      description: "`bundle info wurk` prints it."
+      placeholder: "1.25.1"
     validations:
       required: true
   - type: input
@@ -36,6 +43,19 @@ body:
     attributes:
       label: Ruby / Redis / Rails versions
       placeholder: "ruby 3.4.1, redis 7.4, rails 8.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: runner
+    attributes:
+      label: How do the workers run?
+      options:
+        - "wurkswarm (or sidekiqswarm)"
+        - "wurk (or sidekiq)"
+        - "Inside the Rails server (auto-start)"
+        - "Inside the web process (embed_in_web or Embedded)"
+        - "Not about a worker (enqueue, dashboard, HTTP API)"
+        - "Not sure"
     validations:
       required: true
   - type: dropdown
@@ -48,3 +68,11 @@ body:
         - "Yes — Sidekiq does it differently"
     validations:
       required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The boot line and the lines around the problem. Remove secrets and personal data first.
+      render: text
+    validations:
+      required: false

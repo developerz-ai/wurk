@@ -178,7 +178,7 @@ module Wurk
     # KEYS = [sorted_set]
     # ARGV = [cutoff, lease_seconds, limit, mode]
     # Returns claimed members, lowest score first. Explicit mode=snapshot returns
-    # [cutoff, members]; an empty cutoff captures the server's current time.
+    # [cutoff, members, lease_end]; an empty cutoff captures the server's current time.
     SCHEDULED_CLAIM = <<~LUA
       local t = redis.call("TIME")
       local server_now = tonumber(t[1]) + (tonumber(t[2]) / 1000000)
@@ -191,7 +191,7 @@ module Wurk
       for i = 1, #jobs do
         redis.call("zadd", KEYS[1], "XX", expiry, jobs[i])
       end
-      if snapshot then return {cutoff, jobs} end
+      if snapshot then return {cutoff, jobs, expiry} end
       return jobs
     LUA
 

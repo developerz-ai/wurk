@@ -68,7 +68,9 @@ export function notifyError(err: unknown): void {
         : status === 503
           ? 'toast.unavailable'
           : 'toast.failed';
-  pushToast(t(key), 'error');
+  // A 400 says what is wrong with the request, which trying again will not fix.
+  const why = status === 400 && typeof body?.error === 'string' ? `\n${body.error}` : '';
+  pushToast(t(key) + why, 'error');
 }
 
 const ICON: Record<ToastKind, IconName> = {

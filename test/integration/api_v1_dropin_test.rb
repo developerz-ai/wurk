@@ -14,7 +14,7 @@ require 'stringio'
 #      against what Wurk::Client#push writes for the same input.
 #   2. stock-Sidekiq oracle — the pinned, verbatim-fetched fragment of
 #      Sidekiq::Processor#dispatch / JobLogger#prepare (same SHA
-#      test/parity/.sidekiq_sha pins, e1f808a08645f9b8a194852a171b5667f5f877bd,
+#      test/parity/.sidekiq_sha pins, 1b9e2c30c168a1733c748872fce813f0c7938d6d,
 #      previously fetched for TelemetryClientMiddlewareTest) resolves and
 #      dispatches an HTTP-enqueued payload unmodified.
 #   3. real fork — a real Wurk::Swarm, forked from this process, pops and
@@ -74,23 +74,23 @@ class ApiV1DropinTest < Wurk::Test::UnitCase
   # --- 2. stock-Sidekiq oracle -------------------------------------------
   #
   # `Sidekiq::Processor#dispatch` and `Sidekiq::JobLogger#prepare`, pinned at
-  # test/parity/.sidekiq_sha (e1f808a08645f9b8a194852a171b5667f5f877bd):
+  # test/parity/.sidekiq_sha (1b9e2c30c168a1733c748872fce813f0c7938d6d):
   #
-  #   # lib/sidekiq/processor.rb:137,148-150
+  #   # lib/sidekiq/processor.rb:137,147-149
   #   @job_logger.prepare(job_hash) do
   #     ...
   #     klass = Object.const_get(job_hash["class"])
   #     instance = klass.new
   #     instance.jid = job_hash["jid"]
   #
-  #   # lib/sidekiq/job_logger.rb:26-33
+  #   # lib/sidekiq/job_logger.rb:30-40
   #   def prepare(job_hash, &block)
   #     h = { jid: job_hash["jid"], class: job_hash["wrapped"] || job_hash["class"] }
   #     @config[:logged_job_attributes].each do |attr|
   #       h[attr.to_sym] = job_hash[attr] if job_hash.has_key?(attr)
   #     end
   #
-  # `Sidekiq.load_json` is a bare `JSON.parse` (lib/sidekiq.rb:62) and every
+  # `Sidekiq.load_json` is a bare `JSON.parse` (lib/sidekiq.rb:61) and every
   # access above is `Hash#[]`/`#has_key?` by known key name — nothing
   # enumerates or validates the full key set. Running this exact fragment
   # against a real HTTP-enqueued payload is what actually proves stock

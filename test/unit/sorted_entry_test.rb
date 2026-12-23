@@ -134,6 +134,17 @@ class SortedEntryTest < Wurk::Test::UnitCase
     assert_in_delta 500.0, entry.reschedule(::Time.at(500.0)).to_f
   end
 
+  # The score moves by a delta, so an entry that kept its old one would send the
+  # second call past the time it was given.
+  def test_rescheduling_the_same_entry_again_lands_on_the_new_time
+    entry = add_entry(score: 100.0)
+    entry.reschedule(::Time.at(500.0))
+    entry.reschedule(::Time.at(700.0))
+
+    assert_in_delta(700.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
+    assert_in_delta 700.0, entry.score
+  end
+
   # K28: ZINCRBY on a member that was promoted or deleted re-creates it; a
   # stale dashboard row must not resurrect a job that has since run.
   def test_reschedule_does_not_resurrect_a_removed_member
@@ -142,6 +153,7 @@ class SortedEntryTest < Wurk::Test::UnitCase
 
     assert_nil entry.reschedule(::Time.at(500.0))
     assert_equal(0, @pool.with { |c| c.call('ZCARD', @parent.name) })
+    assert_in_delta 100.0, entry.score, 0.001, 'nothing moved, so the entry keeps the score it was read with'
   end
 
   # --- push failure keeps the entry (K20) --------------------------------

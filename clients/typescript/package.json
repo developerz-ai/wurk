@@ -1,0 +1,39 @@
+{
+  "name": "wurk-client",
+  "version": "0.1.0",
+  "description": "TypeScript client for the Wurk HTTP API (/v1): enqueue and inspect background jobs from bun, node or any runtime with fetch.",
+  "keywords": ["wurk", "sidekiq", "redis", "background-jobs", "queue"],
+  "homepage": "https://github.com/developerz-ai/wurk/tree/main/clients/typescript#readme",
+  "bugs": "https://github.com/developerz-ai/wurk/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/developerz-ai/wurk.git",
+    "directory": "clients/typescript"
+  },
+  "license": "MIT",
+  "author": "developerz.ai",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "test:node": "node --test \"test/*.test.ts\"",
+    "prepack": "bun run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2",
+    "yaml": "^2.8.0"
+  }
+}

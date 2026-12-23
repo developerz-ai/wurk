@@ -26,16 +26,38 @@ class ApiFiltersTest < Wurk::Test::EngineCase
 
   # --- 07-A12: bulk keys[] ------------------------------------------------------
 
-  # 100 keys were 100 serial ZRANGEBYSCOREs before the first delete; now they
-  # ride one pipeline, and the deletes are what is left.
-  def test_bulk_action_resolves_every_key_in_one_round_trip
-    keys = seed_set('retry', 100)
-    _, cost = tallied(:post, '/wurk/api/retries', cmd: 'delete', keys: keys)
+  # 100 keys were 100 serial ZRANGEBYSCOREs and then 100 deletes, or four
+  # commands a kill. Both halves are pipelined now.
+  def test_a_bulk_action_costs_pages_of_round_trips_not_one_per_job
+    { 'delete' => 3, 'retry' => 9, 'kill' => 12 }.each do |cmd, budget|
+      keys = seed_set('retry', 100)
+      _, cost = tallied(:post, '/wurk/api/retries', cmd: cmd, keys: keys)
+
+      assert_equal 100, json[:count]
+      assert_equal 100, cost.by_command['zrangebyscore']
+      assert_operator cost.round_trips, :<=, budget, "#{cmd}: #{cost.inspect}"
+      assert_equal 0, ::Wurk::RetrySet.new.size
+    end
+    assert_equal 100, ::Wurk::DeadSet.new.size
+    assert_equal 100, ::Wurk::Queue.new('filters-q').size
+  end
+
+  def test_kill_all_costs_pages_of_round_trips
+    seed_set('retry', 100)
+    _, cost = tallied(:post, '/wurk/api/retries/all/kill')
 
     assert_equal 100, json[:count]
-    assert_equal 100, cost.by_command['zrangebyscore']
-    assert_equal 101, cost.round_trips, cost.inspect
-    assert_equal 0, ::Wurk::RetrySet.new.size
+    assert_operator cost.round_trips, :<=, 16, cost.inspect
+    assert_equal 100, ::Wurk::DeadSet.new.size
+  end
+
+  def test_add_to_queue_on_a_whole_set_costs_pages_of_round_trips
+    seed_set('schedule', 100)
+    _, cost = tallied(:post, '/wurk/api/scheduled/all/add_to_queue')
+
+    assert_equal 100, json[:count]
+    assert_operator cost.round_trips, :<=, 12, cost.inspect
+    assert_equal 100, ::Wurk::Queue.new('filters-q').size
   end
 
   def test_bulk_action_skips_keys_that_match_nothing
@@ -63,6 +85,19 @@ class ApiFiltersTest < Wurk::Test::EngineCase
     assert_equal [3], arg_column(:entries)
   end
 
+  # `failed_at` is written by the first failure and `retried_at` by each later
+  # one, in epoch seconds or milliseconds depending on the Sidekiq that wrote it.
+  def test_a_row_says_when_the_job_first_failed_and_was_last_retried
+    seed_set('retry', 2) { |i| i.zero? ? {} : { 'failed_at' => 1_700_000_100_000, 'retried_at' => 1_700_000_200.5 } }
+    get '/wurk/api/retries'
+
+    assert_equal([[1_700_000_100.0, 1_700_000_200.5], [nil, nil]],
+                 json[:entries].map { |row| row.values_at(:failed_at, :retried_at) })
+    get "/wurk/api/retries/#{CGI.escape("1700000001.0|#{format('%024x', 2)}")}"
+
+    assert_equal [1_700_000_100.0, 1_700_000_200.5], json.values_at(:failed_at, :retried_at)
+  end
+
   def test_retries_listing_filters_by_error_class
     seed_set('retry', 3) { |i| { 'error_class' => i == 1 ? 'Net::ReadTimeout' : 'RuntimeError' } }
 
@@ -74,12 +109,88 @@ class ApiFiltersTest < Wurk::Test::EngineCase
   # A no-match filter over a set bigger than the scan budget stops at the
   # budget, in ~25 round trips rather than one per 50 rows.
   def test_filter_on_a_set_past_the_budget_stops_at_the_budget
-    seed_set('dead', ::Wurk::Api::Pagination::FILTER_SCAN_LIMIT + 5_000)
+    seed_set('dead', ::Wurk::Web::Dashboard::JobScan::LIMIT + 5_000)
     _, cost = tallied(:get, '/wurk/api/dead?substr=nowhere-to-be-found')
 
     assert_empty json[:entries]
     refute json[:filtered_total_exact]
     assert_operator cost.round_trips, :<=, 25, cost.inspect
+  end
+
+  # An error whose only job lies past the budget: the listing has to say how far
+  # it read and where to go on, or it reads as "no such job".
+  def test_a_match_past_the_budget_is_found_by_carrying_on
+    budget = ::Wurk::Web::Dashboard::JobScan::LIMIT
+    seed_set('retry', budget + 1_000) { |i| i.zero? ? { 'error_class' => 'OpenSSL::SSL::SSLError' } : {} }
+
+    get '/wurk/api/retries?substr=sslerror'
+
+    assert_equal [[], 0, false], json.values_at(:entries, :filtered_total, :filtered_total_exact)
+    assert_equal [0, budget, budget], json.values_at(:cursor, :scanned, :next_cursor)
+
+    get "/wurk/api/retries?substr=sslerror&cursor=#{json[:next_cursor]}"
+
+    assert_equal [0], arg_column(:entries)
+    assert_equal [budget, 1_000, nil], json.values_at(:cursor, :scanned, :next_cursor)
+    refute json[:filtered_total_exact], 'the count covers only what was read from the cursor on'
+  end
+
+  def test_a_filter_too_long_is_refused_by_every_endpoint_that_takes_one
+    seed_set('retry', 1)
+    long = 'a' * 501
+    %w[retries scheduled dead queues/filters-q search batches flows limiters metrics].each do |path|
+      get "/wurk/api/#{path}?substr=#{long}"
+
+      assert_equal [400, 'substr is too long (max 500 characters)'], [last_response.status, json[:error]], path
+    end
+    post "/wurk/api/retries/all/delete?substr=#{long}"
+
+    assert_equal [400, 1], [last_response.status, ::Wurk::RetrySet.new.size]
+    get "/wurk/api/retries?substr=#{long.chop}"
+
+    assert_equal 200, last_response.status
+  end
+
+  # What a client can put in a payload that a page cannot show.
+  ODD = {
+    'failed_at' => 'yesterday', 'retried_at' => [1], 'enqueued_at' => 'soon', 'created_at' => { 'a' => 1 },
+    'class' => { 'not' => 'a name' }, 'jid' => 12, 'queue' => ['q'], 'args' => 5, 'retry_count' => 'many',
+    'error_class' => 7, 'error_message' => { 'nested' => true }, 'error_backtrace' => 3, 'tags' => 'x',
+    'display_class' => [], 'wrapped' => 9, 'encrypt' => 'yes'
+  }.freeze
+  WRAPPER = 'ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper'
+  ODD_JOBS = [
+    *ODD.map { |field, value| { field => value } }, ODD, { 'args' => [Float::MAX, 'lone \ud800'] },
+    { 'class' => WRAPPER, 'args' => 5 }, { 'class' => WRAPPER, 'args' => [{ 'arguments' => 'text' }] },
+    { 'class' => WRAPPER, 'wrapped' => 'ActionMailer::MailDeliveryJob', 'args' => [{ 'arguments' => 3 }] }
+  ].freeze
+
+  def test_an_odd_value_in_one_job_costs_its_field_and_not_the_page
+    ODD_JOBS.each do |odd|
+      raw = ::JSON.generate(job(1, 'filters-q').merge(odd))
+      spellings = [raw, raw.sub('\\\\ud800', '\\ud800'), raw.sub('"filters-q"', "\"\xFF\"").b]
+
+      spellings.each { |text| assert_pages_stand(odd, text) }
+    end
+  end
+
+  def test_pages_of_a_filtered_listing_are_pages_of_its_matches
+    seed_set('dead', 30) { |i| { 'error_message' => i.even? ? 'keep' : 'drop' } }
+
+    get '/wurk/api/dead?substr=keep&count=10&page=1'
+
+    assert_equal [8, 6, 4, 2, 0], arg_column(:entries)
+    assert_equal [15, 30, nil], json.values_at(:filtered_total, :scanned, :next_cursor)
+  end
+
+  # Most rows do not match, and one that does not is never parsed.
+  def test_a_filter_miss_costs_no_parse_per_row
+    seed_set('dead', 2_000)
+    get '/wurk/api/dead?substr=warm-up'
+    before = GC.stat(:total_allocated_objects)
+    get '/wurk/api/dead?substr=nowhere'
+
+    assert_operator (GC.stat(:total_allocated_objects) - before) / 2_000.0, :<, 10
   end
 
   def test_all_retry_with_substr_retries_only_the_matches
@@ -89,6 +200,37 @@ class ApiFiltersTest < Wurk::Test::EngineCase
     assert_equal({ ok: true, count: 2, matched: 2, done: true, cursor: 3 }, json)
     assert_equal 3, ::Wurk::DeadSet.new.size
     assert_equal 2, ::Wurk::Queue.new('filters-q').size
+  end
+
+  # As one kill does, and as a kill of picked rows does. "Kill all" with no
+  # filter is Sidekiq's kill_all, which notifies nobody.
+  def test_a_filtered_kill_fires_the_death_handlers_and_kill_all_does_not
+    seed_set('retry', 3) { |i| { 'error_message' => i.zero? ? 'boom' : 'Timeout' } }
+    batch_death = seed_batch_member
+
+    assert_equal(%w[2 3 batched], killed_by('/wurk/api/retries/all/kill?substr=timeout'))
+    assert_equal 1, ::Wurk::Batch::Status.new(batch_death).data['dead_jids'].size
+    assert_empty killed_by('/wurk/api/retries/all/kill')
+    assert_equal 4, ::Wurk::DeadSet.new.size
+  end
+
+  # The count is what this request killed, not what the filter matched when it
+  # looked: here another tab gets to one of the jobs in between.
+  def test_a_filtered_kill_counts_only_the_jobs_it_killed
+    seed_set('retry', 3)
+    taken = ::Wurk::RetrySet.new.first.value
+    ::Wurk::DeadSet.class_eval { alias_method :__kill_page, :kill_page }
+    ::Wurk::DeadSet.define_method(:kill_page) do |*args, **opts|
+      ::Wurk.redis { |c| c.call('ZREM', 'retry', taken) }
+      __kill_page(*args, **opts)
+    end
+    post '/wurk/api/retries/all/kill?substr=boom'
+
+    assert_equal [true, 2, 3, 0], json.values_at(:ok, :count, :matched, :cursor)
+    assert_equal 2, ::Wurk::DeadSet.new.size
+  ensure
+    ::Wurk::DeadSet.class_eval { alias_method :kill_page, :__kill_page }
+    ::Wurk::DeadSet.remove_method(:__kill_page)
   end
 
   def test_all_delete_with_substr_leaves_the_rest
@@ -114,7 +256,7 @@ class ApiFiltersTest < Wurk::Test::EngineCase
   # Past SWEEP_LIMIT matches a request stops, answers done: false and a
   # cursor; sending it back carries on until done.
   def test_filtered_sweep_resumes_from_its_cursor
-    limit = ::Wurk::Api::Pagination::SWEEP_LIMIT
+    limit = ::Wurk::Web::Dashboard::ApiActions::SWEEP_LIMIT
     seed_set('dead', (2 * limit) + 10) { |i| { 'error_message' => i.even? ? 'keep' : 'drop' } }
     post '/wurk/api/dead/all/delete?substr=drop'
     first = json
@@ -207,7 +349,52 @@ class ApiFiltersTest < Wurk::Test::EngineCase
 
   private
 
+  # A retry of a job that belongs to a batch; returns the batch's bid.
+  def seed_batch_member
+    ::Wurk.redis do |c|
+      c.call('ZADD', 'batches', 1, 'kill-bid')
+      c.call('HSET', 'b-kill-bid', 'total', '1', 'pending', '1', 'created_at', '1700000000.0')
+      c.call('SADD', 'b-kill-bid-jids', 'batched')
+      payload = job(9, 'filters-q').merge('jid' => 'batched', 'bid' => 'kill-bid', 'error_message' => 'Timeout')
+      c.call('ZADD', 'retry', 1, ::JSON.generate(payload))
+    end
+    'kill-bid'
+  end
+
+  # The jids (short) whose death handlers a POST to `path` fired.
+  def killed_by(path)
+    jids = []
+    handler = ->(job, _error) { jids << job['jid'] }
+    ::Wurk.configuration.death_handlers << handler
+    post path
+
+    assert_equal 200, last_response.status
+    jids.map { |jid| jid.sub(/\A0+/, '') }.sort
+  ensure
+    ::Wurk.configuration.death_handlers.delete(handler)
+  end
+
   def json = ::JSON.parse(last_response.body, symbolize_names: true)
+
+  # Every page a job is shown on answers, with the good job beside it.
+  def assert_pages_stand(odd, raw)
+    good = ::JSON.generate(job(2, 'filters-q'))
+    ::Wurk.redis do |c|
+      ::Wurk::Test.flush!(c)
+      c.call('SADD', 'queues', 'filters-q')
+      c.call('RPUSH', 'queue:filters-q', good, raw)
+      %w[retry schedule dead].each { |set| c.call('ZADD', set, 1, good, 2, raw) }
+    end
+    ['retries', 'retries?substr=filter', 'retries/groups', 'scheduled', 'dead', 'queues', 'queues/filters-q', 'stats',
+     'search?substr=filter'].each do |path|
+      get "/wurk/api/#{path}"
+
+      assert_equal 200, last_response.status, "#{path} with #{odd}: #{last_response.body[0, 200]}"
+    end
+    get '/wurk/api/retries'
+
+    assert_equal 2, json[:entries].size
+  end
 
   def arg_column(key) = json[key].map { |row| row[:args].first }
 

@@ -323,9 +323,9 @@ module Wurk
           members = conn.call('SMEMBERS', Keys::PROCESSES)
           next ::Set.new if members.empty?
 
-          infos = conn.pipelined { |pipe| members.each { |m| pipe.call('HGET', m, 'info') } }
-          members.zip(infos).each_with_object(::Set.new) do |(member, info), set|
-            set << member << host_pid(member) if info
+          alive = conn.pipelined { |pipe| members.each { |m| pipe.call('HEXISTS', m, 'info') } }
+          members.zip(alive).each_with_object(::Set.new) do |(member, flag), set|
+            set << member << host_pid(member) if flag == 1
           end
         end
       end

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render, screen } from '@solidjs/testing-library';
 import { AreaChart, LineChart, BarChart } from './index';
+import { smoothPath } from './util';
 
 // jsdom has no layout engine and (in v29) no ResizeObserver, so the charts —
 // which only draw once their container reports a non-zero size — would render an
@@ -41,7 +42,6 @@ describe('LineChart', () => {
         data={DATA}
         height={300}
         legend
-        yAxisWidth={36}
         series={[
           { key: 'processed', name: 'Proc', stroke: 'var(--mono-1)' },
           { key: 'failed', stroke: 'var(--mono-3)' },
@@ -68,7 +68,6 @@ describe('AreaChart', () => {
       <AreaChart
         data={DATA}
         height={300}
-        yAxisWidth={36}
         series={[
           { key: 'processed', stroke: 'var(--mono-1)', fill: 'gradient' },
           { key: 'failed', stroke: 'var(--mono-3)', fill: 'none' },
@@ -96,7 +95,6 @@ describe('BarChart', () => {
         ]}
         height={240}
         name="Depth"
-        yAxisWidth={36}
       />
     ));
 
@@ -106,5 +104,64 @@ describe('BarChart', () => {
     expect(svg!.querySelectorAll('rect')).toHaveLength(3);
     expect(screen.getAllByText('C').length).toBeGreaterThan(0);
     expect(screen.getByText('8')).toBeInTheDocument();
+  });
+});
+
+describe('the vertical axis', () => {
+  const chart = (peak: number, unit?: string) =>
+    render(() => (
+      <AreaChart
+        data={[{ label: 'A', processed: 0 }, { label: 'B', processed: peak }]}
+        height={300}
+        unit={unit}
+        series={[{ key: 'processed', stroke: 'var(--mono-1)' }]}
+      />
+    )).container;
+  const texts = (el: Element) => [...el.querySelectorAll('text')].map((node) => node.textContent);
+
+  it('numbers the grid lines in short form and names the unit', () => {
+    const labels = texts(chart(10_000, 'Jobs per minute'));
+    expect(labels).toContain('Jobs per minute');
+    expect(labels).toEqual(expect.arrayContaining(['0', '2K', '4K', '10K']));
+  });
+
+  // A refresh that takes the peak from hundreds to millions must not move the
+  // plot sideways.
+  it('takes the same room whatever the counts are', () => {
+    const left = (el: Element) => el.querySelector('line')!.getAttribute('x1');
+    expect(left(chart(3))).toBe(left(chart(4_500_000)));
+  });
+
+  it('leaves room for the longest label', () => {
+    const el = chart(4_500_000);
+    const room = Number(el.querySelector('line')!.getAttribute('x1'));
+    for (const label of texts(el).filter((text) => text?.endsWith('M'))) expect(room).toBeGreaterThan(label!.length * 6.6);
+  });
+});
+
+describe('smoothPath', () => {
+  // Every y a segment can reach lies between its Bezier's control points, so
+  // control points held between the two data points mean no overshoot.
+  function expectNoOvershoot(pts: Array<[number, number]>) {
+    const segments = [...smoothPath(pts).matchAll(/C([^C]+)/g)].map((m) => m[1].trim().split(/[ ,]+/).map(Number));
+    expect(segments).toHaveLength(pts.length - 1);
+    segments.forEach(([, c1y, , c2y, x, y], i) => {
+      const [lo, hi] = [Math.min(pts[i][1], y), Math.max(pts[i][1], y)];
+      for (const c of [c1y, c2y]) {
+        expect(c).toBeGreaterThanOrEqual(lo - 1e-9);
+        expect(c).toBeLessThanOrEqual(hi + 1e-9);
+      }
+      expect([x, y]).toEqual(pts[i + 1]);
+    });
+  }
+
+  it('never dips past the baseline around a spike', () => {
+    expectNoOvershoot([[0, 300], [10, 300], [20, 5], [30, 300], [40, 300]]);
+  });
+
+  it('stays inside the data on uneven, monotone and flat runs', () => {
+    expectNoOvershoot([[0, 300], [10, 290], [20, 40], [30, 38], [40, 0]]);
+    expectNoOvershoot([[0, 50], [10, 50], [20, 50]]);
+    expectNoOvershoot([[0, 10], [10, 80]]);
   });
 });

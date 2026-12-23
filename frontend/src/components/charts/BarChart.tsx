@@ -11,6 +11,7 @@ import {
   useSize,
   nearestBand,
   localXY,
+  LTR,
   BAR_CURSOR,
 } from './util';
 
@@ -26,7 +27,6 @@ export interface BarChartProps {
   height: number;
   /** Tooltip series label (recharts `name`). */
   name?: string;
-  yAxisWidth?: number;
   yDecimals?: boolean;
   xMinTickGap?: number;
   /** Top corner radius in px (default 3). */
@@ -40,7 +40,7 @@ export function BarChart(props: BarChartProps): JSX.Element {
   const [hover, setHover] = createSignal<number | null>(null);
   let svg: SVGSVGElement | undefined;
 
-  const g = createMemo(() => geometry(size().w, size().h, props.yAxisWidth ?? 0));
+  const g = createMemo(() => geometry(size().w, size().h));
   const maxY = createMemo(() => Math.max(0, ...props.data.map((d) => d.value)));
   const scale = createMemo(() => yScale(maxY(), props.yDecimals ?? true));
   const labels = createMemo(() => props.data.map((d) => d.label));
@@ -71,10 +71,11 @@ export function BarChart(props: BarChartProps): JSX.Element {
             ref={svg}
             width={size().w}
             height={size().h}
+            style={LTR}
             onMouseMove={onMove}
             onMouseLeave={() => setHover(null)}
           >
-            <Frame geo={g()} yTicks={scale().ticks} yAt={py} showY={props.yAxisWidth != null} xTicks={xTicks()} xAt={bandCenter} labels={labels()} />
+            <Frame geo={g()} yTicks={scale().ticks} yAt={py} xTicks={xTicks()} xAt={bandCenter} labels={labels()} />
 
             <Show when={hover() !== null}>
               <rect x={g().left + band() * hover()!} y={g().top} width={band()} height={g().plotH} fill={BAR_CURSOR} />

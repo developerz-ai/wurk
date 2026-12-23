@@ -36,6 +36,25 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
   def digests = Wurk.redis { |c| c.call('ZRANGE', 'uniquejobs:digests', 0, -1) }
   def reap = Wurk::UniqueJobs::Orphans::Reaper.call
 
+  # `count` locks of jobs waiting in the retry set, oldest first.
+  def hold_live_locks(count)
+    count.times do |i|
+      lock("uniquejobs:live#{i}", score: @old + i)
+      Wurk.redis { |c| c.call('ZADD', 'retry', Time.now.to_f + 60 + i, payload("uniquejobs:live#{i}")) }
+    end
+  end
+
+  def with_reaper_constant(name, value)
+    reaper = Wurk::UniqueJobs::Orphans::Reaper
+    before = reaper.const_get(name)
+    reaper.send(:remove_const, name)
+    reaper.const_set(name, value)
+    yield
+  ensure
+    reaper.send(:remove_const, name)
+    reaper.const_set(name, before)
+  end
+
   def test_reaps_a_lock_no_job_holds
     lock('uniquejobs:orphan')
 
@@ -110,6 +129,50 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
 
     assert_equal 3, reap
     assert_equal 2, digests.size
+  end
+
+  # Locks that jobs still hold, all older than the orphan: with as many of them
+  # as one run may delete, the orphan behind them was never reached, on this run
+  # or any later one, and its job stayed blocked.
+  def test_live_locks_ahead_of_an_orphan_do_not_hide_it
+    Wurk::UniqueJobs.config.reaper_count = 3
+    hold_live_locks(5)
+    2.times { |i| lock("uniquejobs:orphan#{i}", score: @old + 60) }
+
+    assert_equal 2, reap
+    assert_empty digests.grep(/orphan/)
+    assert_equal 5, digests.size
+  end
+
+  def test_an_orphan_a_page_of_live_locks_later_is_reached
+    Wurk::UniqueJobs.config.reaper_count = 3
+    with_reaper_constant(:PAGE, 4) do
+      hold_live_locks(9)
+      lock('uniquejobs:orphan', score: @old + 60)
+
+      assert_equal 1, reap
+      assert_equal 9, digests.size
+    end
+  end
+
+  # The limit counts orphans, wherever they sit between live locks.
+  def test_a_run_past_live_locks_still_stops_at_reaper_count
+    Wurk::UniqueJobs.config.reaper_count = 3
+    hold_live_locks(4)
+    5.times { |i| lock("uniquejobs:orphan#{i}", score: @old + 60 + i) }
+
+    assert_equal 3, reap
+    assert_equal %w[uniquejobs:orphan3 uniquejobs:orphan4], digests.grep(/orphan/)
+    assert_equal 2, reap
+  end
+
+  # Reading where the jobs are can outlast reaper_timeout on its own. The first
+  # page is judged anyway, or such a run would never delete anything.
+  def test_a_run_past_its_deadline_still_judges_the_first_page
+    Wurk::UniqueJobs.config.reaper_timeout = 0
+    lock('uniquejobs:orphan')
+
+    assert_equal 1, reap
   end
 
   # Busy queues: skipped, as the gem skips them.

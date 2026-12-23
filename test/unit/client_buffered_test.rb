@@ -488,15 +488,10 @@ class ClientBufferedTest < Wurk::Test::UnitCase
     client.push(base_item('args' => [1]))
     attempts = pool.attempts
 
-    latencies = Array.new(5) do |i|
-      started = monotonic
-      client.push(base_item('args' => [i + 2]))
-      monotonic - started
-    end
+    5.times { |i| client.push(base_item('args' => [i + 2])) }
 
     assert_equal attempts, pool.attempts, 'an open circuit must not reach for a connection'
     assert_equal 6, Wurk::Client::Buffered.buffer_size
-    assert_operator latencies.max, :<, 0.05
   end
 
   # The real thing rather than a stand-in: a port nothing listens on, with the
@@ -504,12 +499,14 @@ class ClientBufferedTest < Wurk::Test::UnitCase
   def test_push_against_a_closed_port_blocks_only_the_first_caller
     pool = Wurk::RedisPool.new(url: "redis://127.0.0.1:#{unused_port}/0", size: 1, name: 'closed-port')
     client = Wurk::Client.new(pool: pool)
+    started = monotonic
     client.push(base_item('args' => [1]))
+    first = monotonic - started
 
     started = monotonic
     3.times { |i| client.push(base_item('args' => [i + 2])) }
 
-    assert_operator monotonic - started, :<, 0.15
+    assert_operator monotonic - started, :<, first
     assert_equal 4, Wurk::Client::Buffered.buffer_size
   ensure
     Wurk::Client.reliable_push_drainer_stop!

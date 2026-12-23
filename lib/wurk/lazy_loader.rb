@@ -28,7 +28,7 @@ module Wurk
       CLI: 'cli', Embedded: 'embedded', Swarm: 'swarm', Launcher: 'launcher', Manager: 'manager',
       Heartbeat: 'heartbeat', MemoryLimit: 'memory_limit', Scheduled: 'scheduled', Leader: 'leader',
       Cron: 'cron', Periodic: 'cron', History: 'history', Health: 'health', ShutdownGate: 'shutdown_gate',
-      Topology: 'topology', RailsBoot: 'rails_boot',
+      Topology: 'topology', RailsBoot: 'rails_boot', TestModeGuard: 'test_mode_guard',
       # On-demand tier.
       Web: 'web', Flow: 'flow', FlowSet: 'flow_set', ProfileSet: 'profile_set', ProfileRecord: 'profile_set',
       Deploy: 'deploy', Encryption: 'encryption', IterableJob: 'iterable_job', IterableJobQuery: 'iterable_job_query'

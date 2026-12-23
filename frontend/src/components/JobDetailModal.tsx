@@ -20,7 +20,10 @@ export interface JobEntry {
   enqueued_at?: number | null;
   created_at?: number | null;
   at?: number;
-  retry_count?: number;
+  retry_count?: number | null;
+  // Epoch seconds of the first failure and of the latest retry, on a failed entry.
+  failed_at?: number | null;
+  retried_at?: number | null;
   error_class?: string | null;
   error_message?: string | null;
   // Only on a detail read (GET <set>/:key, see `detailUrl`): listing rows
@@ -42,6 +45,19 @@ function Field(props: { label: string; children: JSX.Element; mono?: boolean }) 
         {props.children}
       </span>
     </div>
+  );
+}
+
+// A timestamp field, absent when the entry has no such time.
+function TimeField(props: { label: string; at: number | null | undefined }) {
+  return (
+    <Show when={props.at != null}>
+      <Field label={props.label} mono>
+        <span title={hoverTime(props.at!)}>
+          {absoluteTime(props.at!)} ({relativeTime(props.at!)})
+        </span>
+      </Field>
+    </Show>
   );
 }
 
@@ -120,20 +136,10 @@ export default function JobDetailModal(props: JobDetailModalProps) {
               <Show when={typeof entry().retry_count === 'number'}>
                 <Field label={t('job.retries')}>{entry().retry_count}</Field>
               </Show>
-              <Show when={entry().enqueued_at != null}>
-                <Field label={t('job.enqueued')} mono>
-                  <span title={hoverTime(entry().enqueued_at!)}>
-                    {absoluteTime(entry().enqueued_at!)} ({relativeTime(entry().enqueued_at!)})
-                  </span>
-                </Field>
-              </Show>
-              <Show when={entry().at != null}>
-                <Field label={props.atLabel ?? t('job.at')} mono>
-                  <span title={hoverTime(entry().at!)}>
-                    {absoluteTime(entry().at!)} ({relativeTime(entry().at!)})
-                  </span>
-                </Field>
-              </Show>
+              <TimeField label={t('job.enqueued')} at={entry().enqueued_at} />
+              <TimeField label={props.atLabel ?? t('job.at')} at={entry().at} />
+              <TimeField label={t('job.first_failed')} at={entry().failed_at} />
+              <TimeField label={t('job.last_retry')} at={entry().retried_at} />
             </div>
 
             <Field label={t('job.args')} mono>

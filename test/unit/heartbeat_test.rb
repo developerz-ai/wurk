@@ -478,19 +478,16 @@ class HeartbeatTest < Wurk::Test::UnitCase
 
   # --- statsd queue-size emission --------------------------------------
 
-  # emit_queue_sizes early-returns when the config exposes no queues (the
-  # `queues.empty?` then-branch). With a live statsd client wired but zero
-  # queues, the beat must still succeed and emit only the `busy` gauge — no
-  # `queue.size` LLEN pipeline. Holds STATSD_MUTEX because Statsd.@client is
+  # With a live statsd client wired but zero queues, the beat must still
+  # succeed and emit only the `busy` gauge. Holds STATSD_MUTEX because Statsd.@client is
   # a process-global other suites also rewrite.
   def test_beat_skips_queue_sizes_when_no_queues_configured
     Wurk::Test::STATSD_MUTEX.synchronize do
       recorder = []
       fake_client = build_statsd_client(recorder)
       hb = build_heartbeat
-      # A capsule that exposes no queues ⇒ flat_map(&:queues).uniq is empty ⇒
-      # emit_queue_sizes returns early. queues= rejects [], so set @queues
-      # directly to model the empty-queue edge the guard exists for.
+      # queues= rejects [], so set @queues directly to model a capsule that
+      # exposes no queues.
       @config.capsules.each_value { |cap| cap.instance_variable_set(:@queues, []) }
 
       Wurk::Metrics::Statsd.instance_variable_set(:@client, fake_client)
@@ -524,6 +521,44 @@ class HeartbeatTest < Wurk::Test::UnitCase
       refute_includes follower, 'sidekiq.queue.size'
       assert_includes recorder.map { |m| m[1] }, 'sidekiq.queue.size'
     end
+  end
+
+  # The leader speaks for the cluster, so it also reports the queues that only
+  # other processes serve. Their names come back with one beat's sizes, for the next.
+  def test_the_leader_reports_queues_only_other_processes_serve
+    elsewhere = "#{@ns}-elsewhere"
+    @cleanup_keys << "queue:#{elsewhere}"
+    @pool.with do |c|
+      c.call('SADD', Wurk::Keys::QUEUES_SET, elsewhere)
+      c.call('LPUSH', "queue:#{elsewhere}", '{}', '{}')
+    end
+
+    beats = leader_beats(2)
+
+    assert_equal 2, beats.last[:sizes]["queue:#{elsewhere}"]
+    assert_includes beats.last[:sizes].keys, 'queue:default'
+    assert_equal 3, beats.last[:trips], 'the beat, its signal drain and one pipeline for names and sizes'
+  ensure
+    @pool.with { |c| c.call('SREM', Wurk::Keys::QUEUES_SET, elsewhere) }
+  end
+
+  def test_a_queue_that_is_gone_is_no_longer_reported
+    gone = "#{@ns}-gone"
+    @pool.with { |c| c.call('SADD', Wurk::Keys::QUEUES_SET, gone) }
+
+    beats = leader_beats(4) do |beat|
+      @pool.with { |c| c.call('SREM', Wurk::Keys::QUEUES_SET, gone) } if beat == 2
+    end
+
+    assert_equal(0, beats[1][:sizes]["queue:#{gone}"])
+    refute beats.last[:sizes].key?("queue:#{gone}")
+  ensure
+    @pool.with { |c| c.call('SREM', Wurk::Keys::QUEUES_SET, gone) }
+  end
+
+  # The beat's write and its signal drain, and nothing for the sizes.
+  def test_a_leader_without_statsd_pays_nothing_for_queue_sizes
+    assert_equal([2, 2], leader_beats(2, statsd: false).map { |beat| beat[:trips] })
   end
 
   # P6: once the config is frozen the info JSON is built once, and it is the
@@ -606,6 +641,30 @@ class HeartbeatTest < Wurk::Test::UnitCase
     yield(root: root, proc_cgroup: File.join(root, 'proc-self-cgroup'))
   ensure
     FileUtils.remove_entry(root)
+  end
+
+  # Beats `count` times as the leader. One { sizes: { queue tag => gauge },
+  # trips: Redis checkouts } per beat; the block runs ahead of each.
+  def leader_beats(count, statsd: true)
+    Wurk::Test::STATSD_MUTEX.synchronize do
+      recorder = []
+      trips = 0
+      hb = build_heartbeat
+      hb.define_singleton_method(:redis) { |*args, **opts, &blk| (trips += 1) && super(*args, **opts, &blk) }
+      Wurk::Metrics::Statsd.instance_variable_set(:@client, statsd ? build_statsd_client(recorder) : nil)
+      @pool.with { |c| c.call('SET', Wurk::Leader::DEFAULT_KEY, @identity) }
+      Array.new(count) do |beat|
+        yield beat if block_given?
+        recorder.clear
+        trips = 0
+        hb.beat!
+        sizes = recorder.select { |m| m[1] == 'sidekiq.queue.size' }
+        { sizes: sizes.to_h { |m| [m[3][:tags].first, m[2]] }, trips: trips }
+      end
+    ensure
+      Wurk::Metrics::Statsd.reset!
+      @pool.with { |c| c.call('DEL', Wurk::Leader::DEFAULT_KEY) }
+    end
   end
 
   def build_statsd_client(recorder)

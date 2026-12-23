@@ -65,7 +65,20 @@ module Wurk
 
       # Deletes the queued, scheduled or retrying job that holds the digest and
       # its lock, then lets this push take the lock in its place.
+      #
+      # One atomic script does it, as in the gem, while the lists are short. It
+      # reads every entry before the holder, about 1us each with small payloads
+      # and 8us at 2 KB, and nothing else runs on the server meanwhile: 100k
+      # queued jobs stopped it for a second per duplicate push. Past
+      # ATOMIC_ENTRIES the same search goes a window per call. A job that moves
+      # behind the search between two calls (a retry coming due after its queue was
+      # read) is then missed, as a job already running is: it stays, and this
+      # push is dropped.
       class Replace < Strategy
+        ATOMIC_ENTRIES = 2_000
+        # The atomic script's answer for "too many".
+        DECLINED = 0
+
         def replace? = true
 
         def call(&block)
@@ -82,7 +95,27 @@ module Wurk
         def delete_job_by_digest
           keys = ["#{QUEUE}:#{item[QUEUE]}", SCHEDULE, RETRY, DIGESTS]
           UniqueJobs.redis do |conn|
-            Script.call(:unique_jobs_delete_job_by_digest, conn, keys: keys, argv: [item[LOCK_DIGEST]])
+            argv = [item[LOCK_DIGEST], ATOMIC_ENTRIES]
+            deleted = Script.call(:unique_jobs_delete_job_by_digest, conn, keys: keys, argv: argv)
+            deleted == DECLINED ? delete_job_by_window(conn, keys.first) : deleted
+          end
+        end
+
+        def delete_job_by_window(conn, queue)
+          job = Wurk::Lua::FastDelete.take_first(conn, queue, item[LOCK_DIGEST])
+          return job if job
+
+          # No entry of a set can hold the lock with a score below the lock's own.
+          score = conn.call('ZSCORE', DIGESTS, item[LOCK_DIGEST]) || '-inf'
+          delete_from_set(conn, SCHEDULE, score) || delete_from_set(conn, RETRY, score)
+        end
+
+        def delete_from_set(conn, set, score)
+          last = ''
+          loop do
+            argv = [item[LOCK_DIGEST], Wurk::Lua::FastDelete::WINDOW, score, last]
+            job, score, last = Script.call(:unique_jobs_delete_job_from_set, conn, keys: [set], argv: argv)
+            return job unless last
           end
         end
       end

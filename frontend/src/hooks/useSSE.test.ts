@@ -45,6 +45,7 @@ const SNAPSHOT: StatsSnapshot = {
   scheduled: 0,
   dead: 0,
   processes: 1,
+  concurrency: 5,
   latency: 0.5,
   queues: [{ name: 'default', size: 3, latency: 0.5, paused: false }],
   at: 12345,

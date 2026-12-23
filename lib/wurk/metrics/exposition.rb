@@ -37,8 +37,9 @@ module Wurk
         value.to_s.gsub(LABEL_ESCAPES_RE, LABEL_ESCAPES)
       end
 
+      # Microseconds: a Redis round trip is a few hundred of them.
       def number(value)
-        value.is_a?(Float) ? value.round(3).to_s : value.to_i.to_s
+        value.is_a?(Float) ? value.round(6).to_s : value.to_i.to_s
       end
     end
   end

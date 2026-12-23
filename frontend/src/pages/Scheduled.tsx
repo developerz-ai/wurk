@@ -17,6 +17,7 @@ import { useJobSetActions, entryKey } from '../hooks/useJobSetActions';
 import { useJobSetList, jidFromKey, JOB_SET_PAGE_SIZE } from '../hooks/useJobSetList';
 import { SkeletonTable } from '../components/Skeleton';
 import { FilterBox } from '../components/FilterBox';
+import { ScanNotice } from '../components/ScanNotice';
 import { RefreshError } from '../components/RefreshError';
 
 interface ScheduledEntry {
@@ -50,7 +51,7 @@ export default function Scheduled() {
   const meta = useMeta();
   const readOnly = () => meta.data?.read_only ?? false;
   const sel = useSelection();
-  const { single, bulk, all, sweep, swept } = useJobSetActions('scheduled');
+  const { single, bulk, all, sweep, swept, runAll } = useJobSetActions('scheduled');
   const pending = () => single.isPending || bulk.isPending || all.isPending || sweep.isPending;
 
   onSettled(() => {
@@ -89,7 +90,14 @@ export default function Scheduled() {
         <Match when={query.data}>
           {(data) => (
             <div>
-              <Show when={sorted().length > 0} fallback={<div class="empty-state">{t('common.empty')}</div>}>
+              <Show when={list.scanned()}>
+                {(range) => <ScanNotice range={range()} empty={sorted().length === 0} onScan={list.scanFrom} />}
+              </Show>
+              {/* A stretch without a match still has the rest of the set to act on. */}
+              <Show
+                when={sorted().length > 0 || list.scanned()}
+                fallback={<div class="empty-state">{t('common.empty')}</div>}
+              >
                 <>
                   <Show when={!readOnly()}>
                     <JobSetActionBar
@@ -99,62 +107,60 @@ export default function Scheduled() {
                       total={data().total}
                       filtered={list.filtered()}
                       matching={list.matching()}
-                      pending={pending()}
+                      pending={pending() || list.stale()}
                       onBulk={(cmd) => { bulk.mutate({ keys: chosen(), cmd }); sel.clear(); }}
                       progress={swept()}
-                      onAll={(cmd) =>
-                        list.filtered()
-                          ? sweep.mutate({ cmd, substr: list.filter() }, { onSuccess: sel.clear })
-                          : (all.mutate(cmd), sel.clear())
-                      }
+                      onAll={(cmd) => runAll(cmd, { substr: list.filter(), group: list.group() }, 0, sel.clear)}
                     />
                   </Show>
-                  <div class="table-wrapper">
-                    <table>
-                      <thead>
-                        <tr>
-                          <Show when={!readOnly()}>
-                            <th class="row-action">
-                              <input type="checkbox" checked={allChecked()} onChange={() => sel.toggleAll(pageKeys())} aria-label={t('table.select_all')} />
-                            </th>
-                          </Show>
-                          <SortableTh label={t('table.jid')} sortKey="jid" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.class')} sortKey="klass" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.args')} sortKey="args" sort={sort()} onSort={toggle} />
-                          <SortableTh label={t('table.scheduled_at')} sortKey="at" sort={sort()} onSort={toggle} />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={sorted()}>
-                          {(entry) => {
-                            const argsStr = formatArgs(entry.args);
-                            const key = entryKey(entry);
-                            return (
-                              <tr class="row-clickable" {...activatable(() => { setSelected(entry); setSelectedKey(key); })}>
-                                <Show when={!readOnly()}>
-                                  <td class="row-action" onClick={(e) => e.stopPropagation()}>
-                                    <input type="checkbox" checked={sel.selected().has(key)} onChange={() => sel.toggle(key)} aria-label={t('table.select_row')} />
+                  <Show when={sorted().length > 0}>
+                    <div class="table-wrapper">
+                      <table>
+                        <thead>
+                          <tr>
+                            <Show when={!readOnly()}>
+                              <th class="row-action">
+                                <input type="checkbox" checked={allChecked()} onChange={() => sel.toggleAll(pageKeys())} aria-label={t('table.select_all')} />
+                              </th>
+                            </Show>
+                            <SortableTh label={t('table.jid')} sortKey="jid" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.class')} sortKey="klass" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.args')} sortKey="args" sort={sort()} onSort={toggle} />
+                            <SortableTh label={t('table.scheduled_at')} sortKey="at" sort={sort()} onSort={toggle} />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={sorted()}>
+                            {(entry) => {
+                              const argsStr = formatArgs(entry.args);
+                              const key = entryKey(entry);
+                              return (
+                                <tr class="row-clickable" {...activatable(() => { setSelected(entry); setSelectedKey(key); })}>
+                                  <Show when={!readOnly()}>
+                                    <td class="row-action" onClick={(e) => e.stopPropagation()}>
+                                      <input type="checkbox" checked={sel.selected().has(key)} onChange={() => sel.toggle(key)} aria-label={t('table.select_row')} />
+                                    </td>
+                                  </Show>
+                                  <td
+                                    title={entry.jid}
+                                    style={{ 'font-family': 'monospace', 'font-size': '12px', color: 'var(--text-muted)' }}
+                                  >
+                                    {truncate(entry.jid, 12)}
                                   </td>
-                                </Show>
-                                <td
-                                  title={entry.jid}
-                                  style={{ 'font-family': 'monospace', 'font-size': '12px', color: 'var(--text-muted)' }}
-                                >
-                                  {truncate(entry.jid, 12)}
-                                </td>
-                                <td style={{ 'font-weight': 500 }}>{entry.klass}</td>
-                                <td><ArgsValue str={argsStr} max={60} /></td>
-                                <td title={hoverTime(entry.at)}>
-                                  {relativeTime(entry.at)}
-                                </td>
-                              </tr>
-                            );
-                          }}
-                        </For>
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination page={list.page()} total={list.pagerTotal()} count={JOB_SET_PAGE_SIZE} maxPage={list.maxPage()} onChange={list.setPage} />
+                                  <td style={{ 'font-weight': 500 }}>{entry.klass}</td>
+                                  <td><ArgsValue str={argsStr} max={60} /></td>
+                                  <td title={hoverTime(entry.at)}>
+                                    {relativeTime(entry.at)}
+                                  </td>
+                                </tr>
+                              );
+                            }}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                    <Pagination page={list.page()} total={list.pagerTotal()} count={JOB_SET_PAGE_SIZE} maxPage={list.maxPage()} onChange={list.setPage} />
+                  </Show>
                 </>
               </Show>
               <JobDetailModal

@@ -206,6 +206,7 @@ module Wurk
     end
 
     def boot_swarm # rubocop:disable Metrics/AbcSize
+      sync_default_log
       warn_on_production_fork
       Health.options_from_env
       config = Wurk.configuration
@@ -233,6 +234,14 @@ module Wurk
       rescue StandardError => e
         logger.error { "wurk supervisor thread died: #{e.class}: #{e.message}" }
       end
+    end
+
+    # exe/wurk and exe/wurkswarm sync their $stdout. A Rails process does not, so
+    # when it is a pipe or a file, as in a container, the workers' lines waited in
+    # Ruby's buffer until exit and were lost on SIGKILL. Before the fork, so the
+    # children inherit it. A host with a logger of its own keeps its $stdout as is.
+    def sync_default_log
+      $stdout.sync = true if Wurk.configuration.default_logger_on_stdout?
     end
 
     # A deliberate default, but a surprise after a gem swap: stock Sidekiq never
@@ -273,6 +282,7 @@ module Wurk
     # fork. Redis validation failure keeps the host serving HTTP (log + carry
     # on). at_exit drains on the graceful shutdown the web server runs on TERM.
     def boot_embedded(embedded = Wurk::Embedded)
+      sync_default_log
       instance = embedded.new(Wurk.configuration)
       # Registered BEFORE run, for the reason boot_swarm registers before the
       # fork: run brings the heartbeat, pollers, managers and health listener up

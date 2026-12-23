@@ -146,19 +146,27 @@ A block is required — `within_limit` without one raises `ArgumentError`.
 
 | Type | On exhaustion | Poll interval | Timeout |
 |---|---|---|---|
-| `concurrent` | retry loop until a slot frees | 50 ms | `OverLimit` past `wait_timeout` (or return `nil` under `policy: :ignore`) |
-| `bucket` | retry loop, sleeping toward the next boundary | ≤ 50 ms | `OverLimit` past `wait_timeout` |
+| `concurrent` | retry loop until a slot frees | about 50 ms, growing to about 250 ms as the wait goes on | `OverLimit` past `wait_timeout` (or return `nil` under `policy: :ignore`) |
+| `bucket` | sleep to the next boundary, then retry | none before the boundary | `OverLimit` at once when the boundary is past `wait_timeout`, or `used:` is more than `count` |
 | `window` | retry loop until the oldest entry slides out | 500 ms | `OverLimit` past `wait_timeout` |
 | `leaky` | retry loop while the bucket drains | 50 ms | `OverLimit` past `wait_timeout` |
 | `points` | no wait at all | — | `OverLimit` immediately |
 
 The wait blocks the calling **thread** — it holds a worker thread, not a
 process. `wait_timeout: 0` means "fail immediately"; the default is `5`
-seconds. The deadline covers only the acquire, never the block itself.
+seconds. The deadline covers only the acquire, never the block itself, and is
+measured on the monotonic clock: a system clock step does not change it.
 
 `within_limit` returns whatever the block returns. On block exit the
 `concurrent` slot is always released (in an `ensure`); the other types decay on
 their own clock and have nothing to release.
+
+If Redis fails *after* the block has run (releasing a slot, or `points_used`
+settling an estimate), the error goes to your error handlers and is not raised:
+raising would retry a job whose work is done. The slot expires by itself after
+`lock_timeout`; an unsettled estimate stays charged as estimated, and
+`points_used` returns `nil`. A failure to *acquire* does raise, because nothing
+has run yet.
 
 ---
 
@@ -185,7 +193,8 @@ registered in the default server chain, catches `OverLimit`, and:
 4. When `job['overrated']` reaches the `reschedule` cap (default `20`), the
    **poison brake** fires: the job goes straight to the dead set with
    `error_message` prefixed `rate_limited:`, death handlers run, and the
-   `jobs.rate_limited` StatsD counter is bumped. It is not also retried.
+   `jobs.rate_limited` StatsD counter is bumped. It is not also retried, and it
+   counts as a failed job, in the totals and in the log.
 
 The backoff is `limiter.options[:backoff]` if set, else
 `Sidekiq::Limiter.config.backoff`, else the default
@@ -331,6 +340,12 @@ reset: the next boundary for `bucket`, when the oldest entry leaves for
 `window`, the soonest slot expiry for `concurrent`, when the drip/refill frees
 room for `leaky`/`points`.
 
+`size` and `status` report what the next caller would meet, on Redis's clock: a
+`leaky` level includes what has drained since the last call, and a `concurrent`
+slot whose holder died stops counting when its `lock_timeout` is up. A `leaky`
+limiter is available when there is room for one more whole unit. Reading them
+writes nothing.
+
 `concurrent#status` additionally merges its counters — `held`, `held_time`,
 `immediate`, `waited`, `wait_time`, `overages`, `reclaimed`. `held`/`held_time`
 count acquired slots and the seconds they were held, `immediate` counts acquires
@@ -400,7 +415,7 @@ Ruby if you need to zero a bucket mid-period. And there is no Delete button —
   counters are booked inside those scripts.
 - **Limiters don't compose.** There is no AND combinator. For "5/min AND
   100/hr", enforce the tighter bound and let the upstream API police the rest.
-- **`concurrent` fairness is not guaranteed.** Waiters poll every 50 ms and the
+- **`concurrent` fairness is not guaranteed.** Waiters poll at random moments and the
   winner is whoever's poll lands first — under contention, latency is not
   ordered by arrival.
 - **`lock_timeout` shorter than your work means over-admission.** The slot is

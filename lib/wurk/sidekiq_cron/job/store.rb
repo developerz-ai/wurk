@@ -50,20 +50,23 @@ module Wurk
 
         def find(name, namespace = SidekiqCron.configuration.default_namespace)
           name = name[:name] || name['name'] if name.is_a?(::Hash)
-          return nil unless exists?(name, namespace)
-
-          hash = ::Sidekiq.redis { |conn| conn.hgetall(redis_key(name, namespace)) }
-          return nil if hash.nil? || hash.empty?
-
-          job = new(hash)
-          job if job.valid?
+          job = stored(name, namespace)
+          job if job&.valid?
         end
 
         def create(hash) = new(hash).save
 
+        # What an invalid entry's #save returns, after saying why.
+        def refuse(job) # rubocop:disable Naming/PredicateMethod -- #save's false
+          ::Sidekiq.logger.warn { "Cron Jobs - #{job.name.inspect} not saved, will not run: #{job.errors.join('; ')}" }
+          false
+        end
+
+        # Unlike #find, reaches an entry that does not validate: one nothing can run
+        # is one to be able to remove.
         def destroy(name, namespace = SidekiqCron.configuration.default_namespace)
           name = name[:name] || name['name'] if name.is_a?(::Hash)
-          job = find(name, namespace)
+          job = stored(name, namespace)
           job ? job.destroy : false
         end
 
@@ -104,16 +107,23 @@ module Wurk
 
         # Entries saved before sidekiq-cron had namespaces sit in one
         # `cron_jobs` SET; the gem's poller moves them into the default
-        # namespace when it starts, and so does this one.
+        # namespace when it starts, and so does this one. An entry that does not
+        # validate stays where it is, warned about at each start.
         def migrate_old_jobs_if_needed!
           old = ::Sidekiq.redis { |conn| conn.smembers(LEGACY_JOBS_KEY).map { |key| [key, conn.hgetall(key)] } }
           old.each do |key, hash|
-            create(hash.to_h.merge('namespace' => SidekiqCron.configuration.default_namespace))
+            next unless create(hash.to_h.merge('namespace' => SidekiqCron.configuration.default_namespace))
+
             ::Sidekiq.redis { |conn| conn.srem(LEGACY_JOBS_KEY, key) }
           end
         end
 
         private
+
+        def stored(name, namespace)
+          hash = ::Sidekiq.redis { |conn| conn.hgetall(redis_key(name, namespace)) }
+          new(hash) unless hash.nil? || hash.empty?
+        end
 
         def job_keys_from_namespace(namespace, conn)
           return conn.smembers(jobs_key(namespace)) unless namespace == '*'

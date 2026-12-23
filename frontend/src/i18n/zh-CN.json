@@ -43,10 +43,6 @@
     "docs": "文档",
     "active": "活跃",
     "vs_last_hour": "与上一小时相比",
-    "stable_threshold": "稳定阈值",
-    "above_threshold": "超过阈值",
-    "system_idle": "系统空闲",
-    "processing": "处理中",
     "performance_insight": "性能洞察",
     "perf_subtitle": "{range}内已处理与失败的任务",
     "no_history": "暂无历史数据 — 图表将随任务运行逐渐填充。",
@@ -54,7 +50,10 @@
     "range_24h_desc": "过去24小时",
     "range_7d_desc": "过去7天",
     "range_30d_desc": "过去30天",
-    "viewAll": "查看全部"
+    "viewAll": "查看全部",
+    "expired_hint": "超过有效期而丢弃",
+    "threads": "{busy} / {total} 个线程",
+    "in_last_hour": "最近一小时 {n}"
   },
   "table": {
     "class": "类",
@@ -66,7 +65,6 @@
     "failed_at": "失败时间",
     "scheduled_at": "计划时间",
     "enqueued_at": "入队时间",
-    "message": "消息",
     "count": "次数",
     "status": "状态",
     "total": "总计",
@@ -90,7 +88,9 @@
     "elapsed": "耗时",
     "schedule": "调度计划",
     "select_all": "全选",
-    "select_row": "选择任务"
+    "select_row": "选择任务",
+    "actions": "操作",
+    "trend": "趋势"
   },
   "summaries": {
     "queues": "活跃队列及其深度和延迟 — 点击队列可查看其任务。",
@@ -160,7 +160,9 @@
     "error": "错误",
     "backtrace": "调用栈",
     "backtrace_loading": "正在加载回溯…",
-    "backtrace_unavailable": "回溯不可用：该作业已不在此集合中。"
+    "backtrace_unavailable": "回溯不可用：该作业已不在此集合中。",
+    "first_failed": "首次失败",
+    "last_retry": "上次重试"
   },
   "search": {
     "emptyTitle": "搜索任务",
@@ -214,7 +216,13 @@
     "matching": "{n} 个符合筛选条件",
     "matching_suffix": "匹配项",
     "scope_matching": "所有页面中与筛选条件匹配的 {n} 个任务",
-    "sweeping": "已处理 {n} 个…"
+    "sweeping": "已处理 {n} 个…",
+    "confirm_quiet_all": "静默所有进程？它们将停止获取任务，只有重启后才会恢复。",
+    "scope_group": "此错误组中的 {n} 个任务",
+    "spread": "分散重试",
+    "spread_now": "一次全部",
+    "spread_over": "在 {time} 内",
+    "confirm_spread": "在接下来的 {time} 内均匀分散重试{scope}？已安排在更早时间的任务保持不变。"
   },
   "readonly": {
     "banner": "只读模式"
@@ -229,7 +237,9 @@
     "partial": "已应用 {count} 个，失败 {failed} 个。列表已刷新。",
     "crossOrigin": "作为跨源请求被拒绝。请使用服务器所见的相同协议、主机和端口打开面板（检查代理的 Host 与 X-Forwarded-* 请求头）。",
     "swept": "已处理 {n} 个匹配的任务。",
-    "swept_partial": "已处理 {n} 个匹配的任务，仍有剩余。再次执行以继续。"
+    "swept_partial": "已处理 {n} 个匹配的任务，仍有剩余。再次执行以继续。",
+    "spread": "已将 {n} 个任务重新安排在接下来的 {time} 内。",
+    "refused": "{n} 个被拒绝：{reason}"
   },
   "common": {
     "loading": "加载中…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "按类名、JID 或参数筛选…",
     "matching": "{n} 个匹配",
     "close": "关闭",
-    "filter_placeholder_errors": "按类名、JID、错误或参数筛选…"
+    "filter_placeholder_errors": "按类名、JID、错误或参数筛选…",
+    "scanned": "已搜索第 {from}–{to} 条，共 {total} 条。",
+    "scan_next": "继续搜索",
+    "scan_restart": "回到开头",
+    "none_scanned": "目前已搜索的条目中没有匹配项。"
   },
   "limiters": {
     "exhausted": "已耗尽",
@@ -257,7 +271,11 @@
     "job_count": "{n} 个任务",
     "latency_label": "延迟",
     "oldest_first": "最早优先",
-    "newest_first": "最新优先"
+    "newest_first": "最新优先",
+    "growing": "+{n}/分钟",
+    "draining": "−{n}/分钟 · {time} 后清空",
+    "steady": "平稳",
+    "trend_hint": "最近 {n} 分钟的大小变化"
   },
   "batches": {
     "children": "子批次",
@@ -301,14 +319,11 @@
     "total_processed": "处理总数",
     "across_all_queues": "覆盖所有队列",
     "failed_jobs": "失败任务数",
-    "total_failures": "失败总数",
-    "avg_latency": "平均延迟",
-    "head_of_line": "队首延迟",
+    "worst_latency": "最长队列等待",
     "active_workers": "活跃工作进程",
-    "stable": "稳定",
     "no_workers": "无工作进程",
     "throughput_failures": "吞吐量与失败",
-    "throughput_sub": "{range}内每个时间段处理的任务",
+    "throughput_sub": "{range}内处理和失败的任务",
     "no_queue_history": "暂无队列历史。",
     "queue_depth": "队列深度",
     "peak": "峰值 {n}",
@@ -317,7 +332,13 @@
     "pct_total": "占比",
     "queue_latency_seconds": "队列延迟（秒）",
     "historical_snapshots": "历史快照",
-    "view_job_detail": "查看任务类详情"
+    "view_job_detail": "查看任务类详情",
+    "failed_hint": "每次失败的尝试都计入",
+    "queues_empty": "活跃队列均为空",
+    "per_1m": "每分钟任务数",
+    "per_5m": "每 5 分钟任务数",
+    "per_10m": "每 10 分钟任务数",
+    "per_1h": "每小时任务数"
   },
   "timezone": {
     "title": "时区",
@@ -342,5 +363,20 @@
     "foreign": "此 Redis 上有非 Wurk 进程在运行：{names}。",
     "mixed": "进程运行着不同的 Wurk 版本：{versions}。",
     "embedded": "{n} 个进程嵌入在 Web 服务器中运行。"
+  },
+  "groups": {
+    "view": "视图",
+    "jobs": "任务",
+    "errors": "按错误",
+    "job_classes": "任务类",
+    "first_seen": "首次出现",
+    "last_seen": "最近出现",
+    "show_jobs": "查看任务",
+    "no_error": "未记录错误",
+    "partial": "计数目前涵盖 {total} 条中的 {n} 条。",
+    "continue": "继续统计",
+    "folded": "不同错误过多，另有 {n} 个任务未显示。",
+    "one": "单个错误组",
+    "show_all": "显示所有任务"
   }
 }

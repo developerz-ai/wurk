@@ -30,7 +30,7 @@ module Wurk
     # per-user state — every data-bearing byte comes from the JSON API,
     # which *does* sit behind the engine's Authorization middleware). It's
     # the same trust model as serving `public/assets` from any other Rails
-    # app. See README "Security notes" for the full reasoning.
+    # app. docs/authentication.md, "What is *not* gated", has the full reasoning.
     initializer 'wurk.assets' do |app|
       assets_path = Wurk::Engine.root.join('vendor', 'assets', 'dashboard')
       if assets_path.exist?

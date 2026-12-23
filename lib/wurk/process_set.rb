@@ -61,10 +61,12 @@ module Wurk
         procs = conn.call('SMEMBERS', Keys::PROCESSES)
         next 0 if procs.empty?
 
-        heartbeats = conn.pipelined do |pipe|
-          procs.each { |key| pipe.call('HGET', key, 'info') }
+        # HEXISTS: only whether `info` is there matters, and reading it whole for
+        # a large fleet is megabytes.
+        alive = conn.pipelined do |pipe|
+          procs.each { |key| pipe.call('HEXISTS', key, 'info') }
         end
-        to_prune = procs.zip(heartbeats).filter_map { |id, info| id if info.nil? }
+        to_prune = procs.zip(alive).filter_map { |id, flag| id if flag.zero? }
         next 0 if to_prune.empty?
 
         conn.call('SREM', Keys::PROCESSES, *to_prune).to_i

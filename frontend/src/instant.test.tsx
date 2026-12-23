@@ -10,6 +10,7 @@ import Queues from './pages/Queues';
 import { t } from './i18n';
 import { Toasts, dismissToast, toasts } from './toast';
 import { useQuery } from './query';
+import { jobSetQuery } from './routeQueries';
 import { getJSON } from './http';
 import { resetOptimistic } from './optimistic';
 
@@ -96,7 +97,7 @@ describe('pages render their own shell at once', () => {
     handler = () => never();
     stub();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(['retries', 1, ''], page(2));
+    client.setQueryData(jobSetQuery('retries', 1).queryKey, page(2));
     mount('/retries', '/retries', Retries, client);
 
     expect(screen.getByText('Job1')).toBeInTheDocument();

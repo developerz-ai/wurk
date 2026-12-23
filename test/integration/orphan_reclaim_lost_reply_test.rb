@@ -54,6 +54,39 @@ class OrphanReclaimLostReplyTest < Wurk::Test::UnitCase
     assert_equal 0, @observer.call('LLEN', @public_queue)
   end
 
+  # Nothing is written for a discarded job but its recovery counter, which is
+  # what has to prove the kill.
+  def test_a_discard_whose_reply_was_lost_still_fires_the_death_handlers
+    jid = SecureRandom.hex(12)
+    payload = orphan(jid, prior_recoveries: THRESHOLD, extra: { 'dead' => false })
+    @proxy.drop_reply_to(/#{jid}/)
+
+    assert reclaim(payload), 'the kill this call made is reported as a move'
+
+    assert_equal 1, @proxy.dropped
+    assert_equal [[jid, Wurk::Middleware::PoisonPill::Poisoned]], @deaths, 'death handlers fire once'
+    assert_equal 0, @observer.call('ZCARD', Wurk::Keys::DEAD)
+    assert_equal 0, @observer.call('LLEN', @private_list)
+    assert_equal 0, @observer.call('LLEN', @public_queue)
+  end
+
+  # The other reaper made the kill, and notifies for it. Many times over: the two
+  # calls are close enough to fall in one millisecond, which once made them look alike.
+  def test_a_kill_made_by_another_reaper_is_not_claimed
+    other = Wurk::Fetcher::OrphanReclaim.new(Wurk.configuration)
+    30.times do |i|
+      payload = orphan(SecureRandom.hex(12), prior_recoveries: THRESHOLD, extra: { 'dead' => i.even? })
+
+      assert other.call(@private_list, @public_queue, payload)
+      @proxy.drop_reply_to(/#{Wurk.load_json(payload)['jid']}/)
+
+      refute reclaim(payload), 'the kill was the other reaper\'s'
+    end
+
+    assert_equal 30, @proxy.dropped
+    assert_equal 30, @deaths.size, 'only the reaper that killed it notifies'
+  end
+
   def test_a_requeue_whose_reply_was_lost_kills_nothing
     jid = SecureRandom.hex(12)
     payload = orphan(jid, prior_recoveries: 0)
@@ -73,8 +106,9 @@ class OrphanReclaimLostReplyTest < Wurk::Test::UnitCase
     Wurk::Fetcher::OrphanReclaim.new(@config).call(@private_list, @public_queue, payload)
   end
 
-  def orphan(jid, prior_recoveries:)
-    payload = Wurk.dump_json('class' => 'LostReclaimJob', 'args' => [], 'queue' => @queue_name, 'jid' => jid)
+  def orphan(jid, prior_recoveries:, extra: {})
+    payload = Wurk.dump_json({ 'class' => 'LostReclaimJob', 'args' => [], 'queue' => @queue_name,
+                               'jid' => jid }.merge(extra))
     @observer.call('SET', Wurk::Middleware::PoisonPill.counter_key(jid), prior_recoveries) if prior_recoveries.positive?
     @observer.call('RPUSH', @private_list, payload)
     payload

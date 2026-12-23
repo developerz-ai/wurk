@@ -1,19 +1,26 @@
 # frozen_string_literal: true
 
+require_relative 'crontab'
+
 module Wurk
   module SidekiqCron
     # A sidekiq-cron `cron` string, read the way its fugit parser reads the
     # forms a schedule file uses: five crontab fields or an `@alias`, then an
     # optional IANA zone (`*/5 * * * * America/Caracas`). Month and weekday
-    # names (`jan`, `mon-fri`) are accepted. Wurk's own {Cron::Parser} answers
-    # the match, so the native periodic loops and this agree on every schedule.
+    # names (`jan`, `mon-fri`), month ends and nth weekdays ({Crontab}), and a
+    # leading seconds field of `0` are accepted.
     #
     # Not accepted, and reported as a validation error rather than guessed:
-    # a seconds field, fugit's natural language (`every day at 5pm`), `L`/`#`
-    # day forms, and numeric offsets in place of a zone.
+    # any other seconds field, fugit's natural language (`every day at 5pm`),
+    # its `%` and `&` extensions, and numeric offsets in place of a zone.
     class Schedule
       MONTHS = %w[jan feb mar apr may jun jul aug sep oct nov dec].freeze
       DAYS = %w[sun mon tue wed thu fri sat].freeze
+
+      ZERO_SECONDS = /\A0?0\z/
+      # Tells a sixth field from the zone that may follow five.
+      WEEKDAY_FIELD = /\A(?:[\d*]|(?:#{DAYS.join('|')})(?![a-z]))/i
+      NAME = /[a-z]{3}/
 
       # The newest occurrence the poller can still fire is at most
       # `reschedule_grace_period` old; a save looks back further, to the
@@ -34,7 +41,7 @@ module Wurk
         raise ArgumentError, "expected one trailing timezone, got #{rest.join(' ').inspect}" if rest.size > 1
 
         @zone = rest.empty? ? LocalZone : resolve_zone(rest.first, string)
-        @parser = Cron::Parser.new(fields.join(' '))
+        @parser = Crontab.new(fields.join(' '))
       end
 
       def crontab = @parser.expression
@@ -56,7 +63,7 @@ module Wurk
 
           # Inside an hour whose hour or day cannot match, skip to the minute
           # before that hour began; otherwise step one minute.
-          epoch -= hour_open?(local) ? 60 : (local[0] * 60) + 60
+          epoch -= @parser.open_hour?(local) ? 60 : (local[0] * 60) + 60
         end
         nil
       end
@@ -72,10 +79,22 @@ module Wurk
         return split_alias(tokens, string) if tokens.first.to_s.start_with?('@')
         raise ArgumentError, "not a 5-field crontab: #{string.inspect}" if tokens.size < 5
 
-        fields = tokens.first(5)
-        fields[3] = names_to_numbers(fields[3], MONTHS, 1)
-        fields[4] = names_to_numbers(fields[4], DAYS, 0)
-        [fields, tokens.drop(5)]
+        *fields, month, weekday = (tokens = without_seconds(tokens, string)).first(5).map(&:downcase)
+        [[*fields, names_to_numbers(month, MONTHS, 1), weekdays_to_numbers(weekday)], tokens.drop(5)]
+      end
+
+      # `0 0 9 * * *` runs once a minute at most, so its seconds say nothing. Any
+      # other seconds field asks for what no minute schedule can do.
+      def without_seconds(tokens, string)
+        return tokens unless WEEKDAY_FIELD.match?(tokens[5].to_s)
+        return tokens.drop(1) if ZERO_SECONDS.match?(tokens.first)
+
+        raise ArgumentError, "the seconds field of #{string.inspect} can only be 0"
+      end
+
+      # Weekday names only: the `last` of `fri#last` is not one.
+      def weekdays_to_numbers(field)
+        field.split(/(#[^,]*)/).map { |part| part.start_with?('#') ? part : names_to_numbers(part, DAYS, 0) }.join
       end
 
       def split_alias(tokens, string)
@@ -86,7 +105,7 @@ module Wurk
       end
 
       def names_to_numbers(field, names, base)
-        field.downcase.gsub(/[a-z]{3}/) do |name|
+        field.gsub(NAME) do |name|
           index = names.index(name)
           raise ArgumentError, "unknown name #{name.inspect} in cron field #{field.inspect}" unless index
 
@@ -99,15 +118,7 @@ module Wurk
         return zone if zone
 
         raise ArgumentError, "#{name.inspect} in #{string.inspect} is not a timezone tzinfo knows " \
-                             '(a seconds field and natural-language schedules are not supported)'
-      end
-
-      # Never false for an hour that holds a match: the day test is the looser
-      # OR of the two day fields, whichever the parser applies.
-      def hour_open?(local)
-        _min, hour, dom, mon, dow = local
-        fields = @parser.fields
-        fields[1].include?(hour) && fields[3].include?(mon) && (fields[2].include?(dom) || fields[4].include?(dow))
+                             '(natural-language schedules are not supported)'
       end
     end
   end

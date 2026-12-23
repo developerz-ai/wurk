@@ -86,7 +86,7 @@ namespace :test do
   end
 
   desc 'Run ecosystem gem suites against Wurk (sidekiq-cron, sidekiq-unique-jobs, ...)'
-  task :ecosystem do
+  task ecosystem: 'frontend:ensure_build' do # a sidekiq-scheduler example opens the dashboard
     sh 'bin/test-ecosystem'
   end
 
@@ -172,7 +172,7 @@ BENCH_SCRIPTS = Dir.glob(File.join(GEM_ROOT, 'bench', '*.rb'))
                    .freeze
 ALGO_SCRIPTS = %w[
   dashboard_paging.rb feature_commands.rb cron_tick.rb metrics_query.rb
-  fast_delete.rb reaper_sweep.rb sorted_set_bulk.rb
+  fast_delete.rb reaper_sweep.rb sorted_set_bulk.rb algo/scaling.rb
 ].freeze
 UNGATED_SCRIPTS = (%w[
   vs_sidekiq.rb command_count.rb fetch_capped.rb debounce_enqueue.rb require_profile.rb rss_soak.rb

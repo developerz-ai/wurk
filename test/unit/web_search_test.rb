@@ -70,6 +70,24 @@ class WebSearchTest < Wurk::Test::UnitCase
     )
   end
 
+  # The filters on the set pages ignore case, so the search box does too.
+  def test_search_ignores_case
+    in_queue = push_bare_to_queue(@class_a, ['Net::ReadTimeout'])
+    in_retry = push_bare_to_zset('retry', @class_a, ['net::readTIMEOUT'])
+
+    hits = Wurk::Web::Search.new('NET::readtimeout', kinds: %w[queues retry]).to_a.select { |h| h[:klass] == @class_a }
+
+    assert_equal [in_queue, in_retry].sort, hits.map { |h| h[:jid] }.sort
+  end
+
+  # Bytes another producer wrote that are not UTF-8 cannot be downcased.
+  def test_search_reads_past_a_payload_that_is_not_utf8
+    Wurk.redis { |c| c.call('RPUSH', "queue:#{@queue}", "{\"class\":\"\xFF\"}".b) }
+    jid = push_bare_to_queue(@class_a, [@needle])
+
+    assert_equal([jid], Wurk::Web::Search.new(@needle, kinds: ['queues']).to_a.map { |h| h[:jid] })
+  end
+
   # Regression: SortedEntry is built from the raw JSON string, and JobRecord
   # only derived @queue from a pre-parsed Hash — so every retry/scheduled/dead
   # search hit reported `queue: nil` to the dashboard.
@@ -173,16 +191,15 @@ class WebSearchTest < Wurk::Test::UnitCase
     assert_empty(hits.select { |h| h[:klass] == @class_a })
   end
 
-  # Forces paged_lrange to iterate past the first page: with one full
-  # QUEUE_PAGE-sized page the loop must NOT break (line 86 else side) and
-  # fetch a second page before terminating.
+  # A full first page is not the end of the queue: here the only hit is the
+  # first job of the second.
   def test_search_queue_pages_past_first_page
-    total = Wurk::Web::Search::QUEUE_PAGE + 5
-    total.times { push_to_queue(@class_a, [@needle]) }
+    seed_queue(Wurk::Web::Search::QUEUE_PAGE)
+    Wurk.redis { |c| c.call('RPUSH', "queue:#{@queue}", Wurk.dump_json(bare_payload(@class_b, [@needle]))) }
 
-    hits = Wurk::Web::Search.new(@needle, kinds: ['queues'], limit: Wurk::Web::Search::MAX_LIMIT).to_a
+    hits = Wurk::Web::Search.new(@needle, kinds: ['queues']).to_a
 
-    assert_equal total, hits.select { |h| h[:klass] == @class_a }.size
+    assert_equal([@class_b], hits.map { |h| h[:klass] })
   end
 
   def test_search_small_queue_is_not_truncated
@@ -283,6 +300,34 @@ class WebSearchTest < Wurk::Test::UnitCase
     Thread.current[:wurk_capsule] = nil
   end
 
+  # 326 round trips for one keystroke before, at 50 and 200 a page.
+  def test_a_miss_reads_large_pages
+    seed_queue(5_000)
+    seed_zset('retry', 5_000)
+    counter = RoundTripCounter.new(Wurk.redis_pool)
+    Thread.current[:wurk_capsule] = counter
+    Wurk::Web::Search.new("absent-#{@ns}", kinds: %w[queues retry]).to_a
+
+    assert_operator counter.calls_against(Wurk::Keys.queue(@queue)).size, :<=, 9
+    assert_operator counter.calls_against('retry').size, :<=, 12
+  ensure
+    Thread.current[:wurk_capsule] = nil
+  end
+
+  # Entries are as large as their arguments, so a count alone bounds nothing.
+  def test_a_search_stops_after_so_many_bytes
+    big = Wurk.dump_json(bare_payload(@class_a, ['x' * 330_000]))
+    Wurk.redis do |c|
+      c.call('SADD', 'queues', @queue)
+      110.times { c.call('RPUSH', "queue:#{@queue}", big) }
+      c.call('RPUSH', "queue:#{@queue}", Wurk.dump_json(bare_payload(@class_b, [@needle])))
+    end
+    search = Wurk::Web::Search.new(@needle, kinds: ['queues'])
+
+    assert_empty(search.to_a.select { |hit| hit[:klass] == @class_b })
+    assert_predicate search, :truncated?
+  end
+
   # Queue payload with no enqueued_at / created_at exercises the nil sides
   # of `record.enqueued_at&.to_f` (line 115) and `record.created_at&.to_f`
   # (line 116) in queue_row.
@@ -372,7 +417,8 @@ class WebSearchTest < Wurk::Test::UnitCase
   # this test's queue — never proportional to its real size (10k would need
   # ~200 LRANGEs to full-walk) — and the queue list read exactly once.
   def assert_queue_scan_capped(counter)
-    pages = Wurk::Web::Search::SCAN_LIMIT_PER_QUEUE / Wurk::Web::Search::QUEUE_PAGE
+    # Three more than fill the cap: pages start small.
+    pages = (Wurk::Web::Search::SCAN_LIMIT_PER_QUEUE / Wurk::Web::Search::QUEUE_PAGE) + 3
     mine = counter.calls_against(Wurk::Keys.queue(@queue))
 
     assert_equal 1, mine.count { |cmd, _| cmd == 'LLEN' }, mine.inspect

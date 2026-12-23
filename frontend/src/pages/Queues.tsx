@@ -1,21 +1,23 @@
-import { useQueryClient } from '@tanstack/solid-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/solid-query';
 import { useQuery, useMutation } from '../query';
 import { queuesQuery } from '../routeQueries';
+import { queueTrends, TREND_MINUTES, type QueueSeries, type QueueTrend } from '../queueTrend';
 import { optimistic, statsPatch, type OptimisticContext, type Patch } from '../optimistic';
-import { createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
+import { createMemo, createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { useNavigate, useParams, useSearchParams } from '@solidjs/router';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
 import { ArgsValue } from '../components/ArgsValue';
 import { activatable } from '../components/activatable';
 import { SortableTh } from '../components/SortableTh';
+import { ActionsTh } from '../components/ActionsTh';
 import { useSort, type Accessors } from '../hooks/useSort';
 import { usePageParam } from '../hooks/usePageParam';
 import { useResetPageOnEmpty } from '../hooks/useResetPageOnEmpty';
 import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
 import { PageHeader } from '../components/PageHeader';
-import { formatArgs, formatDuration, formatNumber, relativeTime, truncate } from '../utils';
+import { formatArgs, formatDuration, formatNumber, formatRough, relativeTime, truncate } from '../utils';
 import JobDetailModal, { type JobEntry } from '../components/JobDetailModal';
 import Modal from '../components/Modal';
 import { Tooltip } from '../components/Tooltip';
@@ -35,13 +37,15 @@ interface QueueSummary {
   consumers?: number;
 }
 
+// Serializers#job_record.
 interface QueueJob {
   jid: string;
-  class: string;
+  klass: string;
   args: unknown;
-  created_at: number;
+  queue: string;
+  created_at: number | null;
   enqueued_at: number;
-  score: number;
+  custom_rows?: [string, string][];
 }
 
 interface QueueDetail {
@@ -59,7 +63,7 @@ const PAGE_SIZE = 25;
 
 const JOB_SORT: Accessors<QueueJob> = {
   jid: (j) => j.jid,
-  class: (j) => j.class,
+  klass: (j) => j.klass,
   args: (j) => formatArgs(j.args),
   enqueued: (j) => j.enqueued_at,
 };
@@ -169,11 +173,11 @@ function QueueJobs(props: { name: string }) {
                     <thead>
                       <tr>
                         <SortableTh label={t('table.jid')} sortKey="jid" sort={sort()} onSort={toggle} />
-                        <SortableTh label={t('table.class')} sortKey="class" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.class')} sortKey="klass" sort={sort()} onSort={toggle} />
                         <SortableTh label={t('table.args')} sortKey="args" sort={sort()} onSort={toggle} />
                         <SortableTh label={t('table.enqueued_at')} sortKey="enqueued" sort={sort()} onSort={toggle} />
                         <Show when={!readOnly()}>
-                          <th class="row-action" />
+                          <ActionsTh />
                         </Show>
                       </tr>
                     </thead>
@@ -182,211 +186,279 @@ function QueueJobs(props: { name: string }) {
                         {(job) => {
                           const argsStr = formatArgs(job.args);
                           return (
-                            <tr
-                              class="row-clickable"
-                              {...activatable(() => setSelected({ jid: job.jid, klass: job.class, args: job.args, queue: props.name, enqueued_at: job.enqueued_at }))}
-                            >
-                              <td title={job.jid} style={{ 'font-family': 'monospace', 'font-size': '12px', color: 'var(--text-muted)' }}>
-                                {truncate(job.jid, 12)}
-                              </td>
-                              <td style={{ 'font-weight': 500 }}>{job.class}</td>
-                              <td><ArgsValue str={argsStr} max={60} /></td>
-                              <td>{relativeTime(job.enqueued_at)}</td>
-                              <Show when={!readOnly()}>
-                                <td class="row-action" onClick={(e) => e.stopPropagation()}>
-                                  <button
-                                    class="btn btn-sm btn-danger"
-                                    disabled={deleteJob.isPending}
-                                    onClick={() => {
-                                      if (window.confirm(t('actions.confirm', { action: t('actions.delete'), scope: t('actions.scope_this_job') }))) {
-                                        deleteJob.mutate(job.jid);
-                                      }
-                                    }}
-                                  >
-                                    {t('actions.delete')}
-                                  </button>
+                              <tr
+                                class="row-clickable"
+                                {...activatable(() => setSelected(job))}
+                              >
+                                <td title={job.jid} style={{ 'font-family': 'monospace', 'font-size': '12px', color: 'var(--text-muted)' }}>
+                                  {truncate(job.jid, 12)}
                                 </td>
-                              </Show>
-                            </tr>
-                          );
-                        }}
-                      </For>
-                    </tbody>
-                  </table>
-                </div>
-                <Pagination page={page()} total={data().size} count={PAGE_SIZE} maxPage={maxPageOf(data())} onChange={setPage} />
-              </>
-            </Show>
-            <JobDetailModal entry={selected()} onClose={() => setSelected(null)} />
-          </div>
-        )}
-      </Match>
-    </Switch>
-  );
-}
+                                <td style={{ 'font-weight': 500 }}>{job.klass}</td>
+                                <td><ArgsValue str={argsStr} max={60} /></td>
+                                <td>{relativeTime(job.enqueued_at)}</td>
+                                <Show when={!readOnly()}>
+                                  <td class="row-action" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      class="btn btn-sm btn-danger"
+                                      disabled={deleteJob.isPending}
+                                      onClick={() => {
+                                        if (window.confirm(t('actions.confirm', { action: t('actions.delete'), scope: t('actions.scope_this_job') }))) {
+                                          deleteJob.mutate(job.jid);
+                                        }
+                                      }}
+                                    >
+                                      {t('actions.delete')}
+                                    </button>
+                                  </td>
+                                </Show>
+                              </tr>
+                            );
+                          }}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination page={page()} total={data().size} count={PAGE_SIZE} maxPage={maxPageOf(data())} onChange={setPage} />
+                </>
+              </Show>
+              <JobDetailModal entry={selected()} onClose={() => setSelected(null)} />
+            </div>
+          )}
+        </Match>
+      </Switch>
+    );
+  }
 
-const QUEUE_SORT: Accessors<QueueSummary> = {
-  name: (q) => q.name,
-  size: (q) => q.size,
-  latency: (q) => q.latency,
-  status: (q) => (q.paused ? 'paused' : 'active'),
-};
+  // The server draws at most this many series per request
+  // (Wurk::Metrics::Query::MAX_QUEUE_SERIES), so ask for the deepest queues.
+  const MAX_TRENDS = 25;
 
-export default function Queues() {
-  // `/queues/:name` (Sidekiq's queue page) deep-links straight into that
-  // queue's job list; closing it drops back to the plain /queues URL.
-  const params = useParams();
-  const navigate = useNavigate();
-  const [selectedQueue, setSelectedQueue] = createSignal<string | null>(params.name ?? null);
-  const closeQueue = () => {
-    setSelectedQueue(null);
-    if (params.name) navigate('/queues', { replace: true });
+  type QueueRow = QueueSummary & { trend?: QueueTrend };
+
+  const QUEUE_SORT: Accessors<QueueRow> = {
+    name: (q) => q.name,
+    size: (q) => q.size,
+    latency: (q) => q.latency,
+    // Fastest growing at one end, fastest draining at the other.
+    trend: (q) => (q.trend === undefined ? null : q.trend.state === 'draining' ? -q.trend.perMinute : q.trend.perMinute),
+    status: (q) => (q.paused ? 'paused' : 'active'),
   };
-  const meta = useMeta();
-  const readOnly = () => meta.data?.read_only ?? false;
-  const qc = useQueryClient();
 
-  onSettled(() => {
-    document.title = `${t('nav.queues')} — Wurk`;
-  });
-
-  const query = useQuery<QueueSummary[]>(() => ({
-    ...(queuesQuery() as { queryKey: unknown[]; queryFn: () => Promise<QueueSummary[]> }),
-    refetchInterval: 5000,
-  }));
-
-  const clearQueue = useMutation(() => {
-    const o = optimistic(
-      qc,
-      (name: string) => {
-        const size = query.data?.find((q) => q.name === name)?.size ?? 0;
-        return [
-          { queryKey: ['queue', name], update: (old: QueueDetail) => ({ ...old, jobs: [], size: 0 }) },
-          queueSize(name, () => 0),
-          statsPatch({ enqueued: -size }),
-        ];
-      },
-      [['queues'], ['queue'], ['stats']],
-    );
-    return {
-      mutationFn: (name: string) => post(`${basePath()}/api/queues/${encodeURIComponent(name)}/clear`),
-      onMutate: o.onMutate,
-      onError: (err: unknown, _name: string, ctx: OptimisticContext | undefined) => {
-        o.rollback(ctx);
-        notifyError(err);
-      },
-      onSettled: o.onSettled,
+  function TrendCell(props: { trend?: QueueTrend }) {
+    const label = () => {
+      const trend = props.trend;
+      if (!trend) return '—';
+      if (trend.state === 'steady') return t('queues.steady');
+      const n = formatNumber(trend.perMinute);
+      if (trend.state === 'growing') return t('queues.growing', { n });
+      return t('queues.draining', { n, time: formatRough(trend.emptyIn) });
     };
-  });
+    return (
+      <span
+        class={`queue-trend queue-trend--${props.trend?.state ?? 'unknown'}`}
+        title={props.trend ? t('queues.trend_hint', { n: TREND_MINUTES }) : undefined}
+      >
+        {label()}
+      </span>
+    );
+  }
 
-  // Toggle the queue's membership of the `paused` SET; fetchers stop pulling
-  // from a paused queue. POST skips CSRF (ApiController#skip_forgery_protection).
-  // /api/stats carries per-queue paused flags the Dashboard renders, so the
-  // toggle patches and refreshes it too.
-  const pauseQueue = useMutation(() => {
-    const o = optimistic(
-      qc,
-      ({ name, paused }: { name: string; paused: boolean }) => [
-        { queryKey: ['queues'], update: (old: QueueSummary[]) => old.map((q) => (q.name === name ? { ...q, paused: !paused } : q)) },
-        { queryKey: ['queue', name], update: (old: QueueDetail) => ({ ...old, paused: !paused }) },
-        {
-          queryKey: ['stats'],
-          update: (old: { queues?: QueueSummary[] }) =>
-            Array.isArray(old.queues) ? { ...old, queues: old.queues.map((q) => (q.name === name ? { ...q, paused: !paused } : q)) } : old,
+  export default function Queues() {
+    // `/queues/:name` (Sidekiq's queue page) deep-links straight into that
+    // queue's job list; closing it drops back to the plain /queues URL.
+    const params = useParams();
+    const navigate = useNavigate();
+    const [selectedQueue, setSelectedQueue] = createSignal<string | null>(params.name ?? null);
+    const closeQueue = () => {
+      setSelectedQueue(null);
+      if (params.name) navigate('/queues', { replace: true });
+    };
+    const meta = useMeta();
+    const readOnly = () => meta.data?.read_only ?? false;
+    const qc = useQueryClient();
+
+    onSettled(() => {
+      document.title = `${t('nav.queues')} — Wurk`;
+    });
+
+    const query = useQuery<QueueSummary[]>(() => ({
+      ...(queuesQuery() as { queryKey: unknown[]; queryFn: () => Promise<QueueSummary[]> }),
+      refetchInterval: 5000,
+    }));
+
+    const clearQueue = useMutation(() => {
+      const o = optimistic(
+        qc,
+        (name: string) => {
+          const size = query.data?.find((q) => q.name === name)?.size ?? 0;
+          return [
+            { queryKey: ['queue', name], update: (old: QueueDetail) => ({ ...old, jobs: [], size: 0 }) },
+            queueSize(name, () => 0),
+            statsPatch({ enqueued: -size }),
+          ];
         },
-      ],
-      [['queues'], ['queue'], ['stats']],
+        [['queues'], ['queue'], ['stats']],
+      );
+      return {
+        mutationFn: (name: string) => post(`${basePath()}/api/queues/${encodeURIComponent(name)}/clear`),
+        onMutate: o.onMutate,
+        onError: (err: unknown, _name: string, ctx: OptimisticContext | undefined) => {
+          o.rollback(ctx);
+          notifyError(err);
+        },
+        onSettled: o.onSettled,
+      };
+    });
+
+    // Toggle the queue's membership of the `paused` SET; fetchers stop pulling
+    // from a paused queue. POST skips CSRF (ApiController#skip_forgery_protection).
+    // /api/stats carries per-queue paused flags the Dashboard renders, so the
+    // toggle patches and refreshes it too.
+    const pauseQueue = useMutation(() => {
+      const o = optimistic(
+        qc,
+        ({ name, paused }: { name: string; paused: boolean }) => [
+          { queryKey: ['queues'], update: (old: QueueSummary[]) => old.map((q) => (q.name === name ? { ...q, paused: !paused } : q)) },
+          { queryKey: ['queue', name], update: (old: QueueDetail) => ({ ...old, paused: !paused }) },
+          {
+            queryKey: ['stats'],
+            update: (old: { queues?: QueueSummary[] }) =>
+              Array.isArray(old.queues) ? { ...old, queues: old.queues.map((q) => (q.name === name ? { ...q, paused: !paused } : q)) } : old,
+          },
+        ],
+        [['queues'], ['queue'], ['stats']],
+      );
+      return {
+        mutationFn: ({ name, paused }: { name: string; paused: boolean }) =>
+          post(`${basePath()}/api/queues/${encodeURIComponent(name)}/${paused ? 'unpause' : 'pause'}`),
+        onMutate: o.onMutate,
+        onError: (err: unknown, _v: { name: string; paused: boolean }, ctx: OptimisticContext | undefined) => {
+          o.rollback(ctx);
+          notifyError(err);
+        },
+        onSettled: o.onSettled,
+      };
+    });
+
+    // Sorted by name, so the key only changes when a queue joins or leaves the
+    // deepest ones, not whenever two of them swap places.
+    const trended = createMemo(
+      () =>
+        (query.data ?? [])
+          .filter((q) => q.size > 0)
+          .sort((a, b) => b.size - a.size)
+          .slice(0, MAX_TRENDS)
+          .map((q) => q.name)
+          .sort(),
+      { equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]) },
     );
-    return {
-      mutationFn: ({ name, paused }: { name: string; paused: boolean }) =>
-        post(`${basePath()}/api/queues/${encodeURIComponent(name)}/${paused ? 'unpause' : 'pause'}`),
-      onMutate: o.onMutate,
-      onError: (err: unknown, _v: { name: string; paused: boolean }, ctx: OptimisticContext | undefined) => {
-        o.rollback(ctx);
-        notifyError(err);
-      },
-      onSettled: o.onSettled,
-    };
-  });
+    const history = useQuery<{ queues: QueueSeries[] }>(() => ({
+      queryKey: ['queue-trend', ...trended()],
+      queryFn: () =>
+        getJSON<{ queues: QueueSeries[] }>(
+          `${basePath()}/api/queue-history/1m?window=${TREND_MINUTES + 1}m${trended().map((name) => `&queues[]=${encodeURIComponent(name)}`).join('')}`,
+        ),
+      enabled: trended().length > 0,
+      // The leader samples once a minute.
+      refetchInterval: 30_000,
+      placeholderData: keepPreviousData,
+    }));
+    const rows = createMemo<QueueRow[]>(() => {
+      const queues = query.data ?? [];
+      const trends = queueTrends(history.data?.queues ?? [], new Map(queues.map((q) => [q.name, q.size])));
+      return queues.map((q) => (trends.has(q.name) ? { ...q, trend: trends.get(q.name) } : q));
+    });
 
-  const { sorted, sort, toggle } = useSort(() => query.data ?? [], QUEUE_SORT);
+    const { sorted, sort, toggle } = useSort(rows, QUEUE_SORT);
+    const byName = createMemo(() => new Map(rows().map((q) => [q.name, q])));
+    // A row a poll just dropped can be read once more before it is disposed; it
+    // keeps its last value for that read.
+    const latest = (read: () => QueueRow | undefined) => createMemo<QueueRow>((prev) => (read() ?? prev) as QueueRow);
 
-  return (
-    <Switch>
-      <Match when={query.isPending}>
-        <div>
-          <PageHeader icon="layer-group" title={t('nav.queues')} summary={t('summaries.queues')} />
-          <SkeletonTable rows={8} cols={5} />
-        </div>
-      </Match>
-      {/* Gate on the payload, not isError: a failed background poll flips isError
-          while the last good payload is still cached. RefreshError says so inline. */}
-      <Match when={!query.data}>
-        <div class="empty-state" style={{ color: 'var(--danger)' }}>{t('common.error')}</div>
-      </Match>
-      <Match when={query.data}>
-        {(_data) => (
+    return (
+      <Switch>
+        <Match when={query.isPending}>
           <div>
             <PageHeader icon="layer-group" title={t('nav.queues')} summary={t('summaries.queues')} />
-            <RefreshError when={query.isError} />
+            <SkeletonTable rows={8} cols={5} />
+          </div>
+        </Match>
+        {/* Gate on the payload, not isError: a failed background poll flips isError
+            while the last good payload is still cached. RefreshError says so inline. */}
+        <Match when={!query.data}>
+          <div class="empty-state" style={{ color: 'var(--danger)' }}>{t('common.error')}</div>
+        </Match>
+        <Match when={query.data}>
+          {(_data) => (
+            <div>
+              <PageHeader icon="layer-group" title={t('nav.queues')} summary={t('summaries.queues')} />
+              <RefreshError when={query.isError} />
 
-            <Show when={sorted().length > 0} fallback={<div class="empty-state">{t('common.empty')}</div>}>
-              <div class="table-wrapper">
-                <table>
-                  <thead>
-                    <tr>
-                      <SortableTh label={t('table.name')} sortKey="name" sort={sort()} onSort={toggle} />
-                      <SortableTh label={t('table.size')} sortKey="size" sort={sort()} onSort={toggle} />
-                      <SortableTh label={t('table.latency')} sortKey="latency" sort={sort()} onSort={toggle} />
-                      <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={toggle} />
-                      <Show when={!readOnly()}>
-                        <th class="row-action" />
-                      </Show>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={sorted()}>
-                      {(q) => (
-                        <tr class="row-clickable" {...activatable(() => setSelectedQueue(q.name))}>
-                          <td style={{ 'font-weight': 500 }}>{q.name}</td>
-                          <td>{formatNumber(q.size)}</td>
-                          <td title={`${q.latency.toFixed(3)}s`}>{formatDuration(q.latency)}</td>
-                          <td>
-                            <Show when={q.paused} fallback={<span class="badge badge-success">{t('dashboard.active')}</span>}>
-                              <span class="badge badge-warning">{t('dashboard.paused')}</span>
-                            </Show>
-                            <Show when={q.consumers === 0 && q.size > 0}>
-                              <span class="badge badge-error ml-1" title={t('queues.no_consumer_hint')}>
-                                {t('queues.no_consumer')}
-                              </span>
-                            </Show>
-                          </td>
-                          <Show when={!readOnly()}>
-                            <td class="row-action" onClick={(e) => e.stopPropagation()}>
-                              <div style={{ display: 'flex', gap: '0.4rem', 'justify-content': 'flex-end' }}>
-                                <Tooltip tip={q.paused ? t('actions.unpause_hint') : t('actions.pause_hint')}>
-                                  <button
-                                    class="btn btn-sm"
-                                    disabled={pauseQueue.isPending}
-                                    onClick={() => pauseQueue.mutate({ name: q.name, paused: q.paused })}
-                                  >
-                                    {q.paused ? t('actions.unpause') : t('actions.pause')}
-                                  </button>
-                                </Tooltip>
-                                <button
-                                  class="btn btn-sm btn-danger"
-                                  disabled={clearQueue.isPending}
-                                  onClick={() => {
-                                    if (window.confirm(t('actions.confirm_clear_queue', { name: q.name }))) clearQueue.mutate(q.name);
-                                  }}
-                                >
-                                  {t('actions.clear')}
-                                </button>
-                              </div>
+              <Show when={sorted().length > 0} fallback={<div class="empty-state">{t('common.empty')}</div>}>
+                <div class="table-wrapper">
+                  {/* Rows keyed by queue name: a waiting queue's latency changes on
+                      every poll, and keying on the row object would remount it,
+                      dropping focus from its buttons. */}
+                  <table>
+                    <thead>
+                      <tr>
+                        <SortableTh label={t('table.name')} sortKey="name" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.size')} sortKey="size" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.latency')} sortKey="latency" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.trend')} sortKey="trend" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={toggle} />
+                        <Show when={!readOnly()}>
+                          <ActionsTh />
+                        </Show>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={sorted().map((row) => row.name)}>
+                        {(name) => {
+                          const q = latest(() => byName().get(name));
+                          return (
+                          <tr class="row-clickable" {...activatable(() => setSelectedQueue(name))}>
+                            <td style={{ 'font-weight': 500 }}>{name}</td>
+                            <td>{formatNumber(q().size)}</td>
+                            <td title={`${q().latency.toFixed(3)}s`}>{formatDuration(q().latency)}</td>
+                            <td><TrendCell trend={q().trend} /></td>
+                            <td>
+                              <Show when={q().paused} fallback={<span class="badge badge-success">{t('dashboard.active')}</span>}>
+                                <span class="badge badge-warning">{t('dashboard.paused')}</span>
+                              </Show>
+                              <Show when={q().consumers === 0 && q().size > 0}>
+                                <span class="badge badge-error ml-1" title={t('queues.no_consumer_hint')}>
+                                  {t('queues.no_consumer')}
+                                </span>
+                              </Show>
                             </td>
-                          </Show>
-                        </tr>
-                      )}
+                            <Show when={!readOnly()}>
+                              <td class="row-action" onClick={(e) => e.stopPropagation()}>
+                                <div style={{ display: 'flex', gap: '0.4rem', 'justify-content': 'flex-end' }}>
+                                  <Tooltip tip={q().paused ? t('actions.unpause_hint') : t('actions.pause_hint')}>
+                                    <button
+                                      class="btn btn-sm"
+                                      disabled={pauseQueue.isPending}
+                                      onClick={() => pauseQueue.mutate({ name, paused: q().paused })}
+                                    >
+                                      {q().paused ? t('actions.unpause') : t('actions.pause')}
+                                    </button>
+                                  </Tooltip>
+                                  <button
+                                    class="btn btn-sm btn-danger"
+                                    disabled={clearQueue.isPending}
+                                    onClick={() => {
+                                      if (window.confirm(t('actions.confirm_clear_queue', { name }))) clearQueue.mutate(name);
+                                    }}
+                                  >
+                                    {t('actions.clear')}
+                                  </button>
+                                </div>
+                              </td>
+                            </Show>
+                          </tr>
+                        );
+                      }}
                     </For>
                   </tbody>
                 </table>

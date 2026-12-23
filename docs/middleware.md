@@ -35,9 +35,10 @@ class MyClientMiddleware
 end
 ```
 
-- `job_class` — the job class **name as a String**. `Wurk::JobUtil` stringifies
-  it (`normalized['class'] = job_class.to_s`) before the chain runs, so don't
-  expect a Class object.
+- `job_class` — the job class **as the caller gave it**, as in Sidekiq: a Class
+  from `perform_async`, a String from `Sidekiq::Client.push('class' => 'MyJob', …)`
+  and when a scheduled job moves to its queue. When you need the name, use
+  `job['class']`, which is always a String.
 - `job` — the normalized job hash, string keys, mutable. Anything you write
   here is what lands in Redis.
 - `queue` — the queue name String (already stringified and validated
@@ -48,7 +49,7 @@ end
 does:
 
 ```ruby
-payload = invoke_chain(normed)
+payload = invoke_chain(item['class'], normed) { normed }
 return nil unless payload
 ```
 
@@ -261,9 +262,12 @@ Every method is available on both chains:
 middleware works:
 
 ```ruby
-chain.add MyMiddleware, threshold: 500
-# → MyMiddleware.new(threshold: 500) per job
+chain.add MyMiddleware, { threshold: 500 }
+# → MyMiddleware.new({ threshold: 500 }) per job
 ```
+
+The Hash arrives as one positional argument, as in Sidekiq. Take it as
+`def initialize(options)`: with keyword arguments every job raises `ArgumentError`.
 
 **Ordering:** entry 0 is outermost. `add` appends (unless the class declares
 an `outer_of` anchor — see below), so a later `add` sits *inside* an earlier
@@ -359,8 +363,8 @@ composition with retries:
 class QueueLatencyGuard
   include Wurk::Middleware::ServerMiddleware
 
-  def initialize(max_seconds: 300)
-    @max_seconds = max_seconds
+  def initialize(options = {})
+    @max_seconds = options.fetch(:max_seconds, 300)
   end
 
   def call(_job_instance, job, queue)
@@ -378,7 +382,7 @@ end
 
 Sidekiq.configure_server do |config|
   config.server_middleware do |chain|
-    chain.add QueueLatencyGuard, max_seconds: 600
+    chain.add QueueLatencyGuard, { max_seconds: 600 }
   end
 end
 ```
@@ -414,21 +418,25 @@ promoted, so an unconditional write would clobber the original value.
 
 On a default boot the chains look like this (outermost first):
 
-**Client:** `Wurk::Batch::ClientMiddleware`
+**Client:** `Wurk::Collapse::ClientMiddleware` → `Wurk::Batch::ClientMiddleware`
 
 **Server:** `Wurk::Middleware::InterruptHandler` → `Wurk::Batch::ServerMiddleware`
 → `Wurk::Middleware::Expiry` → `Wurk::Limiter::ServerMiddleware`
-→ `Wurk::Metrics::Statsd` → `Wurk::Metrics::History`
+→ `Wurk::Middleware::Timeout` → `Wurk::Metrics::Statsd` → `Wurk::Metrics::History`
+→ `Wurk::Middleware::Status`
 
 | Middleware | Chain | Default | Enable / disable |
 |---|---|---|---|
 | `Wurk::Middleware::InterruptHandler` | server | **on** (prepended at load) | `chain.remove Wurk::Middleware::InterruptHandler` |
+| `Wurk::Collapse::ClientMiddleware` | client | **on** (prepended at load) | no-op unless the job sets `collapse` |
 | `Wurk::Batch::ClientMiddleware` | client | **on** (prepended at load) | no-op without a `bid`; `chain.remove` to strip |
 | `Wurk::Batch::ServerMiddleware` | server | **on** | no-op without a `bid` |
 | `Wurk::Middleware::Expiry` | server | **on** | no-op unless the job carries `expiry` |
 | `Wurk::Limiter::ServerMiddleware` | server | **on** | only acts on `Wurk::Limiter` errors |
+| `Wurk::Middleware::Timeout` | server | **on** | no-op unless the job sets `timeout` or `deadline` |
 | `Wurk::Metrics::Statsd` | server | **on** | no-op unless `config.dogstatsd` is set |
 | `Wurk::Metrics::History` | server | **on** | `chain.remove Wurk::Metrics::History` |
+| `Wurk::Middleware::Status` | server | **on** | no-op unless the job sets `track: true` |
 | `Wurk::Encryption::Client/ServerMiddleware` | both | off | registered by `Wurk::Encryption.enable(active_version:) { … }`; acts only on `encrypt: true` jobs |
 | `Wurk::Unique::Client/ServerMiddleware` | both | off | registered by `Wurk::Unique.enable!` (`Sidekiq::Enterprise.unique!`); acts only on `unique_for:` jobs |
 | `Wurk::Middleware::I18n::Client/Server` | both | off | `require "wurk/middleware/i18n"` |
@@ -601,7 +609,7 @@ takes each recovered job off the private list and bumps
 `super_fetch:recovered:<jid>` (written with `SET … EX`, a 72h TTL — wire-compatible
 with Sidekiq Pro's tooling). Recoveries up to `RECOVERY_THRESHOLD` (3) go back onto
 the public queue; the next one (the 4th orphaning, as in Sidekiq Pro) goes straight
-into the dead set and never reaches the queue. Once the script returns,
+into the dead set, or is discarded if it sets `dead: false`, and never reaches the queue. Once the script returns,
 `recovered!` does the notifying: on a kill, `jobs.poison` is emitted, death
 handlers fire with a `PoisonPill::Poisoned` error, and `on_poison` callbacks fire.
 It returns `:poison` or `:recovered`.

@@ -1,0 +1,11 @@
+# frozen_string_literal: true
+
+# Overlay Gemfile for the pinned checkout (see PIN).
+
+source 'https://rubygems.org'
+
+gemspec path: ENV.fetch('ECOSYSTEM_CHECKOUT')
+
+wurk_root = File.expand_path('../../..', __dir__)
+gem 'sidekiq', path: File.join(wurk_root, 'ecosystem/sidekiq-shim')
+gem 'wurk', path: wurk_root

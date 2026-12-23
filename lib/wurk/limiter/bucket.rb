@@ -3,8 +3,8 @@
 module Wurk
   module Limiter
     # Cardinal-boundary counter. Reset at the top of the unit (00:00 of
-    # minute/hour/day). On exhaustion sleep until next boundary, retry,
-    # OverLimit if that exceeds wait_timeout.
+    # minute/hour/day). On exhaustion sleep until next boundary and retry;
+    # OverLimit at once if that exceeds wait_timeout.
     class Bucket < Base
       def type = :bucket
 
@@ -16,27 +16,32 @@ module Wurk
       end
 
       def size
-        Wurk::Limiter.redis { |c| (c.call('GET', epoch_key) || '0').to_i }
+        count_now.first
       end
 
       # used = this period's count; limit = count; reset_at = the next
       # cardinal boundary, when the counter rolls back to zero (#16).
       def status
-        build_status(used: size, limit: @options[:count], reset_at: next_boundary)
+        used, epoch = count_now
+        build_status(used: used, limit: @options[:count], reset_at: (epoch + 1).to_f * interval_seconds)
       end
 
       def within_limit(used: 1, &block) # rubocop:disable Metrics/AbcSize
         raise ArgumentError, 'block required' unless block
 
-        deadline = ::Time.now.to_f + @options[:wait_timeout]
+        register_if_due
+        deadline = monotime + @options[:wait_timeout]
         loop do
           ok, _current, secs_to_next = acquire(used)
           return block.call if ok.to_i == 1
 
-          remaining = deadline - ::Time.now.to_f
-          raise OverLimit, self if remaining <= 0
+          # Nothing frees up before the boundary, so a caller whose deadline comes
+          # first (or whose charge no boundary has room for) would only park its
+          # thread for `wait_timeout` to hear the same answer.
+          remaining = deadline - monotime
+          raise OverLimit, self if secs_to_next > remaining || used > @options[:count]
 
-          sleep [0.05, secs_to_next.to_f].max.clamp(0.0, remaining)
+          sleep [0.05, secs_to_next].max.clamp(0.0, remaining)
         end
       end
 
@@ -46,26 +51,30 @@ module Wurk
         # Bucket keys are per-epoch and self-expiring; reset wipes the
         # current epoch, the only one a caller could care about. Older
         # epochs already EXPIRE'd.
-        epoch = ::Time.now.to_i / interval_seconds
-        ["lmtr-b:#{@name}:#{epoch}"]
+        [epoch_key(Wurk::Limiter.redis { |c| epoch_at(c.call('TIME')) })]
       end
 
       private
 
-      def epoch_index
-        ::Time.now.to_i / interval_seconds
+      # The epoch Redis is in, never the host: only that one's counter is in use.
+      def epoch_at(time)
+        time.first.to_i / interval_seconds
       end
 
-      def epoch_key
-        "lmtr-b:#{@name}:#{epoch_index}"
+      def epoch_key(epoch)
+        "lmtr-b:#{@name}:#{epoch}"
       end
 
-      def next_boundary
-        (epoch_index + 1).to_f * interval_seconds
+      # This epoch's count, and the epoch.
+      def count_now
+        Wurk::Limiter.redis do |c|
+          epoch = epoch_at(c.call('TIME'))
+          [c.call('GET', epoch_key(epoch)).to_i, epoch]
+        end
       end
 
       def interval_seconds
-        @interval_seconds ||= Limiter.interval_seconds(@options[:interval], allow_integer: false)
+        Limiter.interval_seconds(@options[:interval], allow_integer: false)
       end
 
       def acquire(used)

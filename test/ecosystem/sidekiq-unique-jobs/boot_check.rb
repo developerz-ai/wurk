@@ -36,6 +36,10 @@ BootCheck.drive(__FILE__, 'sidekiq-unique-jobs') do
   first = BootCheckUniqueJob.perform_async(run) unless BootCheck.rows.any?
   next false unless first.nil? && BootCheck.rows.any? { |row| row['run'] == run }
 
+  # The run is recorded inside `perform`, before the server middleware unlocks. Only a
+  # finished mode forgets its run: the next poll would look for one that never comes.
+  next false unless SidekiqUniqueJobs::Digests.new.entries(pattern: '*').empty?
+
   @run_args = nil
-  SidekiqUniqueJobs::Digests.new.entries(pattern: '*').empty?
+  true
 end

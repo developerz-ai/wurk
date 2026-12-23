@@ -1,0 +1,24 @@
+name: Question
+description: How do I do something with Wurk, or why does it behave this way?
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [docs](https://github.com/developerz-ai/wurk/tree/main/docs) and the
+        [migration guide](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-sidekiq.md)
+        answer most questions. If they didn't answer yours, ask here: that is worth knowing too.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What are you trying to do, and what have you tried?
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Wurk / Ruby / Redis / Rails versions
+      placeholder: "wurk 1.25.1, ruby 3.4.1, redis 7.4, rails 8.0"
+    validations:
+      required: false

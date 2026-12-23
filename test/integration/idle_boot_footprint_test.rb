@@ -39,12 +39,13 @@ class IdleBootFootprintTest < Wurk::Test::UnitCase
     super
     @ns = "idlefp-#{::Process.pid}-#{object_id}"
     @threads_key = "#{@ns}:threads"
+    @swarm_files_key = "#{@ns}:swarm-files"
     @boot_file = ::File.join(::Dir.tmpdir, "#{@ns}-boot.rb")
     @observer = RedisClient.config(url: Wurk::Test.redis_url).new_client
   end
 
   def teardown
-    @observer&.call('DEL', @threads_key)
+    @observer&.call('DEL', @threads_key, @swarm_files_key)
     @observer&.close
     ::FileUtils.rm_f(@boot_file)
   ensure
@@ -58,6 +59,8 @@ class IdleBootFootprintTest < Wurk::Test::UnitCase
       threads = wait_for_settled_threads
 
       assert_equal IDLE_THREADS, threads, 'idle worker threads by name'
+      # One process forks nothing, so the supervisor and its parts stay unloaded.
+      assert_equal '', @observer.call('GET', @swarm_files_key), 'swarm files loaded by a single-process worker'
 
       conns = wait_for_parked_fetch_connections
       fetch = conns.count { |c| parked?(c) }
@@ -106,6 +109,8 @@ class IdleBootFootprintTest < Wurk::Test::UnitCase
             c = RedisClient.config(url: url).new_client
             loop do
               names = (Thread.list - [Thread.current]).map { |t| t == Thread.main ? 'main' : t.name.to_s }
+              swarm_files = $LOADED_FEATURES.grep(%r{/lib/wurk/swarm[./]}).map { |f| File.basename(f) }
+              c.call('SET', #{@swarm_files_key.inspect}, swarm_files.join(','), 'EX', 60)
               c.call('SET', #{@threads_key.inspect}, names.sort.join(','), 'EX', 60)
               sleep 0.2
             rescue StandardError

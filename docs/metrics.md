@@ -17,6 +17,17 @@ Every one of these is exposed under its `Sidekiq::*` name too —
 so an existing Sidekiq or Sidekiq Pro/Ent initializer keeps working on the
 one-line gem swap.
 
+**Which one to point your monitoring at:**
+
+| You want | Use |
+|---|---|
+| Prometheus or Grafana | Scrape `GET /metrics` on the [health listener](#7-exporting-to-an-external-system) (`WURK_HEALTH_PORT=7433`) |
+| Datadog, or a StatsD exporter | `config.dogstatsd` |
+| Charts without running anything | The dashboard, which reads the history Wurk keeps in Redis |
+| Queue, job and process state for a script or an autoscaler | The bearer-token [HTTP API](api-http.md) |
+| Traces from enqueue to execution | [OpenTelemetry](telemetry.md) |
+| Errors | [Sentry](sentry.md) |
+
 > **Scope.** This page covers what Wurk records, how to read it, and how to
 > export it. The internal rollup buckets that back the dashboard's throughput
 > and failures charts are documented separately in
@@ -97,6 +108,11 @@ worth knowing before you build on these numbers:
   *jobs* is lost — they ran, and their retry, dead-set, and private-list state is
   in Redis as always ([Reliability](reliability.md)). What is lost is statistics.
   A graceful shutdown loses nothing.
+- **A failed flush never counts twice.** While Redis cannot be reached, the
+  process keeps its counts (the newest 60 minutes of them) and writes them when
+  Redis is back. Once a flush was sent and then failed, because its reply was lost
+  or Redis refused a command (at `maxmemory`, or by an ACL), nobody can tell what
+  landed: that window is not sent again, and the error handlers get the error.
 
 This is the trade stock Sidekiq already makes — it flushes process stats on its
 10-second heartbeat and writes nothing per job — and these counters were already
@@ -247,7 +263,7 @@ third-party dashboards built for Sidekiq Pro work unchanged).
 | `sidekiq.jobs.enqueued` | counter | `worker:`, `queue:` | client push, after middleware and Redis both succeed |
 | `sidekiq.jobs.retried` | counter | `worker:`, `queue:` | a retry is scheduled |
 | `sidekiq.jobs.expired` | counter | `class:<class>` | expiry middleware drops a stale job |
-| `sidekiq.jobs.rate_limited` | counter | `worker:<class>` | limiter reschedules an over-limit job |
+| `sidekiq.jobs.rate_limited` | counter | `worker:<class>` | an over-limit job used up its reschedules and went to the dead set; a reschedule sends nothing |
 | `sidekiq.jobs.encryption_error` | counter | `worker:<class>` | a payload fails to decrypt and is sent to dead |
 | `sidekiq.jobs.poison` | counter | `class:`, `queue:` | poison-pill detector kills a repeatedly-crashing job |
 | `sidekiq.jobs.recovered.fetch` | counter | `class:`, `queue:` | a job is recovered from a dead process's private list |
@@ -256,14 +272,15 @@ third-party dashboards built for Sidekiq Pro work unchanged).
 | `sidekiq.batch.created` | counter | — | a batch's first flush |
 | `sidekiq.batch.duration_dist` | distribution | — | batch success — seconds from creation |
 | `sidekiq.busy` | gauge | `process:<identity>` | every heartbeat — this process's in-flight jobs |
-| `sidekiq.queue.size` | gauge | `queue:<q>`, `process:<identity>` | every heartbeat — per-queue `LLEN` |
+| `sidekiq.queue.size` | gauge | `queue:<q>`, `process:<identity>` | every heartbeat of the leader — `LLEN` of every queue in the cluster |
 
 Notes:
 
-- `sidekiq.queue.size` and `sidekiq.busy` are emitted by **every** process, tagged
-  with `process:`. Aggregate with `max` (not `sum`) across the process tag for
-  `queue.size`, or you multiply the depth by your process count. `busy` is
-  per-process and sums correctly.
+- `sidekiq.busy` is emitted by **every** process and sums correctly across the
+  `process:` tag. `sidekiq.queue.size` is emitted by the **leader** only, for every
+  queue in the cluster, those it does not serve included. Aggregate it with `max`
+  (not `sum`) across the process tag: when the leader changes, the old leader's
+  last value can overlap the new one's.
 - Tag key naming is inconsistent by design — it follows each call site's
   history. `worker:` on the job-lifecycle metrics, `class:` on `jobs.expired`,
   `jobs.poison`, and `jobs.recovered.fetch`.
@@ -421,7 +438,7 @@ chart. All paths are relative to your engine mount (`/wurk/api/…` for a
 | `GET /api/metrics` | `minutes` (1–43200, default 60; >480 served from the 10-minute buckets) **or** `hours` (1–720, default 24), `substr` prefix filter on class name; past 30 days answers `400` |
 | `GET /api/metrics/:klass` | `minutes` (1–43200, default 60) **or** `hours` (1–720, default 24) |
 | `GET /api/history/:bucket` | `:bucket` and `window` — contract and response shape in [Metrics history § API](metrics-history.md#api) |
-| `GET /api/queue-history/:bucket` | same, plus `queue=<name>` to narrow to one queue |
+| `GET /api/queue-history/:bucket` | same, plus `queue=<name>` to narrow to one queue. `queues` names at most 25; `totals` is the depth of all of them per bucket, left out when a queue is named |
 | `GET /api/history/snapshots` | `limit` (1–10000, default 1000) |
 
 An unknown bucket, a non-positive window, or a too-wide `minutes`/`hours`
@@ -457,14 +474,14 @@ Alongside the families listed in [deployment](deployment.md), the health listene
 | `wurk_queue_consumers{queue=}` | Live processes subscribed to the queue, quiet ones included | `max`; alert on `== 0` while `wurk_queue_size > 0` |
 | `wurk_leader` | 1 when this pod's process group holds the leader lease | `sum` should be 1 |
 | `wurk_fetch_errors_total` | Fetch-loop errors in the process serving the scrape | `rate`; a sample of one child under a swarm |
-| `wurk_reaper_reclaimed_total` | Orphaned jobs this process reclaimed | `rate`; a sample of one child under a swarm |
-| `wurk_jobs_reclaimed_total{source=}` | The same reclaims split by who found them: `reaper` (the periodic sweep) or `self` (a live process returning a payload it lost track of) | `rate`; a sample of one child |
-| `wurk_poison_kills_total` | Jobs sent to the dead set for being orphaned past the poison-pill cap | `increase > 0` is worth a look |
+| `wurk_reaper_reclaimed_total` | Orphaned jobs this process reclaimed. Under a swarm, a second series with `source="swarm"` counts those the parent returned from children that died | `sum` of `rate`; the parent's count and a sample of one child under a swarm |
+| `wurk_jobs_reclaimed_total{source=}` | The same reclaims split by who found them: `reaper` (the periodic sweep) or `self` (a live process returning a payload it lost track of). `swarm` is what the swarm parent returned from children that died | `rate`; the parent's count and a sample of one child |
+| `wurk_poison_kills_total` | Jobs killed for being orphaned past the poison-pill cap (to the dead set, or discarded with `dead: false`). The swarm parent's own have `source="swarm"` | `increase > 0` is worth a look |
 | `wurk_jobs_dead_total{queue=,class=}` | Best-effort count of jobs Wurk moved to the dead set (a stock Sidekiq process in a mixed fleet writes none; a count that fails is reported to the error handlers, except from the schedule-promote script, and may be lost: an error can also mean the increment landed and only its reply was lost), cluster-wide, from the `stat:deaths` hash: retries exhausted, `:kill`, a kill from the API or dashboard, poison pills, payloads that cannot run. `class` is the wrapped class for ActiveJob; a payload that names neither reads `unknown`. Past 500 distinct pairs, new ones count under `queue="other",class="other"`. A kill written past `maxmemory` is not counted | cluster value, `max`; alert on `max by (queue, class) (increase(…[1h]))`, as the example `PrometheusRule` does; `increase` never counts a series' first sample, and a burst split by a pod rollout is seen in parts. Use it, not `wurk_dead_size`, to count deaths: the dead set is capped at `dead_max_jobs`, and once full its size stops moving |
 | `wurk_leader_acquired_total` | Times the process serving the scrape became leader | `changes`/`increase`; a flapping leader shows here |
-| `wurk_cron_enqueue_outcomes_total{scheduler=,outcome=}` | Native cron push outcomes by `outcome` (`accepted`, `refused`, or `unknown_class`) | Process counter. Acceptance includes reliable-push buffering and can precede a bookkeeping error |
-| `wurk_cron_errors_total{scheduler=,phase=}` | Native cron errors by `phase` (`push` or `bookkeeping`) | Process counter. A push exception can have an ambiguous result |
-| `wurk_cron_missed_grace_total{scheduler=}` | Recently expired unclaimed occurrences observed by a native cron poller | Process counter. Only repeats of the last observed missed slot per entry are suppressed; clock rollback after a newer miss or a failover can count a slot again |
+| `wurk_cron_enqueue_outcomes_total{scheduler=,outcome=}` | Cron push outcomes by `outcome` (`accepted`, `refused`, or `unknown_class`). `scheduler` is `periodic` (`config.periodic`) or `sidekiq_cron` (native `Sidekiq::Cron`) | Process counter. Acceptance includes reliable-push buffering and can precede a bookkeeping error |
+| `wurk_cron_errors_total{scheduler=,phase=}` | Cron errors by `scheduler` and `phase` (`push` or `bookkeeping`; `periodic` counts only `push`) | Process counter. A push exception can have an ambiguous result |
+| `wurk_cron_missed_grace_total{scheduler=}` | Missed occurrences observed by a cron poller | Process counter. `periodic` counts one per late tick of a loop, however many occurrences it passed over (the log line has the number). `sidekiq_cron`: only repeats of the last observed missed slot per entry are suppressed; clock rollback after a newer miss or a failover can count a slot again |
 | `wurk_scheduler_promoted_total{set=}` | Jobs this process promoted from `retry` / `schedule` | `rate`; a sample of one child |
 | `wurk_scheduler_lag_seconds{set=}` | How far past due the earliest `retry` / `schedule` member is; 0 when nothing is due | cluster value, `max`; alert when it keeps growing |
 | `wurk_client_buffer_dropped_total` | Jobs `reliable_push` dropped from its outage buffer (cap reached) | `increase > 0` means lost jobs |
@@ -473,7 +490,7 @@ Alongside the families listed in [deployment](deployment.md), the health listene
 | `wurk_process_redis_rtt_seconds{pid=}` | Round trip of the process's last heartbeat write | per process; a rising floor is Redis or network latency |
 | `wurk_process_oldest_job_seconds{pid=}` | Age of the longest-running job in the process; 0 when idle | alert above your longest legitimate job: a wedged processor keeps the heartbeat alive |
 | `wurk_process_pss_bytes{pid=}` | Proportional set size from `/proc/<pid>/smaps_rollup`: shared pages split across the processes sharing them, so it sums to the pod's real footprint (Linux only; absent elsewhere) | per child; compare with `wurk_process_rss_bytes` |
-| `wurk_job_duration_seconds{class=}` | Histogram of successful job run times since the process started, on Sidekiq's 26 histogram buckets. The 20 busiest classes keep their name, the rest are summed as `class="other"` | `histogram_quantile` over `rate(..._bucket)`; a sample of one child |
+| `wurk_job_duration_seconds{class=}` | Histogram of successful job run times since the process started, on Sidekiq's 26 histogram buckets. The first 20 classes the process ran keep their name, the rest are summed as `class="other"` | `histogram_quantile` over `rate(..._bucket)`; a sample of one child |
 | `wurk_swarm_child_restarts_total{reason=}` | Children the swarm parent replaced: `crash` (died on its own), `liveness` (heartbeat stood still, see `swarm_heartbeat_timeout`), `recycle` (over `memory_limit_mb`), `rolling` (USR1) | `increase`; the parent's own count, so it survives the child serving the scrape. Swarm only |
 | `wurk_swarm_crash_streak` | Longest run of young crashes across the swarm's slots; 0 when none is crashing | `> 0` for minutes is a crash loop. Swarm only |
 

@@ -2,42 +2,37 @@
 
 ## Install
 
-```ruby
-# Gemfile
-gem "wurk"
-```
+You need Ruby 3.2 or newer and a running Redis 7.0 or newer. Wurk connects to `redis://localhost:6379/0` unless `REDIS_URL` says otherwise.
 
 ```sh
-bundle install
+bundle add wurk
 ```
 
-That's it — `Sidekiq::Worker`, `Sidekiq::Job`, `Sidekiq::Batch`, `Sidekiq::Limiter`, `Sidekiq.configure_server`, and friends all resolve to Wurk. If you're coming from Sidekiq, see **[[Migrating from Sidekiq]]** for the one-line swap.
+`Sidekiq::Worker`, `Sidekiq::Job`, `Sidekiq::Batch`, `Sidekiq::Limiter`, `Sidekiq.configure_server`, and friends all resolve to Wurk. If you're coming from Sidekiq, see **[[Migrating from Sidekiq]]** for the one-line swap.
 
 ## Your first job
 
 ```ruby
-class HardWorker
+# app/jobs/greet_job.rb
+class GreetJob
   include Sidekiq::Job
 
-  def perform(name, count)
-    # ...do the work...
+  def perform(name)
+    logger.info "Hello, #{name}!"
   end
 end
-
-HardWorker.perform_async("bob", 5)        # enqueue now
-HardWorker.perform_in(5.minutes, "bob", 5) # enqueue later
-HardWorker.perform_at(1.hour.from_now, "bob", 5)
 ```
+
+```sh
+bin/rails server                                        # the web server and the workers
+bin/rails runner 'GreetJob.perform_async("world")'      # in a second terminal
+```
+
+`Hello, world!` shows up in the server's output. `GreetJob.perform_in(5.minutes, "later")` and `perform_at(1.hour.from_now, "later")` run it later.
 
 ## Run the workers
 
-Standalone:
-
-```sh
-bundle exec wurk
-```
-
-Or, in a Rails app, the engine's railtie boots the swarm automatically after initialization (skip it with `WURK_DISABLED=1`, e.g. in the web process).
+In development the workers start with `bin/rails server`. In production run them as their own process, `bundle exec wurkswarm` (or `bundle exec wurk` for a single process), and set `WURK_DISABLED=1` on the web process. Without Rails, point the runner at a file that loads your jobs: `bundle exec wurk -r ./app.rb`. See **[[Running and Deployment]]**.
 
 ## Mount the dashboard
 
@@ -53,8 +48,8 @@ The precompiled SPA ships inside the gem — consumers never run Node. See **[[T
 ```ruby
 # config/initializers/wurk.rb
 Wurk.configure_server do |config|
-  config.concurrency = 10
-  config.queues = %w[critical default low]
+  config.queues = %w[critical default low]   # first wins
+  config.concurrency = 5                     # threads per process; keep `pool:` in database.yml at least this high
 end
 ```
 

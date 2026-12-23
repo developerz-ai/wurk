@@ -78,6 +78,77 @@ class LuaFastDeleteTest < Wurk::Test::UnitCase
     loader.remove_method(:__real_eval_cached)
   end
 
+  # Dragonfly 1.39 and 2.2 remove some of the entries `LREM key 100 x` finds and
+  # say so in the reply. With one LREM the rest stayed in the queue as tombstones,
+  # for a worker to fetch, and were counted as removed.
+  def test_a_window_dense_with_matches_leaves_no_tombstone
+    seed(Array.new(400) { |i| payload(i.even? ? 'Victim' : 'Keep', i) })
+    removed = Wurk.redis { |c| Wurk::Lua::FastDelete.delete_by_class(c, @key, 'Victim') }
+
+    assert_equal 200, removed
+    assert_equal (0...400).select(&:odd?), args_left
+  end
+
+  def test_an_lrem_that_removes_too_few_is_repeated_and_bounded_per_call
+    [1, 100].each do |max_removed|
+      seed(Array.new(60) { |i| payload((i % 3).zero? ? 'Keep' : 'Victim', i) })
+      calls = 0
+      one_at_a_time = "redis.call('lrem', key, from_tail and -1 or 1, tombstone)"
+      removed, = with_lrem(one_at_a_time, -> { calls += 1 }) { walk('"class":"Victim"', max_removed: max_removed) }
+
+      assert_equal 40, removed
+      assert_equal (0...60).select { |i| (i % 3).zero? }, args_left
+      assert_operator calls, :<=, 60 / WINDOW * 40, 'each call takes at least one tombstone out'
+      Wurk.redis { |c| c.call('DEL', @key) }
+    end
+  end
+
+  # Nothing would ever clear the tombstones, so the delete must not end as if done.
+  def test_an_lrem_that_removes_nothing_raises
+    seed(Array.new(5) { |i| payload('Victim', i) })
+    error = assert_raises(RedisClient::CommandError) { with_lrem('0') { walk('"class":"Victim"') } }
+
+    assert_match(/LREM left 5 deleted entries of #{@key} in place/, error.message)
+  end
+
+  # Left by a delete that ran before the repeat: at both ends of the list, in the
+  # window being worked on and in ones the walk has yet to reach.
+  def test_tombstones_of_an_earlier_delete_are_cleared_and_not_counted
+    [%w[Victim 5], %w[Nobody 0]].each do |klass, count|
+      seed(with_tombstones(Array.new(40) { |i| payload((i % 8).zero? ? 'Victim' : 'Keep', i) }))
+
+      assert_equal Integer(count), walk("\"class\":\"#{klass}\"").first
+      refute_includes list, Wurk::Lua::FastDelete::TOMBSTONE
+      assert_equal 40 - Integer(count), list.size
+      Wurk.redis { |c| c.call('DEL', @key) }
+    end
+  end
+
+  def test_clear_tombstones_takes_out_nothing_else
+    jobs = Array.new(30) { |i| payload('Keep', i) }
+    seed(with_tombstones(jobs))
+
+    cleared = Wurk.redis { |c| Wurk::Lua::FastDelete.clear_tombstones(c, @key) }
+
+    assert_equal [0, nil], cleared
+    assert_equal jobs, list
+  end
+
+  def test_take_first_removes_one_match_and_leaves_no_tombstone
+    [0, 3, 20, 39].each do |at|
+      jobs = Array.new(40) { |i| payload(i >= at ? 'Victim' : 'Keep', i) }
+      seed(with_tombstones(jobs))
+      taken = Wurk.redis { |c| Wurk::Lua::FastDelete.take_first(c, @key, '"class":"Victim"', window: WINDOW) }
+
+      assert_equal jobs[at], taken
+      left = list
+
+      assert_equal jobs - [taken], left - [Wurk::Lua::FastDelete::TOMBSTONE]
+      assert_equal 0, left.first(at).count(Wurk::Lua::FastDelete::TOMBSTONE), "none before the match at #{at}"
+      Wurk.redis { |c| c.call('DEL', @key) }
+    end
+  end
+
   # The overview's risk for this row: windows must stay correct under live
   # traffic. A consumer pops from the tail and a producer pushes at the head
   # while the walk runs; nothing that did not match may be removed, and every
@@ -89,9 +160,12 @@ class LuaFastDeleteTest < Wurk::Test::UnitCase
     pushed = []
     stop = false
     consumer = Thread.new { Wurk.redis { |c| popped << c.call('RPOP', @key) until stop } }
+    # Bounded: each call moves the walk 7 entries on, so a producer that gets more
+    # than 7 pushes in per call (a loaded box, slow scripts) would keep it from
+    # ever reaching the end.
     producer = Thread.new do
       Wurk.redis do |c|
-        until stop
+        until stop || pushed.size >= 3000
           pushed << payload('Keep', 10_000 + pushed.size)
           c.call('LPUSH', @key, pushed.last)
         end
@@ -119,6 +193,30 @@ class LuaFastDeleteTest < Wurk::Test::UnitCase
 
   def walk(needle, max_removed: Wurk::Lua::FastDelete::MAX_REMOVED_PER_CALL)
     Wurk.redis { |c| Wurk::Lua::FastDelete.call(c, @key, needle, window: WINDOW, max_removed: max_removed) }
+  end
+
+  # Runs the block with `lua` in place of the script's LREM, and `on_call` after
+  # each call.
+  def with_lrem(lua, on_call = nil)
+    source = Wurk::Lua::SCRIPTS.fetch(:fast_delete_window)
+                               .sub("redis.call('lrem', key, from_tail and -left or left, tombstone)", lua)
+
+    assert_includes source, "local gone = #{lua}\n"
+    loader = Wurk::Lua::Loader.singleton_class
+    loader.alias_method(:__real_eval_cached, :eval_cached)
+    loader.define_method(:eval_cached) do |conn, _name, keys:, argv:|
+      conn.call('EVAL', source, keys.size, *keys, *argv).tap { on_call&.call }
+    end
+    yield
+  ensure
+    loader.alias_method(:eval_cached, :__real_eval_cached)
+    loader.remove_method(:__real_eval_cached)
+  end
+
+  # `jobs` with tombstones at both ends and after every ninth job.
+  def with_tombstones(jobs)
+    tombstone = Wurk::Lua::FastDelete::TOMBSTONE
+    [tombstone, *jobs.each_slice(9).flat_map { |slice| [*slice, tombstone] }, tombstone]
   end
 
   def seed(payloads)

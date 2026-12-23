@@ -64,8 +64,8 @@ before/after `bin/bench-compare` table, or the test that failed before the fix. 
 get a line in `docs/changelog/unreleased.md`.
 
 Never bump `lib/wurk/version.rb` here: the `release-due` checkup decides releases. A breaking change
-(`escalate.ask_before_acting: [breaking_change]`) is never merged by this lane: open the PR or the
-issue, explain the trade-off and leave it for the owner.
+is never merged by this lane (`CLAUDE.md`, "Never"): open the PR or the issue, explain the
+trade-off and leave it for the owner.
 
 Before opening anything, check that no open PR or issue already covers it. If nothing is worth
 changing this pass, do nothing: no empty PRs, no churn.

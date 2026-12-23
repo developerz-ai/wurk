@@ -142,7 +142,7 @@ module Wurk
           Wurk::Lua::Loader.eval_cached(
             conn,
             :batch_ack_failed,
-            keys: ["b-#{bid}", "b-#{bid}-failed"],
+            keys: ["b-#{bid}", "b-#{bid}-failed", "b-#{bid}-jids"],
             argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
           )
         end

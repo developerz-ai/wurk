@@ -103,13 +103,13 @@ class HealthProbeTest < Wurk::Test::UnitCase
     assert_equal 60, cli.instance_variable_get(:@health_options)[:health_max_job_age]
   end
 
-  def test_help_lists_health_but_not_the_hidden_api_command
+  def test_help_lists_the_health_and_api_commands
     cli = Wurk::CLI.instance.class.allocate
     cli.send(:initialize)
     help = cli.send(:option_parser, {}).help
 
     assert_match(/^\s+health\s/, help)
-    refute_match(/^\s+api\s/, help)
+    assert_match(/^\s+api\s/, help)
   end
 
   # A kubelet gives a probe a few seconds. Riding the pool's retries took 4s on a

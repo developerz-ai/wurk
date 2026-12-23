@@ -43,10 +43,6 @@
     "docs": "Documentação",
     "active": "Ativo",
     "vs_last_hour": "vs última hora",
-    "stable_threshold": "Limite estável",
-    "above_threshold": "Acima do limite",
-    "system_idle": "Sistema ocioso",
-    "processing": "Processando",
     "performance_insight": "Análise de desempenho",
     "perf_subtitle": "Jobs processados vs. falhos em {range}",
     "no_history": "Ainda sem histórico — o gráfico se preenche conforme os jobs são executados.",
@@ -54,7 +50,10 @@
     "range_24h_desc": "as últimas 24 horas",
     "range_7d_desc": "os últimos 7 dias",
     "range_30d_desc": "os últimos 30 dias",
-    "viewAll": "Ver tudo"
+    "viewAll": "Ver tudo",
+    "expired_hint": "Descartados após expirar",
+    "threads": "{busy} de {total} threads",
+    "in_last_hour": "{n} na última hora"
   },
   "table": {
     "class": "Classe",
@@ -66,7 +65,6 @@
     "failed_at": "Falhou em",
     "scheduled_at": "Agendado em",
     "enqueued_at": "Enfileirado em",
-    "message": "Mensagem",
     "count": "Contagem",
     "status": "Status",
     "total": "Total",
@@ -90,7 +88,9 @@
     "elapsed": "Decorrido",
     "schedule": "Agendamento",
     "select_all": "Selecionar tudo",
-    "select_row": "Selecionar job"
+    "select_row": "Selecionar job",
+    "actions": "Ações",
+    "trend": "Tendência"
   },
   "summaries": {
     "queues": "Filas ativas com sua profundidade e latência — clique em uma fila para inspecionar seus jobs.",
@@ -160,7 +160,9 @@
     "error": "Erro",
     "backtrace": "Backtrace",
     "backtrace_loading": "Carregando backtrace…",
-    "backtrace_unavailable": "Backtrace indisponível: o job não está mais neste conjunto."
+    "backtrace_unavailable": "Backtrace indisponível: o job não está mais neste conjunto.",
+    "first_failed": "Primeira falha",
+    "last_retry": "Última tentativa"
   },
   "search": {
     "emptyTitle": "Buscar um job",
@@ -214,7 +216,13 @@
     "matching": "{n} correspondem ao filtro",
     "matching_suffix": "correspondentes",
     "scope_matching": "os {n} job(s) que correspondem ao filtro, em todas as páginas",
-    "sweeping": "{n} processados…"
+    "sweeping": "{n} processados…",
+    "confirm_quiet_all": "Silenciar todos os processos? Eles param de buscar jobs, e só uma reinicialização faz com que voltem a buscar.",
+    "scope_group": "os {n} job(s) deste grupo de erros",
+    "spread": "Distribuir tentativas",
+    "spread_now": "Todos de uma vez",
+    "spread_over": "Em {time}",
+    "confirm_spread": "Tentar novamente {scope}, distribuídos nos próximos {time}? Os que já vencem antes mantêm o horário."
   },
   "readonly": {
     "banner": "Modo somente leitura"
@@ -229,7 +237,9 @@
     "partial": "{count} aplicados, {failed} com falha. A lista foi atualizada.",
     "crossOrigin": "Recusada como requisição de origem cruzada. Abra o painel com o mesmo esquema, host e porta que o servidor vê (verifique os cabeçalhos Host e X-Forwarded-* do seu proxy).",
     "swept": "{n} job(s) correspondente(s) processado(s).",
-    "swept_partial": "{n} job(s) correspondente(s) processado(s); ainda restam outros. Execute de novo para continuar."
+    "swept_partial": "{n} job(s) correspondente(s) processado(s); ainda restam outros. Execute de novo para continuar.",
+    "spread": "{n} job(s) reagendado(s) nos próximos {time}.",
+    "refused": "{n} recusados: {reason}"
   },
   "common": {
     "loading": "Carregando…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "Filtrar por classe, JID ou argumentos…",
     "matching": "{n} correspondências",
     "close": "Fechar",
-    "filter_placeholder_errors": "Filtrar por classe, JID, erro ou argumentos…"
+    "filter_placeholder_errors": "Filtrar por classe, JID, erro ou argumentos…",
+    "scanned": "Entradas {from}–{to} de {total} pesquisadas.",
+    "scan_next": "Continuar pesquisando",
+    "scan_restart": "Voltar ao início",
+    "none_scanned": "Nenhuma correspondência nas entradas pesquisadas até agora."
   },
   "limiters": {
     "exhausted": "esgotado",
@@ -257,7 +271,11 @@
     "job_count": "{n} jobs",
     "latency_label": "latência",
     "oldest_first": "Mais antigos primeiro",
-    "newest_first": "Mais recentes primeiro"
+    "newest_first": "Mais recentes primeiro",
+    "growing": "+{n}/min",
+    "draining": "−{n}/min · vazia em {time}",
+    "steady": "Estável",
+    "trend_hint": "Variação do tamanho nos últimos {n} minutos"
   },
   "batches": {
     "children": "Filhos",
@@ -301,14 +319,11 @@
     "total_processed": "Total processado",
     "across_all_queues": "em todas as filas",
     "failed_jobs": "Jobs com falha",
-    "total_failures": "total de falhas",
-    "avg_latency": "Latência média",
-    "head_of_line": "head-of-line",
+    "worst_latency": "Maior espera em fila",
     "active_workers": "Workers ativos",
-    "stable": "Estável",
     "no_workers": "Sem workers",
     "throughput_failures": "Throughput e falhas",
-    "throughput_sub": "Jobs processados por intervalo em {range}",
+    "throughput_sub": "Jobs processados e com falha em {range}",
     "no_queue_history": "Ainda sem histórico de filas.",
     "queue_depth": "Profundidade da fila",
     "peak": "pico {n}",
@@ -317,7 +332,13 @@
     "pct_total": "% do total",
     "queue_latency_seconds": "Latência da fila (segundos)",
     "historical_snapshots": "Snapshots históricos",
-    "view_job_detail": "Ver detalhe da classe de job"
+    "view_job_detail": "Ver detalhe da classe de job",
+    "failed_hint": "cada tentativa com falha conta",
+    "queues_empty": "As filas ativas estão vazias",
+    "per_1m": "Jobs por minuto",
+    "per_5m": "Jobs a cada 5 minutos",
+    "per_10m": "Jobs a cada 10 minutos",
+    "per_1h": "Jobs por hora"
   },
   "timezone": {
     "title": "Fuso horário",
@@ -342,5 +363,20 @@
     "foreign": "Processos que não são Wurk estão ativos neste Redis: {names}.",
     "mixed": "Os processos executam versões diferentes do Wurk: {versions}.",
     "embedded": "{n} processo(s) rodam embutidos em um servidor web."
+  },
+  "groups": {
+    "view": "Visualização",
+    "jobs": "Jobs",
+    "errors": "Por erro",
+    "job_classes": "Classes de job",
+    "first_seen": "Visto primeiro",
+    "last_seen": "Visto por último",
+    "show_jobs": "Ver jobs",
+    "no_error": "Nenhum erro registrado",
+    "partial": "As contagens cobrem {n} de {total} entradas até agora.",
+    "continue": "Continuar contando",
+    "folded": "Erros distintos demais para listar: {n} job(s) não aparecem.",
+    "one": "Um grupo de erros",
+    "show_all": "Ver todos os jobs"
   }
 }

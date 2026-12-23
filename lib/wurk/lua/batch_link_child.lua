@@ -33,6 +33,7 @@ end
 
 redis.call('SADD', KEYS[2], ARGV[1])
 redis.call('SADD', KEYS[3], ARGV[1])
-redis.call('EXPIRE', KEYS[2], ARGV[2], 'NX')
-redis.call('EXPIRE', KEYS[3], ARGV[2], 'NX')
+-- As long as the batch itself, see BATCH_PUSH.
+redis.call("expire", KEYS[2], math.max(redis.call("ttl", KEYS[1]), tonumber(ARGV[2])), "NX")
+redis.call("expire", KEYS[3], math.max(redis.call("ttl", KEYS[1]), tonumber(ARGV[2])), "NX")
 return 1

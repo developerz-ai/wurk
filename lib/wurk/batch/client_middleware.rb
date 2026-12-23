@@ -15,6 +15,10 @@ module Wurk
     class ClientMiddleware
       include Wurk::Middleware::ClientMiddleware
 
+      # One instance per chain entry, shared by every push (Middleware::Chain::Entry):
+      # #call keeps its state in locals and writes no ivar.
+      def self.shared_instance? = true
+
       def call(_worker, job, _queue, _redis_pool)
         batch = Thread.current[Batch::THREAD_KEY]
         job['bid'] = batch.bid if batch

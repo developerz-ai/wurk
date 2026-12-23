@@ -127,6 +127,23 @@ class BootChecksTest < Wurk::Test::UnitCase
   end
 
   # Without Redis (`wurk boot-check` with no --redis) the app checks still run.
+  # A walk visits every class the app loaded, so a big app pays for each one.
+  def test_a_boot_walks_the_loaded_classes_once
+    walks = 0
+    original = Wurk::BootChecks.method(:job_classes)
+    Wurk::BootChecks.define_singleton_method(:job_classes) do
+      walks += 1
+      original.call
+    end
+    with_unique(false) { Wurk::BootChecks.run(@config, nil) }
+
+    assert_equal 1, walks
+    assert_includes @out.string, 'set `lock:`'
+    assert_includes @out.string, 'set `unique_for:` or `unique_until:`'
+  ensure
+    Wurk::BootChecks.define_singleton_method(:job_classes, original)
+  end
+
   def test_without_redis_info_only_the_app_checks_run
     Wurk::BootChecks.run(@config, nil)
 

@@ -159,8 +159,16 @@ class ApiAdminTest < Wurk::Test::UnitCase
     refute_nil Wurk::Queue.new(@queue).find_job(jid)
   end
 
-  def test_clear_refuses_an_invalid_queue_name
-    status, _headers, body = post('/v1/queues/a%20b/clear')
+  def test_clear_takes_a_name_with_a_space
+    Wurk::Client.new.push(job.merge('queue' => "#{@queue} b"))
+    status, _headers, body = post("/v1/queues/#{@queue}%20b/clear")
+
+    assert_equal [200, "#{@queue} b"], [status, body['name']]
+    assert_equal 0, Wurk::Queue.new("#{@queue} b").size
+  end
+
+  def test_clear_refuses_a_name_that_is_not_text
+    status, _headers, body = post('/v1/queues/%ff/clear')
 
     assert_equal 400, status
     assert_equal 'invalid_request', body['type']

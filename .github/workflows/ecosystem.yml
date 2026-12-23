@@ -93,9 +93,9 @@ jobs:
     needs: detect
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    # Four harnesses, each cloning and installing its own bundle: ~2.5 min on a warm
-    # developer box. Their suites take seconds; the installs are what a cold run pays.
-    timeout-minutes: 15
+    # Every test/ecosystem/<gem>/ clones and installs its own bundle, and most suites then
+    # take seconds. sidekiq-status is the slow one: each of its examples forks a worker.
+    timeout-minutes: 25
     services:
       redis:
         # An empty image starts no service, so a no-op run skips the pull.
@@ -133,6 +133,11 @@ jobs:
           # not about Wurk at all. Bump when the pinned suites do.
           ruby-version: "3.4"
           bundler-cache: true
+      # `rake test:ecosystem` builds the dashboard first: a sidekiq-scheduler example opens it.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: env.RUN == 'true'
+        with:
+          bun-version: "1.5.0"
       - name: rake test:ecosystem
         if: env.RUN == 'true'
         run: bundle exec rake test:ecosystem

@@ -23,7 +23,7 @@ class SidekiqRequireShimsTest < Wurk::Test::UnitCase
   # Upstream sidekiq 8.1 files apps and gems require directly, each with the
   # constant it defines, or nil for an intentional unsupported exclusion.
   # Upstream files whose constant Wurk does not implement
-  # (sidekiq/monitor, paginator, ring_buffer, sd_notify, systemd,
+  # (sidekiq/monitor, ring_buffer, sd_notify, systemd,
   # metrics/shared, metrics/tracking, job/iterable/enumerators) stay unshimmed:
   # a shim there would turn a clear LoadError into a later NameError.
   UPSTREAM = {
@@ -45,6 +45,7 @@ class SidekiqRequireShimsTest < Wurk::Test::UnitCase
     'sidekiq/metrics/query' => 'Sidekiq::Metrics::Query',
     'sidekiq/metrics/tracking' => nil,
     'sidekiq/middleware/modules' => 'Sidekiq::ServerMiddleware',
+    'sidekiq/paginator' => 'Sidekiq::Paginator',
     'sidekiq/profiler' => 'Sidekiq::Profiler',
     'sidekiq/redis_client_adapter' => 'Sidekiq::RedisClientAdapter',
     'sidekiq/test_api' => 'Sidekiq::Testing',
@@ -53,7 +54,8 @@ class SidekiqRequireShimsTest < Wurk::Test::UnitCase
     'sidekiq/web/application' => nil,
     'sidekiq/web/router' => nil,
     'sidekiq/web/action' => nil,
-    'sidekiq/web/helpers' => nil,
+    'sidekiq/web/config' => 'Sidekiq::Web::Config',
+    'sidekiq/web/helpers' => 'Sidekiq::WebHelpers',
     'sidekiq/worker_compatibility_alias' => 'Sidekiq::Worker'
   }.freeze
 
@@ -177,12 +179,11 @@ class SidekiqRequireShimsTest < Wurk::Test::UnitCase
     assert_operator PATHS.size, :>=, 34
   end
 
-  def test_only_the_five_documented_internals_are_excluded
+  def test_only_the_four_documented_internals_are_excluded
     assert_equal %w[
       sidekiq/metrics/tracking
       sidekiq/web/action
       sidekiq/web/application
-      sidekiq/web/helpers
       sidekiq/web/router
     ], UNSUPPORTED.sort
     assert_empty UNSUPPORTED & PATHS

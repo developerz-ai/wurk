@@ -41,6 +41,16 @@ class SwarmRestartCountersTest < Wurk::Test::UnitCase
     assert_equal 3, snap.crash_streak
   end
 
+  def test_shares_what_this_process_reclaimed
+    process_counters = Wurk::Metrics::ProcessCounters
+    process_counters.increment(:reaper_reclaimed, 4)
+    process_counters.increment(:poison_kills)
+    @counters.record_reclaims
+
+    assert_equal %i[reaper_reclaimed poison_kills].to_h { |key| [key, process_counters.value(key)] },
+                 @counters.read.reclaims
+  end
+
   def test_a_forked_child_reads_what_the_parent_writes_after_the_fork
     reader, writer = IO.pipe
     pid = fork do
@@ -95,6 +105,7 @@ class SwarmRestartCountersTest < Wurk::Test::UnitCase
   def test_read_after_close_is_nil_and_writes_are_ignored
     @counters.close
     @counters.record_restart(:crash)
+    @counters.record_reclaims
 
     assert_nil @counters.read
   end

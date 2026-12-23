@@ -66,7 +66,8 @@ begin
           jobs.group_by(&:class).sum { |job_class, group| push_grouped_by_queue(job_class, group) }
         end
 
-        def stopping? = @@stopping
+        # Rails 8.2 passes the job (ActiveJob::Continuable#checkpoint!); 8.1 passes nothing.
+        def stopping?(_job = nil) = @@stopping
 
         # Backwards-compat alias. Sidekiq exposes this name for jobs enqueued
         # by very old Rails versions that wrote the older constant in payloads.
@@ -103,24 +104,31 @@ begin
       # "sidekiq"` (activejob .../sidekiq_adapter.rb:3-4) — that raises at boot
       # in a wurk-only app where no real sidekiq gem exists.
       #
-      # When sidekiq is genuinely absent we pre-empt the autoload with a
-      # Wurk-backed adapter (a bare subclass — same enqueue path, same canonical
-      # wrapper payload, shared `@@stopping`, inherited `JobWrapper`). When the
-      # real sidekiq gem IS bundled (mixed mid-migration) we leave its adapter
-      # untouched so a genuine install is never clobbered.
+      # So when sidekiq is absent we pre-empt the autoload with a Wurk-backed
+      # adapter (a bare subclass — same enqueue path, same canonical wrapper
+      # payload, shared `@@stopping`, inherited `JobWrapper`).
       #
-      # `gem "sidekiq"` activates without requiring; Bundler raises Gem::LoadError
-      # (or Gem::MissingSpecError, a subclass) when it's not in the bundle. The
-      # inline rescue keeps that probe from escaping to the outer handler.
-      sidekiq_gem_present =
+      # A bundle that keeps an add-on gem holds Wurk's own shim
+      # (ecosystem/sidekiq-shim), told apart by its dependency on wurk. Rails'
+      # adapter works there, and its payload class is the one those apps already
+      # have in Redis, so it stays. Rails 8.2 ships none, and then ours is the only
+      # one. `const_defined?` answers for a pending autoload without running it.
+      #
+      # The real gem (mixed mid-migration) keeps its adapter: a genuine install is
+      # never clobbered. `gem "sidekiq"` activates without requiring; Bundler
+      # raises Gem::LoadError (or Gem::MissingSpecError, a subclass) when it's not
+      # in the bundle. The inline rescue keeps that probe from escaping to the
+      # outer handler.
+      sidekiq_gem =
         begin
           gem 'sidekiq'
-          true
+          ::Gem.loaded_specs.fetch('sidekiq')
         rescue Gem::LoadError
-          false
+          nil
         end
+      shim = sidekiq_gem&.dependencies&.any? { |dep| dep.name == 'wurk' }
 
-      unless sidekiq_gem_present
+      if sidekiq_gem.nil? || (shim && !const_defined?(:SidekiqAdapter, false))
         # remove_const drops Rails' pending autoload without firing it, so the
         # `class` keyword below then defines fresh and never triggers the
         # `require "sidekiq"`. Same remove-then-define dance as WurkAdapter.

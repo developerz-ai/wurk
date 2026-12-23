@@ -44,9 +44,12 @@
 #
 # Redis: wurk:server, sidekiq:server and every --usage run (the client's
 # enqueues too) use a dedicated logical DB (default 12, `WURK_BENCH_DB`
-# overrides), FLUSHDB'd before each run. DB 0 is never touched.
+# overrides) of REDIS_URL, FLUSHDB'd before each run. DB 0 is never touched, and
+# without a reachable REDIS_URL the run stops before it profiles anything.
 module RequireProfile
   HOOK_ENV = 'WURK_REQPROF_OUT'
+  # bin/check's exit code for "not a verdict, the environment is missing".
+  ENVIRONMENT_MISSING = 75
 
   # Child side. Core Ruby only: anything this module required would land in the
   # baseline and vanish from the entry point's own count.
@@ -358,19 +361,39 @@ module RequireProfile
       ]
     end
 
+    def selected(app, opts)
+      entries(app).select do |e|
+        (opts[:sidekiq] || e.bundle == :wurk) && (opts[:only].nil? || opts[:only].include?(e.name))
+      end
+    end
+
+    # Why the Redis this run needs cannot be used, or nil. Asked before the first
+    # entry: the ones that need no Redis take most of a minute to profile.
+    def redis_problem(opts)
+      return unless opts[:usage] || selected('', opts).any?(&:redis)
+      if ENV['REDIS_URL'].to_s.empty?
+        return 'REDIS_URL is not set, and a bench never falls back to the shared localhost:6379: start a private ' \
+               'server with `eval "$(bin/redis env)"`, or set REDIS_URL.'
+      end
+
+      require 'redis-client'
+      RedisClient.config(url: redis_url, connect_timeout: 2).new_client.tap { |conn| conn.call('PING') }.close
+      nil
+    rescue RedisClient::ConnectionError => e
+      "no Redis at #{redis_url} (#{e.message}): start a private one with `eval \"$(bin/redis env)\"`, or set REDIS_URL."
+    end
+
     def profile(opts, dir)
       app = File.join(dir, 'reqprof_app.rb')
       File.write(app, APP_SOURCE)
-      selected = entries(app).select do |e|
-        (opts[:sidekiq] || e.bundle == :wurk) && (opts[:only].nil? || opts[:only].include?(e.name))
-      end
       data = { meta: meta(opts), entries: {}, usage: {} }
-      selected.each do |entry|
+      chosen = selected(app, opts)
+      chosen.each do |entry|
         hooked = Array.new(opts[:runs]) { |i| spawn_entry(entry, dir, "hooked#{i}") }
         plain = Array.new(opts[:runs]) { |i| spawn_entry(entry, dir, "plain#{i}", mode: :plain) }
         data[:entries][entry.name] = Stats.summarize(hooked, plain)
       end
-      data[:usage] = usage_runs(selected, dir) if opts[:usage]
+      data[:usage] = usage_runs(chosen, dir) if opts[:usage]
       data
     end
 
@@ -380,9 +403,9 @@ module RequireProfile
         git: IO.popen(['git', '-C', root, 'rev-parse', '--short', 'HEAD'], err: File::NULL, &:read).strip }
     end
 
-    def usage_runs(selected, dir)
-      client = selected.find { |e| e.name == 'wurk:client' }
-      server = selected.find { |e| e.name == 'wurk:server' }
+    def usage_runs(chosen, dir)
+      client = chosen.find { |e| e.name == 'wurk:client' }
+      server = chosen.find { |e| e.name == 'wurk:server' }
       return {} unless client && server
 
       # The second fetch call comes after the seeded job ran, so Processor and
@@ -562,6 +585,10 @@ module RequireProfile
       o.on('--json PATH', 'write raw data') { |v| opts[:json] = v }
       o.on('--entries LIST', 'comma-separated entry names') { |v| opts[:only] = v.split(',') }
     end.parse!(argv)
+    if (problem = Runner.redis_problem(opts))
+      warn "require_profile: #{problem}"
+      exit ENVIRONMENT_MISSING
+    end
     data = Dir.mktmpdir('require_profile') { |dir| Runner.profile(opts, dir) }
     Report.print(data, top: opts[:top])
     return unless opts[:json]

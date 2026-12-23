@@ -10,15 +10,18 @@ module Wurk
     # has been attempted and at least one could not be enqueued, so the caller
     # leaves the event's dedup marker unwritten and the next fire retries it.
     #
-    # `store_not_serving?` is true when a store that was not serving caused one
-    # of those failures, which is what `Callbacks.retrying` waits out.
+    # `errors` holds what refused each of them. `store_not_serving?` is true when a
+    # store that was not serving caused one, which is what `Callbacks.retrying`
+    # waits out.
     class CallbackEnqueueError < StandardError
-      def initialize(message = nil, store_not_serving: false)
+      attr_reader :errors
+
+      def initialize(message = nil, errors: [])
         super(message)
-        @store_not_serving = store_not_serving
+        @errors = errors
       end
 
-      def store_not_serving? = @store_not_serving
+      def store_not_serving? = errors.any? { |error| Callbacks.store_not_serving?(error) }
     end
 
     # The callbacks one re-drive (Callbacks.retrying) has already enqueued, so
@@ -347,10 +350,10 @@ module Wurk
       # last dead job is manually retried back to success, the descendant
       # clears its OWN death mark (#212, in BATCH_PUSH) — but every ancestor
       # was marked by the death *cascade*, not by a jid in its own died set,
-      # so nothing there ever clears them. Re-evaluated whenever a child
-      # drains (propagate_to_parent): drop the durable death mark and
-      # `dead-batches` membership once the batch's own died set is empty AND
-      # no child still carries a death mark. The `b-<bid>-death` notify dedup
+      # so nothing there ever clears them. Re-evaluated when a child that was
+      # dead drains (lift_death_from_parent) or is deleted (Status#delete):
+      # drop the durable death mark and `dead-batches` membership once the
+      # batch's own died set is empty AND no child still carries a death mark. The `b-<bid>-death` notify dedup
       # key is deliberately left intact, so a later re-death re-marks the batch
       # (fire_death restores the flag before its own dedup guard) without ever
       # re-enqueuing `:death`.
@@ -362,6 +365,15 @@ module Wurk
           Wurk::Lua::Loader.eval_cached(conn, :batch_clear_death,
                                         keys: ["b-#{bid}", "b-#{bid}-died", 'dead-batches'], argv: [bid])
         end
+      end
+
+      # Only the drain of a child that died and came back can have lifted the
+      # last death: BATCH_PUSH cleared its `death` and left its `death_at`. Any
+      # other child skips the read of every sibling's flag, which one dead child
+      # among K would otherwise cost K times over.
+      def lift_death_from_parent(bid, parent_bid)
+        death, death_at = Wurk.redis { |conn| conn.call('HMGET', "b-#{bid}", 'death', 'death_at') }
+        clear_death_on_recovery(parent_bid) if death_at && death != '1'
       end
 
       # Two round trips however many kids: the death flags are read in one
@@ -386,7 +398,7 @@ module Wurk
         return if errors.empty?
 
         raise CallbackEnqueueError.new("batch #{bid}: #{errors.size} #{event} callback(s) failed to enqueue",
-                                       store_not_serving: errors.any? { |error| store_not_serving?(error) })
+                                       errors: errors)
       end
 
       def callback_items(bid, event)
@@ -452,14 +464,12 @@ module Wurk
       # A recovered child may have lifted the last death from the parent's
       # subtree — clear the parent's cascaded mark first, so the parent's
       # `:success` can fire whenever it next drains (here, or when this
-      # child's callback jobs ack into it). Harmless on the death path: the
-      # dying child still carries its mark, so any_child_dead? keeps the
-      # parent dead.
+      # child's callback jobs ack into it).
       def propagate_to_parent(bid)
         parent_bid = parent_bid_for(bid)
         return if parent_bid.nil? || parent_bid.empty?
 
-        clear_death_on_recovery(parent_bid)
+        lift_death_from_parent(bid, parent_bid)
         pending, live, kids = Wurk.redis do |conn|
           Wurk::Lua::Loader.eval_cached(
             conn, :batch_kid_done,

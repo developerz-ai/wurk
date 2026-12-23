@@ -79,10 +79,10 @@ module Wurk
         include Wurk::Middleware::ServerMiddleware
         include Base
 
-        def call(worker, item, _queue, &)
+        def call(worker, item, _queue, &block)
           return yield unless lockable?(worker, item)
 
-          with_context(:server) { Run.track(worker, item) { lock_instance.execute(&) } }
+          with_context(:server) { Run.track(worker, item) { lock_instance.execute(&block) } }
         end
       end
     end

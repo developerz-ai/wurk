@@ -69,3 +69,84 @@ describe('queue page ?direction=asc', () => {
     expect(history.get()).not.toContain('direction');
   });
 });
+
+describe('queue page rows', () => {
+  const saved = { showModal: HTMLDialogElement.prototype.showModal, close: HTMLDialogElement.prototype.close };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.assign(HTMLDialogElement.prototype, saved);
+  });
+
+  // The shape Serializers#job_record answers with, custom_rows included.
+  const job = {
+    jid: 'jid-invoice-1',
+    klass: 'InvoiceJob',
+    args: [42],
+    queue: 'default',
+    enqueued_at: Date.now() / 1000 - 60,
+    created_at: Date.now() / 1000 - 90,
+    custom_rows: [['Tenant', 'acme']],
+  };
+
+  it('shows each job\'s class, and its detail with the host\'s custom rows', async () => {
+    HTMLDialogElement.prototype.showModal = vi.fn();
+    HTMLDialogElement.prototype.close = vi.fn();
+    stubFetch((url) =>
+      url.pathname.endsWith('/api/queues')
+        ? QUEUES
+        : { name: 'default', size: 1, latency: 60, paused: false, page: 0, count: 25, jobs: [job] },
+    );
+    renderPage('/queues/default', '/queues/:name', Queues);
+
+    const cell = await screen.findByText('InvoiceJob');
+    fireEvent.click(cell);
+
+    expect(await screen.findByText('Tenant')).toBeInTheDocument();
+    expect(screen.getByText('acme')).toBeInTheDocument();
+    // The row, the modal's title and its Class field.
+    expect(screen.getAllByText('InvoiceJob')).toHaveLength(3);
+  });
+});
+
+describe('queue trend', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const minute = Math.floor(Date.now() / 60_000) * 60;
+  const series = (name: string, sizes: number[]) => ({
+    name,
+    points: sizes.map((size, i) => ({ at: minute - (sizes.length - i) * 60, size, latency: 1 })),
+  });
+  const queue = (name: string, size: number, latency = 1) => ({ name, size, latency, paused: false, consumers: 1 });
+
+  it('says which queues grow, which drain and by when, asking only for those with jobs', async () => {
+    const fetchMock = stubFetch((url) =>
+      url.pathname.includes('/queue-history/')
+        ? { queues: [series('growing', [100, 140, 180, 220]), series('draining', [400, 300, 200, 100])] }
+        : [queue('growing', 220), queue('draining', 100), queue('idle', 0)],
+    );
+    renderPage('/queues', '/queues', Queues);
+
+    await waitFor(() =>
+      expect(screen.getByText('growing').closest('tr')).toHaveTextContent(t('queues.growing', { n: 40 })),
+    );
+    expect(screen.getByText('draining').closest('tr')).toHaveTextContent(t('queues.draining', { n: 100, time: '1m' }));
+    expect(screen.getByText('idle').closest('tr')).toHaveTextContent('—');
+
+    const history = requests(fetchMock).filter(({ url }) => url.pathname.endsWith('/api/queue-history/1m'));
+    expect(history.at(-1)!.url.searchParams.getAll('queues[]')).toEqual(['draining', 'growing']);
+  });
+
+  it('keeps a row, and the focus in it, when a poll brings new numbers', async () => {
+    let size = 100;
+    stubFetch((url) => (url.pathname.includes('/queue-history/') ? { queues: [] } : [queue('busy', size, size)]));
+    const { client } = renderPage('/queues', '/queues', Queues);
+    const row = (await screen.findByText('busy')).closest('tr')!;
+    row.focus();
+
+    size = 250;
+    await client.invalidateQueries({ queryKey: ['queues'] });
+
+    await waitFor(() => expect(row).toHaveTextContent('250'));
+    expect(document.activeElement).toBe(row);
+  });
+});

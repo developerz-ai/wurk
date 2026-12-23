@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# FLUSHALL reaches every DB of the server; the harness owns DB 15 alone. The header:
+# the suite turns token CSRF off, while the Sidekiq 8 model Wurk matches denies a POST
+# without Sec-Fetch-Site whatever `c[:csrf]` says.
+grep -rl flushall spec | xargs sed -i 's/flushall/flushdb/g'
+sed -i "s/^    env 'HTTP_X_CSRF_TOKEN'/    env 'HTTP_SEC_FETCH_SITE', 'same-origin'\n&/" spec/sidekiq-scheduler/web_spec.rb
+grep -q HTTP_SEC_FETCH_SITE spec/sidekiq-scheduler/web_spec.rb

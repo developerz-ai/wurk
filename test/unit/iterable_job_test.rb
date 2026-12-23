@@ -888,7 +888,8 @@ class IterableJobTest < Wurk::Test::UnitCase
   def test_timeout_resets_per_attempt_across_iterable_resume
     jid = random_jid
     capsule, watchdog = build_timeout_capsule
-    job = { 'class' => TimeoutResumableJob.name, 'timeout' => 0.05 }
+    # Long enough for the first attempt's few Redis calls on a loaded machine.
+    job = { 'class' => TimeoutResumableJob.name, 'timeout' => 0.5 }
 
     begin
       interrupted = TimeoutResumableJob.new
@@ -902,12 +903,12 @@ class IterableJobTest < Wurk::Test::UnitCase
 
       resumed = TimeoutResumableJob.new
       resumed.jid = jid
-      resumed.sleep_before_next = 0.2
+      resumed.sleep_before_next = 5
 
       err = assert_raises(Wurk::Job::TimedOut) do
         timeout_middleware(capsule).call(nil, job, 'q') { resumed.perform }
       end
-      assert_match(/timed out after 0\.05s/, err.message,
+      assert_match(/timed out after 0\.5s/, err.message,
                    'the resumed attempt must get the full bound again, not whatever was left of the first')
     ensure
       watchdog.terminate

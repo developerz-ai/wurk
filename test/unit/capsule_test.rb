@@ -640,6 +640,16 @@ class CapsuleTest < Wurk::Test::UnitCase
     assert_nil @capsule.lookup(:never_registered)
   end
 
+  def test_handle_exception_reaches_the_configs_error_handlers
+    seen = []
+    @config.error_handlers.replace([->(error, context, _config) { seen << [error.message, context] }])
+
+    @capsule.handle_exception(RuntimeError.new('boom'), { context: 'here' })
+    @capsule.handle_exception(RuntimeError.new('bare'))
+
+    assert_equal [['boom', { context: 'here' }], ['bare', {}]], seen
+  end
+
   def test_logger_delegates_to_config
     custom = ::Logger.new(IO::NULL)
     @config.logger = custom

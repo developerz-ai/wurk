@@ -45,6 +45,15 @@ class TestHelperRedisGuardTest < Wurk::Test::UnitCase
     assert_includes out, 'DB 0'
   end
 
+  def test_a_run_without_a_redis_url_is_refused_before_anything_connects
+    helper = File.expand_path('../test_helper', __dir__)
+    env = { 'REDIS_URL' => nil, Wurk::Test::RedisDbLock::OWNER_ENV => nil, 'RUBYOPT' => '-rbundler/setup', 'COVERAGE' => nil }
+    out, status = Open3.capture2e(env, RbConfig.ruby, '-e', "require #{helper.inspect}; exit!(0)")
+
+    assert_equal 75, status.exitstatus, out
+    assert_includes out, 'REDIS_URL is not set'
+  end
+
   def test_flush_refuses_a_connection_on_db_zero
     error = assert_raises(RuntimeError) { Wurk::Test.flush!(client_listing("id=7 db=0 sub=0\nid=8 db=5 sub=0\n")) }
     assert_includes error.message, 'refusing FLUSHDB'

@@ -12,7 +12,8 @@ module Wurk
   # so access can be restricted independently on the dedicated listener port.
   #
   # Endpoints:
-  #   * GET /live  → 200 until the Launcher is shutting down; quiet stays 200.
+  #   * GET /live  → 200 until the Launcher is shutting down; quiet stays 200,
+  #                  and so does a swarm child that is draining.
   #   * GET /ready → 200 only when Redis is reachable AND the heartbeat has
   #                  fired within `ready_window` seconds AND, inside a swarm
   #                  child, enough of the swarm's children have (see
@@ -303,8 +304,12 @@ module Wurk
       # A quiet process is alive and is finishing its jobs. Failing here would have
       # the orchestrator restart a pod an operator just quieted, and the
       # replacement would fetch again. /ready is the probe that speaks to traffic.
+      #
+      # A swarm child answers for the pod, and a child draining for a rolling restart
+      # or a memory recycle keeps the port until its last job ends: 503 for that long
+      # had the orchestrator restart every healthy sibling with it.
       def live_response
-        if @launcher.shutting_down?
+        if @launcher.shutting_down? && Health.fleet_size.nil?
           [json('down', check: 'live', reason: 'stopping'), 503]
         else
           [json('ok', check: 'live'), 200]

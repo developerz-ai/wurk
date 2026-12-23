@@ -1,6 +1,6 @@
 # Sidekiq OSS Public API — Compatibility Spec for Wurk
 
-Target: Sidekiq OSS **8.1.x** (`Sidekiq::VERSION = "8.1.5"`, `MAJOR = 8`).
+Target: Sidekiq OSS **8.1.x** (`Sidekiq::VERSION = "8.1.8"`, `MAJOR = 8`).
 Scope: free OSS edition only. Anything marked Pro/Ent is documented for awareness but **out of scope** for Wurk.
 Goal: wire-compatible drop-in replacement. Redis key schema, JSON job payload format, and public Ruby API surface must match exactly.
 
@@ -80,7 +80,7 @@ rtt_us      : Redis RTT in microseconds
   "weights": [{"q": w}],             // deprecated
   "labels": [],
   "identity": "host:pid:nonce",
-  "version": "8.1.5",
+  "version": "8.1.8",
   "embedded": false
 }
 ```
@@ -209,7 +209,7 @@ SecureRandom.hex(12)  # 24-char lowercase hex
 module Sidekiq
   NAME    = "Sidekiq"
   LICENSE = "..."
-  VERSION = "8.1.5"
+  VERSION = "8.1.8"
   MAJOR   = 8
 
   class Shutdown < Interrupt; end   # do not rescue in user code
@@ -316,7 +316,7 @@ class Sidekiq::Config
   def server_middleware { |chain| ... }
 
   # redis
-  def redis=(hash)                  # merge into @redis_config
+  def redis=(hash)                  # merge into @redis_config; since 8.1.8 raises once a pool exists (Wurk warns)
   def reap_idle_redis_connections(timeout = 60)
   def redis_pool                    # default_capsule's main pool
   def new_redis_pool(size, name)    # via Sidekiq::RedisConnection.create
@@ -489,7 +489,7 @@ module Sidekiq::IterableJob
   def csv_batches_enumerator(csv, cursor:, batch_size: 100)  # [rows_batch, index]
   def active_record_records_enumerator(relation, cursor:, **opts)   # [record, pk]
   def active_record_batches_enumerator(relation, cursor:, **opts)   # [batch, first_pk]
-  def active_record_relations_enumerator(relation, cursor:, **opts) # [relation, first_pk]
+  def active_record_relations_enumerator(relation, cursor:, **opts) # [relation, pk the batch starts at: the highest under `order: :desc`]
 end
 
 # Enumerator classes also reachable as Sidekiq::Job::Iterable::{CsvEnumerator,
@@ -1221,7 +1221,7 @@ DoS caps: `minutes <= 480` (8h), `hours <= 72`. Histograms only fetched for minu
 -g, --tag TAG               process tag for procline
 -q, --queue QUEUE[,WEIGHT]  repeatable; weights → :weighted mode
 -r, --require [PATH|DIR]    rails app dir or single .rb file
--t, --timeout NUM           shutdown timeout (default 25s)
+-t, --timeout NUM           shutdown timeout (default 25s); since 8.1.8 refused below 3 (Wurk accepts it)
 -v, --verbose               DEBUG level logging
 -C, --config PATH           YAML config file path (or sidekiq.yml(.erb))
 -V, --version
@@ -1373,6 +1373,7 @@ In `:fake!` mode, payloads go into the in-memory `Queues`. `enqueued_at` set to 
 require "sidekiq/web"
 # Rack-compatible:
 run Sidekiq::Web         # class with self.call(env)
+run Sidekiq::Web.new     # the same app; `new` takes no arguments
 
 Sidekiq::Web.app_url = "https://myapp.com"
 Sidekiq::Web.assets_path = "/path/to/assets"
@@ -1683,10 +1684,11 @@ After this guidance, the contract requirements remain:
   - `job_retry.rb`, `job_logger.rb`, `job_util.rb`, `component.rb`
   - `middleware/chain.rb`, `middleware/modules.rb`
   - `web.rb`, `web/config.rb`: supported public dashboard entrypoint: `require 'sidekiq/web'`.
+  - `web/helpers.rb`, `paginator.rb`: supported, for extensions that mix `Sidekiq::WebHelpers`
+    or `Sidekiq::Paginator` into classes of their own.
   - `sidekiq/web/application.rb` — unsupported upstream internal, intentionally unshimmed; not a Wurk require path.
   - `sidekiq/web/router.rb` — unsupported upstream internal, intentionally unshimmed; not a Wurk require path.
   - `sidekiq/web/action.rb` — unsupported upstream internal, intentionally unshimmed; not a Wurk require path.
-  - `sidekiq/web/helpers.rb` — unsupported upstream internal, intentionally unshimmed; not a Wurk require path.
   - `metrics/query.rb`: supported public query entrypoint: `require 'sidekiq/metrics/query'`.
   - `sidekiq/metrics/tracking.rb` — unsupported upstream internal, intentionally unshimmed; not a Wurk require path.
   - Wurk's SPA dashboard has no drop-in replacement for the upstream Web internals,

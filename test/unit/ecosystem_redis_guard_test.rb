@@ -61,10 +61,10 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
     File.chmod(0o755, File.join(@harness, 'prepare'))
   end
 
-  def run_script(url: GOOD_URL, env: {})
+  def run_script(url: GOOD_URL, env: {}, script: SCRIPT)
     full_env = { 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}", 'ECOSYSTEM_HARNESS_DIR' => File.join(@dir, 'harnesses'),
                  'ECOSYSTEM_REDIS_URL' => url, 'RUBYOPT' => nil, 'REDIS_URL' => nil }.merge(env)
-    Open3.capture2e(full_env, SCRIPT)
+    Open3.capture2e(full_env, script)
   end
 
   def suite_started? = File.exist?(@log)
@@ -83,6 +83,38 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
       refute_predicate status, :success?, out
       refute_predicate self, :suite_started?, out
     end
+  end
+
+  # `bin/rake test:ecosystem` runs the script under wurk's own bundle, whose lock file
+  # Bundler 4 names in BUNDLE_LOCKFILE. It outranks BUNDLE_GEMFILE, so each harness's
+  # `bundle install` wrote itself over the checkout's Gemfile.lock.
+  def test_a_harness_never_inherits_the_callers_lock_file
+    stub('bundle', %(echo "lock=[$BUNDLE_LOCKFILE] gemfile=$BUNDLE_GEMFILE" >> "#{@log}"; exit 0))
+    out, status = run_script(env: { 'BUNDLE_LOCKFILE' => File.join(@dir, 'caller.lock') })
+
+    assert_predicate status, :success?, out
+    assert_equal ["lock=[] gemfile=#{File.join(@harness, 'Gemfile')}"], File.readlines(@log, chomp: true).uniq
+  end
+
+  # In a tree of its own: the check reads the lock file next to the script's bin/.
+  def test_a_harness_that_rewrites_the_checkouts_lock_file_fails_the_run
+    tree = File.join(@dir, 'tree')
+    lock = File.join(tree, 'Gemfile.lock')
+    FileUtils.mkdir_p([File.join(tree, 'bin'), File.join(tree, 'test/ecosystem')])
+    FileUtils.cp(SCRIPT, File.join(tree, 'bin'))
+    FileUtils.cp(File.expand_path('../ecosystem/redis_guard.rb', __dir__), File.join(tree, 'test/ecosystem'))
+    File.write(lock, 'wurk')
+    script = File.join(tree, 'bin/test-ecosystem')
+
+    out, status = run_script(script: script)
+
+    assert_predicate status, :success?, out
+
+    stub('bundle', %(echo harness > "#{lock}"; exit 0))
+    out, status = run_script(script: script)
+
+    refute_predicate status, :success?, out
+    assert_includes out, "some-gem changed #{lock}"
   end
 
   def test_without_a_url_a_throwaway_server_is_used_whatever_redis_url_says

@@ -22,7 +22,7 @@ compared. Treat unverified items as open until your staging dry run closes them.
 > **Before you migrate.** The API this guide teaches you to keep is *Sidekiq's*,
 > funded by its paid tiers and human-maintained. Moving to Wurk is a bet on a
 > different maintenance model — AI-first, which is what makes the same surface
-> free software (see the README's *Why Wurk exists*) — not a verdict on Sidekiq.
+> free software (see [*Why Wurk exists*](idea/01-overview.md#why-wurk-exists)) — not a verdict on Sidekiq.
 > If you want a commercial support contract behind your queue, staying on
 > Pro/Enterprise is a perfectly good answer. Wurk is independent and not
 > affiliated with or endorsed by Sidekiq or its maintainers.
@@ -444,10 +444,10 @@ so a large app may want to cut over first and replace later:
 was verified for each gem.
 
 Keeping an add-on gem needs the `sidekiq` shim gem (see the warning under
-[TL;DR](#tldr--flip-the-switch)). Four gems, **`sidekiq-cron`**, **`sidekiq-unique-jobs`**,
-**`sidekiq-failures`** and **`sentry-sidekiq`**, have their upstream suite and a real worker
-boot run against Wurk in the [`ecosystem` CI job](../.github/workflows/ecosystem.yml) (harness
-and exclusions in [`test/ecosystem/`](../test/ecosystem/README.md)). The state of the rest is in
+[TL;DR](#tldr--flip-the-switch)). Six gems, **`sidekiq-cron`**, **`sidekiq-unique-jobs`**,
+**`sidekiq-failures`**, **`sidekiq-scheduler`**, **`sidekiq-status`** and
+**`sentry-sidekiq`**, have their upstream suite and a real worker boot run against Wurk in
+the [`ecosystem` CI job](../.github/workflows/ecosystem.yml) (harness and exclusions in [`test/ecosystem/`](../test/ecosystem/README.md)). The state of the rest is in
 [`docs/idea/14-ecosystem-compat.md`](idea/14-ecosystem-compat.md).
 
 ### `sidekiq-cron` → native `Sidekiq::Cron`, or periodic loops
@@ -478,8 +478,15 @@ initializer: the native poller only runs once `Sidekiq::Cron` is loaded.
 #                                            end
 ```
 
+> ⚠️ **Coming from Sidekiq Enterprise?** Periodic jobs without a timezone run on UTC.
+> Sidekiq Enterprise uses the process's zone. If yours was not UTC, set `mgr.tz` once,
+> above the `register` calls. `wurk preflight` counts the loops affected.
+
 `mgr.register(cron, JobClass, **opts)` takes a standard 5-field cron string and the
-worker class; `tz:` sets the timezone. Periodic state lives in the `periodic` / `loops:<lid>`
+worker class. `mgr.tz = "Europe/Paris"` applies to every loop registered after it, `tz:`
+to one loop.
+sidekiq-cron reads an entry with no zone in the process's local time, so give such an entry a
+`tz:` when you port it. Periodic state lives in the `periodic` / `loops:<lid>`
 Redis keys and is visible in the dashboard. `mgr.load_file` and `mgr.load_hash` take
 sidekiq-cron's YAML shape directly. A loop is keyed by a hash of its schedule, not by
 name, so a pause does not follow an edited schedule the way a sidekiq-cron `status` does.
@@ -660,7 +667,18 @@ are never sent, and self-healing Redis/pool blips are filtered out of the fetch
 loop. Full setup, options, and a `sentry-sidekiq` migration table:
 [**docs/sentry.md**](sentry.md).
 
-To also hear about a failure before its last attempt (about 21 days in on the default schedule), use `Wurk::Sentry.install!(config, report_after_attempts: 3)`. A process that does not call `install!` can still drop Wurk's retry signals with `config.excluded_exceptions += Wurk::Sentry.excluded_exceptions`. Using Bugsnag or another reporter? See [Other error reporters](sentry.md#other-error-reporters).
+To hear about a failure before its last attempt, which on the default schedule is about 21 days in, pass `report_after_attempts:`. `1` reports the first failure:
+
+```ruby
+Wurk::Sentry.install!(config, report_after_attempts: 1)
+```
+
+**This covers Active Job too, since 1.25.0.** `install!` makes `sentry-rails` skip jobs that run
+on Wurk's adapters, so it no longer reports each failed attempt of an Active Job class. If your
+alerts relied on that, set `report_after_attempts: 1`
+([details](sentry.md#upgrading-to-1250-from-an-earlier-wurk)).
+
+A process that does not call `install!` can still drop Wurk's retry signals with `config.excluded_exceptions += Wurk::Sentry.excluded_exceptions`. Using Bugsnag or another reporter? See [Other error reporters](sentry.md#other-error-reporters).
 
 ### Dropping the shim: a Gemfile with `wurk` alone
 
@@ -710,9 +728,9 @@ Keeping any of these requires the [`sidekiq` shim gem](../ecosystem/sidekiq-shim
 | `sentry-sidekiq` | ✅ upstream suite and a real worker boot in CI; native preferred | [§10](#10-sidekiq-7x-proenterprise-apps-keeping-the-add-on-gems), or [`Wurk::Sentry`](sentry.md) |
 | `opentelemetry-instrumentation-sidekiq` | ⚠️ smoke-tested by hand | [§10](#10-sidekiq-7x-proenterprise-apps-keeping-the-add-on-gems), or native [telemetry](telemetry.md) |
 | `rspec-sidekiq` | ⚠️ smoke-tested by hand | [§10](#10-sidekiq-7x-proenterprise-apps-keeping-the-add-on-gems), or native [`require "wurk/rspec"`](testing.md#11-rspec-sidekiqs-matchers-require-wurkrspec) |
-| `sidekiq-status` | ❓ untested | `Sidekiq::WebHelpers::SAFE_QPARAMS`, which its web extension mutates, now exists, but the gem's web specs have not been measured (see `docs/idea/14-ecosystem-compat.md`). Wurk's native `track:` (`Wurk::Status`, `status:<jid>`) is the supported path; the two use different keys and never read each other |
-| `sidekiq-scheduler` | ❓ untested | prefer native `config.periodic` |
-| `sidekiq-throttled` | ❓ untested | it patches Sidekiq's fetch classes to requeue throttled jobs, and Wurk's reliable fetcher is not one of them; prefer native [rate limiting](rate-limiting.md) |
+| `sidekiq-scheduler` | ✅ upstream suite (less the ERB home-page example) and a real worker boot in CI | or native [`config.periodic`](periodic-jobs.md#from-sidekiq-scheduler) |
+| `sidekiq-status` | ✅ upstream suite and a real worker boot in CI; its tab is limited inside the dashboard | sorting, the filter, its buttons and its styles only work on a standalone `Sidekiq::Web` mount ([details](idea/14-ecosystem-compat.md#sidekiq-status)). Wurk's native `track:` ([job status](job-status.md)) uses other keys, and the two never read each other |
+| `sidekiq-throttled` | ❌ unsupported | its job classes fail to load, and a job it throttles would stay on the private list and could run again ([why](idea/14-ecosystem-compat.md#sidekiq-throttled)). `wurk preflight` names it. Use native [rate limiting](rate-limiting.md), or `config.global_concurrency` for a per-queue cap |
 
 ---
 
@@ -782,8 +800,6 @@ migrations are what this guide is checked against.
     - `sidekiq/web/application.rb` — unsupported upstream internal.
     - `sidekiq/web/router.rb` — unsupported upstream internal.
     - `sidekiq/web/action.rb` — unsupported upstream internal.
-    - `sidekiq/web/helpers.rb` — unsupported upstream internal. The constant
-      `Sidekiq::WebHelpers` does exist, as a working subset for extension views.
     - `sidekiq/metrics/tracking.rb` — unsupported upstream internal.
 
     Wurk's SPA dashboard has no drop-in replacement for Sidekiq's Web internals;
@@ -792,6 +808,8 @@ migrations are what this guide is checked against.
     dashboard usage, `require 'sidekiq/web'` is supported; for public metrics
     queries, `require 'sidekiq/metrics/query'` is supported. Neither entrypoint
     provides an equivalent implementation of the unsupported internals.
+    `sidekiq/web/helpers` and `sidekiq/paginator` do load, for extensions that mix
+    `Sidekiq::WebHelpers` or `Sidekiq::Paginator` into classes of their own.
 
 ---
 
@@ -1243,6 +1261,26 @@ Rolling back is the same drain in reverse, plus one check that is not optional.
      sidekiq-cron schedule is still where it was, because the import never deletes it. Unique locks
      Wurk took expire on their `unique_for` TTL. Wurk-only Redis keys are ignored by Sidekiq.
 
+### Wurk-only features: what going back costs
+
+Sidekiq has no equivalent for these at any tier. Code that uses one is tied to Wurk, so going
+back to Sidekiq means removing or rebuilding it. All but the dashboard's settings are opt-in,
+and the ones on the job path add no Redis round trip until you turn them on.
+
+| Feature | What you lose on Sidekiq |
+|---|---|
+| [Job status, progress and results](job-status.md) (`track: true`) | `Wurk::Status`, and the HTTP API's `GET /jobs/:jid` |
+| [HTTP API](api-http.md) | The whole `/v1` surface: non-Ruby producers lose their way to enqueue and inspect |
+| [OpenTelemetry tracing](telemetry.md) | Traces that follow a job from enqueue to execution |
+| [Flows](flows.md) | The job graph, `pipe:` between nodes, `Flow.abandon` |
+| [Debounce and throttle](unique-jobs.md) (`collapse:`) | Coalescing: every enqueue in a burst runs on its own again |
+| [Timeouts and deadlines](retries.md) (`timeout:`, `deadline:`) | The bound: a stuck job runs until the process shuts down |
+| [Per-queue concurrency caps](rate-limiting.md) (`config.global_concurrency`) | The cluster-wide cap; only per-key limiters remain |
+| [Worker topology](configuration.md#topology) (`config.topology`) | Fleet roles in code: back to `-q` flags per process |
+| [Probe listener](deployment.md#kubernetes) (`config.health_check`) | `/live`, `/ready` and `/metrics` |
+| [`Wurk::Sentry`](sentry.md) | One report per failing job: back to `sentry-sidekiq` |
+| Dashboard theme, language and timezone | Nothing in your code |
+
 ### Behaviour differences to know before cutover
 
 The deliberate differences from Sidekiq Pro/Enterprise that you can observe in
@@ -1257,9 +1295,10 @@ production. Each one links to its full rationale in
 | Paused queues are read from a 2s cache | A pause takes up to 2s to stop fetching | Nothing |
 | Limiter reschedule cap goes to the dead set, tagged `rate_limited`, instead of the retry cycle; limiter `ttl` below 24h is raised to 24h | Over-limit jobs land in **Dead** after `reschedule` attempts | Alert on dead-set growth; retry from the dashboard |
 | A job Wurk cannot decrypt goes straight to the dead set: a missing or wrong key, or `encrypt` set with a last argument that is no Wurk envelope | **Dead**, no retries, `error_class` `Wurk::Encryption::DecryptionError`. The second case includes jobs pushed by a producer without crypto enabled, which used to run in the clear. These kills skip the `dead_max_jobs` trim and log an ERROR, though a later ordinary death still applies the cap | Enable crypto on producers first. Retry a key failure once the key is back. Retry a plaintext job freely (the retry seals it). Never retry foreign ciphertext |
+| Periodic jobs without a timezone run on UTC (Ent: the process's zone) | If that zone was not UTC, they run at other hours | Set `mgr.tz` once; `wurk preflight` counts the loops ([§6](#sidekiq-cron--native-sidekiqcron-or-periodic-loops)) |
 | Periodic slots more than max(90s, 1.5× tick) late are skipped and logged; a Hash `args:` is passed as one argument (Ent splats it) | A long leader outage skips rather than fires late | Check loops registered with Hash `args` |
 | Wurk uses `b-<bid>-success`/`b-<bid>-complete` as Redis strings holding `"1"` meaning "already fired" (callbacks enqueued, not necessarily executed). Pro §2.8 types the same two keys as string/marker too, but there they mean "callbacks pending" where Wurk means "already fired", and Pro keeps its callback state in the `b-<bid>-notify`/`b-<bid>-cbsucc` sets Wurk never writes. The keys match on type and collide on meaning, so nothing errors | A Pro batch in flight at the swap may miss callbacks — the markers are per-event, so a Pro-shaped `b-<bid>-success` marker loses its `:success` callback **silently** (no Redis type error, no log line, no `success_at`) while `:complete` still fires | Let critical batches finish before the cutover, or prove it in the dry run |
-| A poison kill (the 4th crash-reclaim in 72h) fires death handlers, and the counter resets on ACK | The job lands in **Dead**; its batch sees a death | Nothing; see the [runbook](runbook.md#poison-job-storm) |
+| A poison kill (the 4th crash-reclaim in 72h) fires death handlers, and the counter resets on ACK | The job lands in **Dead**, or is discarded if it sets `dead: false`; its batch sees a death | Nothing; see the [runbook](runbook.md#poison-job-storm) |
 | `:leader` can fire again after a Redis error | A leader hook runs twice | Make `on(:leader)` hooks idempotent |
 | String intervals to `perform_in` / `set(wait:)` raise | `ArgumentError` at enqueue | Pass numbers or durations |
 | `SortedEntry#reschedule` returns nil for a job that is already gone | No resurrection of a promoted or deleted job | Nothing |
@@ -1328,10 +1367,12 @@ rely on in staging**.
 
 | Gem | Evidence | What was seen | Not verified |
 |---|---|---|---|
-| `sidekiq-cron` 2.3.1 | Upstream suite plus a real worker boot in CI (pinned by [`test/ecosystem/sidekiq-cron/PIN`](../test/ecosystem/sidekiq-cron/PIN)). Smoke | Entries tick in a real worker, and a stock poller beside it gave one tick a minute, no doubles | Its web tab's actions. Its index page renders through Wurk's ERB extension renderer ([`docs/dashboard.md`](dashboard.md#custom-tabs--web-extensions)), checked by hand on 2.4.0 |
+| `sidekiq-cron` 2.4.0 | Upstream suite plus a real worker boot in CI (pinned by [`test/ecosystem/sidekiq-cron/PIN`](../test/ecosystem/sidekiq-cron/PIN)). Smoke, on 2.3.1 | Entries tick in a real worker, and a stock poller beside it gave one tick a minute, no doubles | Its web tab's actions. Its index page renders through Wurk's ERB extension renderer ([`docs/dashboard.md`](dashboard.md#custom-tabs--web-extensions)), checked by hand on 2.4.0 |
 | `sidekiq-unique-jobs` 8.1.0 | Smoke, plus its suite and a real worker boot in CI ([what it leaves out](idea/14-ecosystem-compat.md#sidekiq-unique-jobs)) | `until_executed`, `until_executing`, `while_executing`, `until_and_while_executing` with `on_conflict: :reject`. Dedup works. A lock taken by either runtime is released when the other runs the job, so locks carry both ways. Its reaper saw no orphans for in-flight jobs on Wurk | `on_conflict: :reschedule`, `lock_args_method` and its web tab |
 | `sidekiq-failures` 1.1.0 | Smoke, plus its suite and a real worker boot in CI | Failures recorded in `failed`, read back from either runtime. `RetrySet`, `DeadSet` and `ScheduledSet` walk normally with it loaded; `retry_failure` and its web tab through its suite | Web tab against a live 7.x fleet |
-| `sentry-sidekiq` 6.7.0 | Smoke, against a dummy transport, not a real Sentry. CI runs 6.5.0's suite and a real worker boot | Boots. Each attempt raises one event with `queue`/`jid` tags and job context; with `report_after_job_retries`, one on the last attempt. Transactions are sent | Worker-process errors, which it does not see: [`Wurk::Sentry`](sentry.md) covers those and is what Wurk's own suite tests |
+| `sentry-sidekiq` 7.3.0 | Its suite and a real worker boot in CI. Smoke, on 6.7.0, against a dummy transport, not a real Sentry | Boots. Each attempt raises one event with `queue`/`jid` tags and job context; with `report_after_job_retries`, one on the last attempt. Transactions are sent | Worker-process errors, which it does not see: [`Wurk::Sentry`](sentry.md) covers those and is what Wurk's own suite tests |
+| `sidekiq-scheduler` 6.0.2 | Its suite and a real worker boot in CI ([what it leaves out](idea/14-ecosystem-compat.md#status-today)) | What its suite and the boot check cover | A live 7.x fleet beside it |
+| `sidekiq-status` 4.0.0 | Its suite, whole, and a real worker boot in CI. Its tab, by hand in a browser | On a standalone `Sidekiq::Web` mount the whole tab works. Embedded in the dashboard, the list and the detail page only ([details](idea/14-ecosystem-compat.md#sidekiq-status)) | A live 7.x fleet beside it |
 | `opentelemetry-instrumentation-sidekiq` 0.29.0 | Smoke | `publish` and `process` spans. It writes `traceparent` to the payload, inert to either runtime | Anything but those two spans. Native [telemetry](telemetry.md) is the tested path |
 | `rspec-sidekiq` 5.3.0 | Smoke: a small spec, not the gem's suite | `have_enqueued_sidekiq_job` (with `.at`, `.in`), `enqueue_sidekiq_job`, `be_processed_in`, `be_retryable`, `save_backtrace`, `.jobs`, `.drain`, `Testing.inline!` | Other matchers. It runs in your test suite, so failures are visible at once |
 

@@ -1,17 +1,17 @@
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/concurrent.rb#L14
+  anchor: lib/wurk/limiter/concurrent.rb#L14-L23
   fragment: |-
     WAIT_SLEEP = 0.05
 
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/concurrent.rb#L87-L96
+  anchor: lib/wurk/limiter/concurrent.rb#L98-L112
   fragment: |-
     loop do
       return monotime if acquire(slot, waited)[0].to_i == 1
       return if @options[:policy] == :ignore
 
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/concurrent.rb#L99-L107
+  anchor: lib/wurk/limiter/concurrent.rb#L114-L130
   fragment: |-
     def acquire(slot, waited)
       lua(:limiter_concurrent_acquire,
@@ -30,17 +30,18 @@
     local removed = redis.call('ZREM', KEYS[1], ARGV[1])
 
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/concurrent.rb#L51-L53
+  anchor: lib/wurk/limiter/concurrent.rb#L60-L62
   fragment: |-
     def state_keys
       [state_key, stats_key]
     end
 
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/base.rb#L50-L61
+  anchor: lib/wurk/limiter/base.rb#L47-L60
   fragment: |-
+    keys = state_keys + [meta_key]
     Wurk::Limiter.redis do |c|
-      (state_keys + [meta_key]).each { |k| c.call('DEL', k) }
+      keys.each { |k| c.call('DEL', k) }
       c.call('SREM', LIST_KEY, @name)
 
 - entry: 'Limiter reschedule cap routes to the dead set, not re-raise'
@@ -50,11 +51,11 @@
     return route_to_dead(job, exc) if job['overrated'] >= cap
 
 - entry: 'Limiter reschedule cap routes to the dead set, not re-raise'
-  anchor: lib/wurk/limiter/server_middleware.rb#L85-L93
+  anchor: lib/wurk/limiter/server_middleware.rb#L99-L107
   fragment: |-
     Wurk::Metrics::Statsd.increment('jobs.rate_limited', tags: ["worker:#{job['class']}"])
     Wurk::DeadSet.new.kill(Wurk.dump_json(Wurk::Encryption.seal(record)), ex: exc)
-    nil
+    raise Wurk::JobRetry::Dead
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
   anchor: lib/wurk/metrics/history.rb#L67-L97
@@ -76,14 +77,14 @@
       emit(:increment, metric, tags: tags, sample_rate: sample_rate)
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/middleware/interrupt_handler.rb#L38-L40
+  anchor: lib/wurk/middleware/interrupt_handler.rb#L41-L43
   fragment: |-
-    rescue Wurk::Job::Interrupted
-      repush(job, queue)
+    rescue Wurk::Job::Interrupted => e
+      repush(job, queue, paused?(e) ? 'LPUSH' : 'RPUSH')
       raise Wurk::JobRetry::Skip
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/middleware/interrupt_handler.rb#L53
+  anchor: lib/wurk/middleware/interrupt_handler.rb#L62
   fragment: |-
     Wurk.configuration.server_middleware.prepend(Wurk::Middleware::InterruptHandler)
 
@@ -115,14 +116,14 @@
     Wurk.configuration.server_middleware.add(Wurk::Metrics::History)
 
 - entry: '`timeout:`/`deadline:` add `timeout`, `deadline`, and `deadline_at` as top-level job-JSON keys, opt-in only'
-  anchor: lib/wurk/job_util.rb#L269-L274
+  anchor: lib/wurk/job_util.rb#L316-L321
   fragment: |-
     return unless JobUtil.positive_seconds?(d)
 
     item['deadline_at'] ||= clock_origin(item) + d.to_f
 
 - entry: 'Flow nodes with `at:` carry an `at` field and show `enqueued` once released'
-  anchor: lib/wurk/flow/creation.rb#L209-L218
+  anchor: lib/wurk/flow/creation.rb#L215-L224
   fragment: |-
     { 'i' => node.index.to_s, 'name' => node.name.to_s, 'class' => payload['class'],
       'queue' => payload['queue'], 'jid' => payload['jid'], 'bid' => payload['bid'],
@@ -134,13 +135,3 @@
     if dep[7] and dep[7] ~= '' then
       redis.call('ZADD', schedule, dep[7], payload)
       return
-
-- entry: '`:max_iteration_runtime` is accepted but not consumed'
-  anchor: lib/wurk/configuration.rb#L32
-  fragment: |-
-    max_iteration_runtime: nil,
-
-- entry: '`:max_iteration_runtime` is accepted but not consumed'
-  anchor: docs/configuration.md#L157
-  fragment: |-
-    | `:max_iteration_runtime` | Integer / nil | `nil` | Accepted for drop-in compatibility; **not consumed by Wurk** |

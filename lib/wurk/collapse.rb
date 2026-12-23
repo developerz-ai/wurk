@@ -253,6 +253,10 @@ module Wurk
       # the one payload Client never verifies is the one written from in here.
       include Wurk::JobUtil
 
+      # One instance per chain entry, shared by every push (Middleware::Chain::Entry):
+      # #call and its helpers keep their state in locals and write no ivar.
+      def self.shared_instance? = true
+
       def call(_worker, job, _queue, redis_pool)
         # One Hash lookup for a job that declares nothing, which is every job in
         # an app that uses neither policy.
@@ -260,7 +264,7 @@ module Wurk
 
         policy = Wurk::Collapse.policy_for(job)
         payload = yield
-        return nil if payload.nil?
+        return nil unless payload
 
         decide(policy, payload, redis_pool)
       end
@@ -300,7 +304,10 @@ module Wurk
       # no policy at all; nil on a drop, halting it.
       def admit(job, policy, pool)
         outcome = Wurk::Throttle.admit(job, pool: pool, **policy.params)
-        return job if outcome.admitted?
+        if outcome.admitted?
+          Wurk::Throttle.remember(job, outcome, pool)
+          return job
+        end
 
         log_dropped(job, outcome)
         nil

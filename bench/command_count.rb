@@ -38,7 +38,8 @@ require_relative 'support'
 # `bench:fetch_execute` and docs/benchmarks.md, "Status".
 #
 # Two costs that used to show here are already gone: an SMEMBERS of the paused
-# set per fetch pass (Fetcher::Reliable now reads that SET once per PAUSED_TTL)
+# set per fetch pass (Fetcher::Reliable now reads that SET once per PAUSED_TTL,
+# and #without_paused_refreshes keeps those reads out of the count)
 # and the Metrics::History writes per job (Metrics::Accumulator folds them in
 # memory; Metrics::Flusher drains them every FLUSH_INTERVAL).
 #
@@ -98,11 +99,11 @@ WARMUP = [JOBS / 10, 1].max
 # like the per-job pair above: a beat is a fixed command shape, so any drift is
 # a change to that shape. `plain` is an idle process with no statsd client,
 # leader or not. With `config.dogstatsd` set, every process GETs the leader
-# lock and gauges `busy`, and only the leader LLENs each of its queues for
-# `queue.size` (one queue here).
+# lock and gauges `busy`, and only the leader LLENs each queue for
+# `queue.size` (one queue here) and reads their names with SMEMBERS.
 PLAIN_BEAT = Float(ENV.fetch('WURK_BENCH_CMD_PLAIN_BEAT', '5'))
 FOLLOWER_BEAT = Float(ENV.fetch('WURK_BENCH_CMD_FOLLOWER_BEAT', '6'))
-LEADER_BEAT = Float(ENV.fetch('WURK_BENCH_CMD_LEADER_BEAT', '7'))
+LEADER_BEAT = Float(ENV.fetch('WURK_BENCH_CMD_LEADER_BEAT', '8'))
 BEATS = 10
 
 # Redis records CONFIG RESETSTAT *after* it clears the counters, so the reset
@@ -116,6 +117,19 @@ HARNESS_COMMANDS = %w[config|resetstat].freeze
 # timing — a single stray PING once read as 3.002 commands/job and failed the
 # budget. They are printed below the table, never counted per job.
 CONNECTION_COMMANDS = %w[ping hello auth select client|setname client|setinfo].freeze
+
+# The fetcher re-reads the `paused` SET once per PAUSED_TTL (2s), whatever the
+# number of jobs, so a drain slowed past that by a busy box carries a read or
+# two that no job sent: 1501 commands, over the budget. Takes out at most as many
+# SMEMBERS as a drain of `seconds` can hold, so a fetcher reading the SET on
+# every pass again stays in the count. Returns [calls, refreshes taken out].
+def without_paused_refreshes(calls, seconds)
+  reliable = Wurk::Fetcher::Reliable
+  most = (seconds / (reliable::PAUSED_TTL - reliable::PAUSED_CLOCK_SLACK)).floor + 1
+  smembers = calls.fetch('smembers', 0)
+  refreshes = [smembers, most].min
+  [calls.merge('smembers' => smembers - refreshes).reject { |_, count| count.zero? }, refreshes]
+end
 
 class BenchJob
   include Wurk::Job
@@ -178,8 +192,10 @@ client.push_bulk('class' => 'BenchJob', 'args' => Array.new(WARMUP + JOBS) { [] 
 drain(processor, WARMUP)
 
 capsule.redis { |c| c.call('CONFIG', 'RESETSTAT') }
+started   = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 processed = drain(processor, JOBS)
-calls     = command_calls(capsule)
+seconds   = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+calls, refreshes = without_paused_refreshes(command_calls(capsule), seconds)
 
 capsule.redis { |c| c.call('FLUSHDB') }
 
@@ -192,6 +208,7 @@ end
 puts "wurk — #{JOBS} noop jobs drained from queue:default (INFO commandstats)\n\n"
 puts '  commands  per job  command'
 per_job = report(calls, JOBS)
+printf("  (not per job: %d smembers, the timed paused-queue refresh)\n\n", refreshes) if refreshes.positive?
 # abort writes to unbuffered stderr, which would land the verdict above the
 # table it is a verdict on.
 $stdout.flush

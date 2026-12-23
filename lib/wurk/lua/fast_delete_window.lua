@@ -8,12 +8,13 @@
 -- ARGV[4] = tombstone, a value no payload can equal
 -- ARGV[5] = most matches one call rewrites
 -- Returns {next cursor or -1 when the list is done, removed, first removed
--- payload or false}.
+-- payload or false, 1 when tombstones are left in the window}. The next cursor is
+-- then the same window again, so a walk goes on only once they are gone.
 --
 -- Every match in the window is LSET to the tombstone at the index LRANGE just
--- read it from, in this same atomic call, then one LREM removes exactly those:
--- only a payload that matched is ever removed, whatever runs between calls.
--- The LREM scans from the end nearer the window.
+-- read it from, in this same atomic call, then LREM removes exactly those: only a
+-- payload that matched is ever removed, whatever runs between calls. The LREM
+-- scans from the end nearer the window.
 --
 -- Each LSET walks the list to its index, so a window dense with matches deep
 -- in a long list costs one such walk per match. The call therefore stops after
@@ -21,26 +22,52 @@
 -- still scans to the window (no remove-by-index), which bounds a removing call
 -- deep in a long list: measured on a 1M-entry queue, 1,000 matches halfway in
 -- held Redis 17ms in one call uncapped, ~10ms per call capped at 100.
-local key = KEYS[1]
+--
+-- One LREM is enough except on Dragonfly 1.39 and 2.2, where a count other than 1
+-- or -1 can remove fewer entries than it finds (1.34 is right). Its reply is true,
+-- so it is repeated for the rest, LREMS times at most to bound the call.
+--
+-- A tombstone the window already held is removed with the rest and not counted: a
+-- delete that ran there before this was known left some behind.
+local LREMS = 5
+local key, needle, tombstone = KEYS[1], ARGV[1], ARGV[4]
 local start = tonumber(ARGV[2])
 local window = tonumber(ARGV[3])
 local max_removed = tonumber(ARGV[5])
 local items = redis.call('lrange', key, start, start + window - 1)
 local removed, first, scanned = 0, false, #items
+local tombstones, first_at = 0, 0
 for i = 1, #items do
-  if string.find(items[i], ARGV[1], 1, true) then
-    redis.call('lset', key, start + i - 1, ARGV[4])
-    removed = removed + 1
-    if not first then first = items[i] end
-    if removed >= max_removed then
+  local stale = items[i] == tombstone
+  if stale or string.find(items[i], needle, 1, true) then
+    if not stale then
+      redis.call('lset', key, start + i - 1, tombstone)
+      removed = removed + 1
+      if not first then first = items[i] end
+    end
+    if tombstones == 0 then first_at = start + i - 1 end
+    tombstones = tombstones + 1
+    if tombstones >= max_removed then
       scanned = i
       break
     end
   end
 end
-if removed > 0 then
-  local len = redis.call('llen', key)
-  redis.call('lrem', key, (start * 2 > len) and -removed or removed, ARGV[4])
+if tombstones > 0 then
+  local from_tail = start * 2 > redis.call('llen', key)
+  local left = tombstones
+  for _ = 1, LREMS do
+    local gone = redis.call('lrem', key, from_tail and -left or left, tombstone)
+    if gone == 0 then
+      return redis.error_reply('ERR LREM left ' .. left .. ' deleted entries of ' .. key .. ' in place')
+    end
+    left = left - gone
+    if left == 0 then break end
+  end
+  -- From the tail, the LREM may have taken older tombstones past this window.
+  if left > 0 or redis.call('lindex', key, first_at) == tombstone then
+    return {start, removed, first, 1}
+  end
 end
-if scanned == #items and #items < window then return {-1, removed, first} end
-return {start + scanned - removed, removed, first}
+if scanned == #items and #items < window then return {-1, removed, first, 0} end
+return {start + scanned - tombstones, removed, first, 0}

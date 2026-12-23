@@ -21,6 +21,22 @@ bundled Wurk leaves it alone; when it is not, `Sidekiq::Cron` is Wurk's native
 sidekiq-cron ([below](#sidekiq-cron-natively-sidekiqcron)), so an app can drop
 the gem and keep its `Sidekiq::Cron::Job` code and its Redis state.
 
+**Loops run on UTC unless you set a timezone.** `mgr.tz =` sets it for the
+registrations after it, `tz:` for one loop:
+
+```ruby
+config.periodic do |mgr|
+  mgr.register("0 4 * * *", "NightlyJob")                          # 04:00 UTC
+  mgr.tz = "America/New_York"
+  mgr.register("0 9 * * *", "DigestJob")                           # 09:00 in New York
+  mgr.register("0 9 * * *", "TokyoDigestJob", tz: "Asia/Tokyo")    # 09:00 in Tokyo
+end
+```
+
+The process's own zone (`TZ`, or the system's) is never used. Sidekiq Enterprise
+does use it, so an app that relied on that sets `mgr.tz` once when it migrates.
+See [Timezones](#timezones).
+
 ---
 
 ## Registering loops
@@ -53,7 +69,7 @@ Manager.
 | `queue:` | `String` | Defaults to `"default"`. |
 | `retry:` | any | Written verbatim into the job payload. Defaults to `true`. |
 | `args:` | `Array` | Static, evaluated **once at boot**, splatted into `perform_async` on every fire. |
-| `tz:` | `String` / `ActiveSupport::TimeZone` / `TZInfo::Timezone` | Overrides `mgr.tz` for this call. Never enters the job payload. |
+| `tz:` | `String` / `ActiveSupport::TimeZone` / `TZInfo::Timezone` | Overrides `mgr.tz` for this call; UTC when neither is set. Never enters the job payload. |
 | `paused:` | `true` / `"1"` | Registers the loop in a paused state. |
 
 Any other key you pass is stored in the loop's options hash and — because it
@@ -86,7 +102,9 @@ Five fields, `minute hour day-of-month month day-of-week`, plus these aliases:
 
 Each field supports `*`, a value, a `a,b,c` list, an `a-b` range, and a
 `base/step`. Ranges are validated (`5-1` and out-of-range values raise), steps
-must be `>= 1`, and day-of-week `7` normalizes to `0` (Sunday).
+must be `>= 1`, and day-of-week `7` normalizes to `0` (Sunday). Values are decimal
+digits: `09` is 9 and `010` is 10. An expression that does not parse raises
+`ArgumentError` naming the field.
 
 Step bases follow Vixie cron: a bare value base means *from that value to the
 field maximum*, so `5/15` in the minute field is `5,20,35,50` — not just `5`.
@@ -100,29 +118,46 @@ another scheduler:
 
 - No seconds field (6-field expressions raise; minimum frequency is one minute).
 - No name aliases: use `0`–`7` and `1`–`12`, not `MON` or `JAN`.
-- No `L`, `W`, `#`, `?`, or `@reboot`.
+- No ranges that wrap (`22-2`): write `22,23,0-2`. No hour `24`: use `0`. No `@noon`.
+- No `L`, `W`, `#`, `?`, or `@reboot`. (Native sidekiq-cron entries do take `L` and
+  `#`: [below](#sidekiq-cron-natively-sidekiqcron).)
 
 ---
 
 ## Timezones
 
-`tz` may be an IANA string (`"Europe/Berlin"`), an `ActiveSupport::TimeZone`, or
-a `TZInfo::Timezone`. Nil means UTC.
+`mgr.tz =` and `tz:` take the same forms. Nil means UTC.
 
-The parser walks forward minute by minute evaluating wall-clock components in
-the loop's zone, so DST is handled without special cases:
+| Form | Example |
+|---|---|
+| IANA name | `"America/New_York"` |
+| Rails name (needs ActiveSupport) | `"Eastern Time (US & Canada)"` |
+| `ActiveSupport::TimeZone` | `Time.zone`, `ActiveSupport::TimeZone["Berlin"]` |
+| `TZInfo::Timezone` | `TZInfo::Timezone.get("Europe/Berlin")` |
+
+Redis always holds the IANA name, so a process without ActiveSupport reads it too.
+
+When `TZ` names a zone other than UTC and some loops have none, the server says so
+once at boot, at INFO:
+`[cron] 3 periodic loop(s) have no timezone and run on UTC, not on this process's TZ=…`.
+`wurk preflight` lists the same loops for an app that is migrating.
+
+Schedules are matched against the clock in the loop's zone, so daylight saving
+needs no special cases:
 
 - **Spring forward:** the skipped local hour simply never matches, so a
   `0 2 * * *` loop does not fire on that date.
-- **Fall back:** a *fixed-hour* schedule fires once — the repeated wall-clock
-  minute is detected and the duplicate dropped. An *hourly* schedule (wildcard
-  hour) keeps both repeated hours, because both are genuine runs.
+- **Fall back:** a schedule with set hours fires once for each time it names. When
+  the hour repeats, the repeat is dropped: `0,30 1 * * *` runs at 01:00 and 01:30,
+  not four times. A schedule for *every* hour keeps both, because both are genuine
+  runs.
 
-IANA strings are resolved through `tzinfo` (a soft dependency, always present
-under Rails via ActiveSupport) and memoized process-wide. A missing gem or an
-unknown identifier logs one warning and evaluates the loop **as UTC** rather
-than crashing the poller. Wurk never mutates `ENV['TZ']` — that is process-global
-and would leak the schedule's zone into your `perform` code.
+Names are resolved through `tzinfo` (a soft dependency, always present under Rails
+via ActiveSupport) and memoized process-wide. An unknown name, or a missing gem,
+does not stop the poller. The loop runs **on UTC**, and one WARN names its class,
+its schedule, the bad value and that it runs on UTC; `wurk preflight` reports it
+too. Wurk never mutates `ENV['TZ']` — that is process-global and would leak the
+schedule's zone into your `perform` code.
 
 Changing only a loop's `tz:` keeps its lid, so the loop keeps its stored next
 fire: that one occurrence runs on the old zone's clock, and every later one on
@@ -208,8 +243,10 @@ Consequences worth internalizing:
 
 ## Ticks, downtime, and missed windows
 
-The poller sleeps one interval (60s) *before* its first tick, unless its process wins
-the lock first, so a process that never leads exits without ticking.
+The poller ticks once a minute, just after the minute: each process adds its own
+fixed offset of up to 5s, so a fleet does not check the leader lock in one instant. A
+job due at 09:00 is therefore enqueued within a few seconds of 09:00, whatever second
+the process booted at. A process that wins the lock also ticks at once.
 
 On each tick, for each unpaused loop the poller reads the `nf` mark, fires if
 `nf <= now`, then computes the following fire from **now** — not from the missed
@@ -219,7 +256,8 @@ slot. So after downtime:
   recovery, if an occurrence falls inside the grace (90s by default).
 - The ticks you missed in between are **not** backfilled, however long you were
   down. A slot past the grace is logged and dropped:
-  `[cron] missed tick lid=… klass=… expected_at=… now=… drift=…s — skipped, not backfilled`.
+  `[cron] missed tick lid=… klass=… expected_at=… now=… drift=…s skipped=… — skipped, not backfilled`,
+  and counted in `wurk_cron_missed_grace_total{scheduler="periodic"}`.
   An occurrence still inside the grace fires in its place, so a minutely loop never
   loses the tick. A daily loop whose time passed outside the grace waits for tomorrow.
 - **Exactly one fire per claim.** `loops:<lid>`'s `nf` is claimed by compare-and-swap,
@@ -387,7 +425,7 @@ the loops above. A loop is keyed by a hash of its schedule, class and options
 read only their own keys. Mapping one onto the other would mean a second copy of
 the enable/disable state and a translation while old and new pods overlap, so
 the native code reads and writes exactly what sidekiq-cron 2.3/2.4 does, and the
-two stores share only the crontab parser and the cluster leader:
+two stores share only the cluster leader and the core of the crontab parser:
 
 | Key | Type | Holds |
 |---|---|---|
@@ -432,6 +470,14 @@ poller pushes the occurrence when the class is missing, so it is lost for that
 slot. A vanished class cannot turn into a retry storm, because pushing the bare
 name would run with the entry's default retries.
 
+**A schedule it cannot read is said, not dropped.** The gem would fire it, so an
+entry that does not validate is logged at WARN with its name, its `cron` and the
+reason when it is loaded (`load_from_hash!`, the schedule file, `Job.create`), and
+the poller reports one already in Redis: a WARN and a
+`Wurk::SidekiqCron::Poller::InvalidEntry` to your error handlers, once per problem
+per process. `Job.destroy` and `load_from_hash!` can remove it, and `wurk preflight`
+lists such entries before a cutover.
+
 **The gem wins when both are present.** With `sidekiq-cron` in the bundle, Wurk
 registers no `Sidekiq::Cron` autoload, its `sidekiq/cron*` files load the gem's,
 and the Launcher starts no native poller (asserted by the same interop run).
@@ -443,8 +489,13 @@ and the Launcher starts no native poller (asserted by the same interop run).
 | `Sidekiq::Cron.configure`: `cron_poll_interval`, `cron_history_size`, `reschedule_grace_period`, `default_namespace`, `available_namespaces` (incl. `:auto`), `cron_schedule_file`, `enabled` | same meaning; `cron_poll_interval = 0` starts no poller |
 | `natural_cron_parsing_mode`, `cron_poll_process_count` | accepted and validated, no effect (no natural language; only the leader polls) |
 | `cron`: 5 fields or `@alias`, trailing IANA zone, month/day names | same |
+| `cron`: month ends (`0 0 L * *`, `last`, `-2`, `-7-L`), nth weekdays (`0 9 * * mon#1`, `5#-1`, `fri#last`) | same |
+| `cron`: a leading seconds field of `0` (`0 0 9 * * *`) | same |
 | `cron` with no zone | the process's local zone (`ENV['TZ']`, else the system's), as fugit; not UTC |
-| `cron`: seconds field, natural language (`every day at 5pm`), `L`/`#`, offset zones | not supported: a validation error, returned by `load_from_hash!` and never fired |
+| `cron`: any other seconds field, natural language (`every day at 5pm`), ranges that wrap (`22-2`, `fri-mon`), hour `24`, `@noon`, fugit's `%` and `&`, offset zones | not supported: a validation error, returned by `load_from_hash!`, logged, and never fired |
+| `cron`: a step on one weekday (`1/2`) | differs: fugit reads Monday only, Wurk Monday to Sunday by 2, as in every other field |
+| `cron`: a day of the month that covers them all, beside a weekday (`0 0 */1 * 1`, `1-31`, `1/1`) | differs: fugit ignores the day of the month and runs on Mondays only; Wurk runs **every day**, because either day may match. Write `*` for Mondays only |
+| `cron`: the 29th-31st beside listed months and a weekday (`0 9 31 4 mon`) | differs: fugit drops the months too short for the day, weekdays included; Wurk runs the weekdays |
 | `queue`, `retry`, `args`, `active_job`, `queue_name_prefix`/`_delimiter`, `date_as_argument`, `symbolize_args`, GlobalID args, `description`, `namespace` | same |
 | `reschedule_grace_period` (default 60) | same: the newest occurrence fires if it is at most that late |
 | `config/schedule.yml` loaded on `:startup` | same, server processes only |
@@ -452,9 +503,10 @@ and the Launcher starts no native poller (asserted by the same interop run).
 | Web tab (`require "sidekiq/cron/web"`) | the dashboard's **Cron** page lists the entries beside the loops, with the name under the class: pause/unpause is `disable!`/`enable!`, plus enqueue-now and history |
 | `human_cron` (cronex) | returns the `cron` string |
 
-Compared against fugit: the schedule shapes listed in `interop.rb`, at both 2026
-US clock changes. A fixed-time entry inside a repeated or skipped DST hour, in a
-shape that list does not hold, has not been.
+Compared against fugit in `interop.rb`: the schedule shapes listed there and 60
+random ones across six zones, at both 2026 US clock changes. Not compared:
+`Australia/Lord_Howe`, where after its half-hour clock change fugit misses the first
+runs of the next day and Wurk does not.
 
 ---
 
@@ -479,7 +531,8 @@ keys, so both fire.
 | `name:` | no equivalent — loops are keyed by `lid`, not a name |
 | `Sidekiq::Cron::Job.create/destroy` | `mgr.register` / `Wurk::Cron.unregister(lid)` |
 | `Sidekiq::Cron::Job.all` | `Wurk::Cron::LoopSet.new` |
-| natural-language / 6-field schedules (fugit) | not supported — use 5-field crontab |
+| zone at the end of `cron:`, else the process's own | `tz:` or `mgr.tz`, else **UTC** |
+| natural-language, 6-field, `L` and `#` schedules (fugit) | not supported — use 5-field crontab |
 
 If you'd rather keep the gem, you can: its upstream suite runs against Wurk in
 the ecosystem CI job. The native path is recommended — fewer dependencies,

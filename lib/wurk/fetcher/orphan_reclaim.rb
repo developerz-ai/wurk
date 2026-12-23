@@ -14,12 +14,15 @@ module Wurk
     #
     # The poison-pill verdict is taken in the same script that moves the job
     # (`lua/reclaim_orphan.lua`), so a job past the cap goes straight from the
-    # private list to the dead set and is never visible on its public queue. The
-    # notifications (death handlers, `super_fetch!`, `on_poison`) follow once
+    # private list to the dead set, or nowhere if it is `dead: false`, and is
+    # never visible on its public queue. The notifications (death handlers, `super_fetch!`, `on_poison`) follow once
     # the script has returned, for a job no worker can be running.
     class OrphanReclaim
       THRESHOLD = Middleware::PoisonPill::RECOVERY_THRESHOLD
       TTL = Middleware::PoisonPill::RECOVERY_TTL
+      # The last hour of TTL, in ms: where a kill's counter expires, at random.
+      KILL_EXPIRY_SPREAD = 3_600_000
+      private_constant :KILL_EXPIRY_SPREAD
 
       def initialize(config)
         @config = config
@@ -35,8 +38,7 @@ module Wurk
       # is settled by reading back what it wrote instead (#settle_lost_reply).
       def call(private_list, public_q, payload)
         job = Middleware::PoisonPill.parse(payload)
-        keys = move_keys(private_list, public_q, job)
-        count = moved_count(keys, payload, now)
+        count = moved_count(move_keys(private_list, public_q, job), payload, kill_args(job))
         return false unless count
 
         Metrics::ProcessCounters.increment(:reaper_reclaimed)
@@ -49,10 +51,10 @@ module Wurk
 
       private
 
-      def moved_count(keys, payload, score)
-        @config.redis { |conn| move(conn, keys, payload, score) }
+      def moved_count(keys, payload, kill)
+        @config.redis { |conn| move(conn, keys, payload, kill) }
       rescue RedisClient::ConnectionError => e
-        settle_lost_reply(keys, payload, score, e)
+        settle_lost_reply(keys, payload, kill, e)
       end
 
       def move_keys(private_list, public_q, job)
@@ -64,8 +66,8 @@ module Wurk
 
       # Past maxmemory the counter cannot be written, nor the job killed: it goes
       # back uncounted rather than waiting on the memory it would help free.
-      def move(conn, keys, payload, score)
-        Wurk::Lua::Loader.eval_once(conn, :reclaim_orphan, keys: keys, argv: [payload, THRESHOLD, TTL, score])
+      def move(conn, keys, payload, kill)
+        Wurk::Lua::Loader.eval_once(conn, :reclaim_orphan, keys: keys, argv: [payload, THRESHOLD, TTL, *kill])
       rescue RedisClient::OutOfMemoryError => e
         :uncounted if OomDrain.requeue(conn, e, keys[0], keys[1], payload) == 1
       end
@@ -73,31 +75,37 @@ module Wurk
       # The connection dropped around the script, so it ran or it did not. Only a
       # kill needs settling: the job is gone from the private list, so no later
       # sweep would find it, and the death handlers (a batch's `:death`, a unique
-      # lock's release) would never fire. The script wrote the dead-set member
-      # at the score this call chose, so that exact score proves the kill was
-      # this call's. Returns the recovery count for a kill this call made; nil
-      # for a requeue or a move someone else made, which need nothing more;
-      # raises the original error when the payload is still in the private list,
-      # which is the next pass's to move.
-      def settle_lost_reply(keys, payload, score, error)
-        private_list, _public_q, dead, counter = keys
-        still_there, dead_score, count = @config.redis(idempotent: true) do |conn|
+      # lock's release) would never fire. A kill leaves the recovery counter
+      # expiring at the millisecond this call drew, dead-set entry or not, so
+      # that exact expiry proves the kill was this call's. Returns the recovery
+      # count for a kill this call made; nil for a requeue or a move someone else
+      # made, which need nothing more; raises the original error when the payload
+      # is still in the private list, which is the next pass's to move.
+      def settle_lost_reply(keys, payload, kill, error)
+        private_list, _public_q, _dead, counter = keys
+        still_there, count, expires_at = @config.redis(idempotent: true) do |conn|
           conn.pipelined do |pipe|
             pipe.call('LPOS', private_list, payload, 'RANK', -1)
-            pipe.call('ZSCORE', dead, payload)
-            pipe.call('GET', counter) if counter
+            next unless counter
+
+            pipe.call('GET', counter)
+            pipe.call('PEXPIRETIME', counter)
           end
         end
-        # Exact on purpose: the same double, written by the script and read back.
-        return count.to_i if dead_score && Float(dead_score) == Float(score) # rubocop:disable Lint/FloatComparison
+        return count.to_i if expires_at == kill[1]
         raise error if still_there
 
         nil
       end
 
-      # DeadSet#kill's score format, so the entry sorts with every other kill.
-      def now
-        ::Process.clock_gettime(::Process::CLOCK_REALTIME).to_s
+      # The script's ARGV for a kill: DeadSet#kill's score, so the entry sorts
+      # with every other kill, the counter's expiry, and whether to discard. The
+      # expiry is drawn, not just computed: two reapers after one orphan act within
+      # the same millisecond often enough, and would each claim the other's kill.
+      def kill_args(job)
+        now = ::Process.clock_gettime(::Process::CLOCK_REALTIME)
+        expires_at = ((now + TTL) * 1000).to_i - rand(KILL_EXPIRY_SPREAD)
+        [now.to_s, expires_at, Middleware::PoisonPill.discard?(job) ? '1' : '0']
       end
 
       def queue_name(public_q)

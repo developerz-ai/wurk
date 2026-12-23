@@ -164,19 +164,37 @@ bundle exec wurk      -r ./app.rb -q default -c 5      # single process
 bundle exec wurkswarm -r ./app.rb -q default           # forked swarm
 ```
 
-When `-r` is a **file**, Wurk just `require`s it. When `-r` is a **directory**
-it's treated as a Rails app root and `config/environment.rb` is loaded instead —
-that's the only Rails-aware branch, and it's the host app's call, not the gem's.
+When `-r` is a **file**, that file is what Wurk `require`s. When `-r` is a
+**directory** it's treated as a Rails app root and `config/environment.rb` is
+loaded instead. The one file with Rails handling is a `config/environment.rb`
+whose `config/application.rb` defines a `Rails::Application`, with Rails in the
+bundle: it boots as the directory does. A Rack app with the same two files boots
+as any other file.
 
-**3. Enqueue from anywhere** (web process, console, cron) — just load `wurk`,
-point it at the same Redis, and call the job:
+A file of your own that requires a Rails app (`-r ./worker.rb`) gets no such
+handling, so `config.wurk` does not exist while `config/application.rb` runs and
+setting it raises ``undefined method 'wurk'``. Point `-r` at the app instead, or
+ask first:
 
 ```ruby
-require "wurk"
-Wurk.configure_client { |c| c.redis = { url: ENV.fetch("REDIS_URL") } }
-
-EmailJob.perform_async(42)        # or EmailJob.perform_in(5.minutes, 42)
+config.wurk.embed_in_web = true if config.respond_to?(:wurk)
 ```
+
+**3. Enqueue from another process** (a web process, a console, a cron script). Load the
+file that defines the job, point the client at the same Redis, and call it:
+
+```ruby
+# enqueue.rb
+require_relative "app"
+
+Wurk.configure_client { |c| c.redis = { url: ENV.fetch("REDIS_URL", "redis://localhost:6379/0") } }
+
+EmailJob.perform_async(42)          # now
+EmailJob.perform_in(5 * 60, 42)     # in five minutes; `5.minutes` needs Active Support
+```
+
+A producer that cannot load the job class pushes it by name:
+`Sidekiq::Client.push("class" => "EmailJob", "args" => [42])`.
 
 ### Config file instead of flags
 
@@ -225,6 +243,9 @@ What boot-check runs, and what it does not:
 
 - The app's initializers and `configure_server` blocks run: their load errors
   are what it is for.
+- The settings the runner refuses fail the check too: a bad `WURK_HEALTH_PORT`,
+  a concurrency of 0, a topology with no slots. What a worker is made of gets
+  built for that, and nothing in it is started.
 - No lifecycle event fires (`:startup` included), no periodic loop is
   registered, nothing is forked and nothing is fetched.
 - Without `--redis`, every Redis pool Wurk builds refuses to open a connection,

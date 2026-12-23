@@ -1,0 +1,2 @@
+# Upstream's `rake spec`, whole, without its report of the slowest examples.
+bundle exec rspec --no-profile --format progress

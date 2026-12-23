@@ -28,7 +28,8 @@ module Wurk
     #     ProcessCounters families, the Redis pool gauges and
     #     `wurk_job_duration_seconds` count in the memory of the process that
     #     owns the port, so under a swarm they are a sample of one child. `rate`
-    #     them; a child restart resets them.
+    #     them; a child restart resets them. The reclaim and poison-kill counters
+    #     add the swarm parent's own, read like the restart counters below.
     #   * `wurk_swarm_child_restarts_total` / `wurk_swarm_crash_streak` are the
     #     swarm parent's, read through Swarm::RestartCounters, so they survive
     #     child restarts; present only inside a swarm child.
@@ -43,7 +44,7 @@ module Wurk
 
       CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
       TTL = 1.0
-      PROCESS_FIELDS = %w[busy concurrency beat rss quiet info rtt_us].freeze
+      PROCESS_FIELDS = %w[busy concurrency beat rss quiet rtt_us].freeze
       # The last field of a heartbeat work entry (`{"queue":…,"payload":…,"run_at":…}`);
       # anchored at the end so a `run_at` inside the escaped payload never matches.
       RUN_AT_RE = /"run_at":(\d+(?:\.\d+)?)\}\z/
@@ -154,9 +155,8 @@ module Wurk
       end
 
       def fetch(now) # rubocop:disable Metrics/AbcSize
-        first, detail = read_redis
-        queues, processes = names(first)
-        rows = process_rows(processes, detail.drop(queues.size * 2), local_identities(processes))
+        first, queues, processes, detail, subscriptions = read_redis
+        rows = process_rows(processes, detail.drop(queues.size * 2), subscriptions)
         Snapshot.new(ok: true, taken_at: now, **scalars(first), leader: first[SCALARS.size + SET_HEADS.size],
                      set_heads: heads_of_sets(first), deaths: Deaths.samples(first[SCALARS.size + SET_HEADS.size + 1]),
                      queues: queue_rows(queues, detail, rows), processes: rows)
@@ -168,7 +168,9 @@ module Wurk
       def read_redis
         @config.redis(idempotent: true) do |conn|
           first = conn.pipelined { |pipe| FIRST_PASS.each { |cmd| pipe.call(*cmd) } }
-          [first, Array(conn.pipelined { |pipe| queue_detail(pipe, *names(first)) })]
+          queues, processes = names(first)
+          [first, queues, processes,
+           *QueueConsumers::SUBSCRIPTIONS.read(conn, processes) { |pipe| queue_detail(pipe, queues, processes) }]
         end
       end
 
@@ -184,10 +186,7 @@ module Wurk
       end
 
       # ZRANGE WITHSCORES answers [member, score] (RESP3: [[member, score]]).
-      def head_score(head)
-        score = Array(head).flatten[1]
-        score&.to_f
-      end
+      def head_score(head) = Array(head).flatten[1]&.to_f
 
       def scalars(first)
         SCALARS.keys.zip(first.first(SCALARS.size).map(&:to_i)).to_h
@@ -215,16 +214,16 @@ module Wurk
 
       # An expired identity (dead process not yet pruned from `processes`)
       # answers HMGET with all nils; it is not a process, so it is dropped.
-      def process_rows(processes, detail, locals)
-        oldest = locals.zip(detail.drop(processes.size)).to_h { |id, work| [id, oldest_run_at(work)] }
-        processes.zip(detail).filter_map do |identity, fields|
-          process_row(identity, fields, oldest[identity]) unless fields[2].nil? && fields[0].nil?
+      def process_rows(processes, detail, subscriptions)
+        oldest = local_identities(processes).zip(detail.drop(processes.size)).to_h { |id, w| [id, oldest_run_at(w)] }
+        processes.zip(detail, subscriptions).filter_map do |identity, fields, queues|
+          process_row(identity, fields, queues, oldest[identity]) unless fields[2].nil? && fields[0].nil?
         end
       end
 
-      def process_row(identity, (busy, concurrency, beat, rss, quiet, info, rtt_us), oldest)
+      def process_row(identity, (busy, concurrency, beat, rss, quiet, rtt_us), queues, oldest)
         ProcessRow.new(identity, identity.split(':')[-2].to_i, busy.to_i, concurrency.to_i, beat&.to_f, rss.to_i,
-                       quiet == 'true', QueueConsumers.subscribed(info), rtt_us.to_i, oldest)
+                       quiet == 'true', queues || [], rtt_us.to_i, oldest)
       end
 
       def oldest_run_at(work)

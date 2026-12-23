@@ -63,6 +63,22 @@ module Wurk
     NO_ARGS = [].freeze
     private_constant :NO_ARGS
 
+    # Hex digits in a jid, `SecureRandom.hex(12)`'s 24.
+    JID_LENGTH = 24
+    private_constant :JID_LENGTH
+
+    # What #push_bulk reads itself and never writes to a job. Sidekiq takes these
+    # three as Symbols too (its own docs pass `batch_size:`); any other Symbol key
+    # would be a job field, and is refused.
+    BULK_OPTIONS = %w[at spread_interval batch_size].freeze
+    private_constant :BULK_OPTIONS
+
+    # A push that raised one of these reached a definite answer: Redis refused a
+    # command, or a payload would not serialize and nothing was sent. A lost
+    # connection is not here, because the job may be in Redis.
+    REFUSALS = [RedisClient::CommandError, ::JSON::JSONError, ::EncodingError].freeze
+    private_constant :REFUSALS
+
     attr_accessor :redis_pool
 
     def initialize(pool: nil, config: nil, chain: nil)
@@ -83,12 +99,7 @@ module Wurk
     # @param item [Hash] job payload; must carry `class` and `args`, may carry `at`, `queue`, `jid`, etc.
     # @return [String, nil] jid; nil when client middleware halts the push.
     def push(item)
-      normed  = normalize_item(item)
-      payload = prepare_with_enqueue_claims do
-        result = invoke_chain(normed)
-        verify_json(result) if result
-        [result]
-      end.first
+      payload = prepare_push(item)
       return nil unless payload
 
       buffered = push_with_enqueue_claims([payload])
@@ -102,11 +113,7 @@ module Wurk
     #
     # @return [Hash, nil] the payload to write; nil when middleware halted it.
     def prepare_push(item)
-      prepare_with_enqueue_claims do
-        payload = invoke_chain(normalize_item(item))
-        verify_json(payload) if payload
-        [payload]
-      end.first
+      prepare_with_enqueue_claims { [prepare_payload(item)] }.first
     end
 
     # One #raw_push for every payload, so they should share a queue, a batch
@@ -119,33 +126,41 @@ module Wurk
       payloads.map { |payload| payload['jid'] }
     end
 
-    # @param items [Hash] String keys only: class, args (Array<Array>), at?, spread_interval?, batch_size?, jid?
+    # `args` may be an Enumerator::Lazy of Arrays: its rows are read and written
+    # one slice at a time, so a bad row raises with the slices before it pushed.
+    #
+    # @param items [Hash] String keys: class, args (Array<Array>), at?, spread_interval?, batch_size?, jid?.
+    #   `at`, `spread_interval` and `batch_size` may be Symbols; nil and false mean not given.
     # @return [Array<String, nil>] jids in submission order; nil entries mark middleware-halted jobs.
     def push_bulk(items)
-      args = items['args']
+      items = bulk_items(items)
+      args  = items['args']
       validate_bulk_shape!(items, args)
-      return [] if args.empty?
+      return [] if args.is_a?(Array) && args.empty?
 
-      base      = bulk_base(items)
+      base = items.except('args', *BULK_OPTIONS)
       reject_bulk_collapse!(base)
-      at_values = expand_at(items, args.size)
-      batch_sz  = items['batch_size'] || (at_values ? SCHEDULED_BATCH_SIZE : DEFAULT_BATCH_SIZE)
-      flush_bulk(args, at_values, base, batch_sz)
+      times = bulk_times(items, args)
+      flush_bulk(args, times, base, items['batch_size'] || (times ? SCHEDULED_BATCH_SIZE : DEFAULT_BATCH_SIZE))
     end
 
-    # Marks an IterableJob as cancelled. Returns the Unix epoch timestamp written.
-    # Field name + epoch-second value mirror Sidekiq::IterableJob#cancel! exactly.
-    # TTL = CANCELLATION_PERIOD so other workers observe the flag well after
-    # the dashboard click that issued the cancel.
+    # Marks an IterableJob as cancelled. Returns the Unix epoch second of the
+    # cancellation: the first one, when the job was already cancelled. Field name
+    # and value mirror Sidekiq::Client#cancel! exactly. So does the TTL, given only
+    # to a key that has none: the job may be scheduled weeks ahead and has to find
+    # the flag when it runs.
     def cancel!(jid)
       raise ArgumentError, 'jid must be a non-empty String' if jid.nil? || jid.to_s.empty?
 
-      ts = ::Process.clock_gettime(::Process::CLOCK_REALTIME).to_i
-      pool.with do |conn|
-        conn.call('HSET', "it-#{jid}", 'cancelled', ts)
-        conn.call('EXPIRE', "it-#{jid}", Wurk::IterableJob::CANCELLATION_PERIOD)
+      key = "it-#{jid}"
+      _, cancelled_at, = pool.with do |conn|
+        conn.pipelined do |pipe|
+          pipe.call('HSETNX', key, 'cancelled', ::Process.clock_gettime(::Process::CLOCK_REALTIME).to_i)
+          pipe.call('HGET', key, 'cancelled')
+          pipe.call('EXPIRE', key, Wurk::IterableJob::STATE_TTL, 'NX')
+        end
       end
-      ts
+      cancelled_at.to_i
     end
 
     # Flush batched payloads (each carrying a `bid`) to Redis in one pipeline.
@@ -154,13 +169,28 @@ module Wurk
     def flush_batched(payloads)
       return if payloads.empty?
 
-      tracked_push(payloads)
-    rescue ConnectionPool::TimeoutError, RedisClient::ConnectionError => e
-      release_rejected_enqueue_payloads(payloads, e)
-      raise
+      releasing_refused_claims(payloads) { tracked_push(payloads) }
     end
 
+    # Gives back whatever the push of `payload` claimed: its unique lock, its
+    # throttle slot, its native `lock:`. Only for a job that is certain never to
+    # reach Redis; a claim left behind would drop the caller's retry as a duplicate.
+    #
+    # A native claim is marked submitted as the write goes out. The caller knows how
+    # that write ended, so it is marked back.
     def self.abandon_rejected_enqueue(payload)
+      Wurk::Unique.release_refused(payload)
+      Wurk::Throttle.release_refused(payload)
+      return unless payload.instance_variable_get(:@wurk_enqueue_claim)
+
+      payload.instance_variable_set(:@wurk_enqueue_rejected, true)
+      abandon_native_claim(payload)
+    end
+
+    # The native `lock:` half alone, for a push lost to a dead connection. The
+    # others stay until their TTL there: reaching Redis to release them would
+    # make the caller wait out the same outage again.
+    def self.abandon_native_claim(payload)
       return unless payload.instance_variable_get(:@wurk_enqueue_rejected)
 
       locksmith, token = payload.instance_variable_get(:@wurk_enqueue_claim)
@@ -186,21 +216,23 @@ module Wurk
         klass.perform_in(interval, *)
       end
 
-      # Thread-local pool override. Re-entrant calls are rejected — Sidekiq
-      # raises here too, because nested `via` would silently shadow. The
-      # begin/ensure guards the slot so a raise on entry doesn't clear the
-      # outer caller's pool.
+      # Thread-local pool override for the block. It outranks a job class's
+      # `pool` option and loses to a per-call `set(pool:)`. Nests like Sidekiq's:
+      # the inner pool applies inside the inner block, then the outer one again.
       def via(pool)
         raise ArgumentError, 'pool is required' if pool.nil?
-        raise 'Wurk::Client.via is not re-entrant' if Thread.current[:wurk_via_pool]
 
+        outer = via_pool
         Thread.current[:wurk_via_pool] = pool
         begin
           yield
         ensure
-          Thread.current[:wurk_via_pool] = nil
+          Thread.current[:wurk_via_pool] = outer
         end
       end
+
+      # The pool of the innermost #via block on this thread, or nil.
+      def via_pool = Thread.current[:wurk_via_pool]
     end
 
     private
@@ -215,8 +247,29 @@ module Wurk
     # Bulk keeps its walk inside the block on purpose: a client middleware that
     # halts the job there short-circuits the walk, and hoisting it out would
     # raise on args that middleware was about to drop.
+    #
+    # Middleware may have claimed something for the job by then (a unique lock, a
+    # throttle slot), so args refused here give it back.
+    def prepare_payload(item)
+      normed  = normalize_item(item)
+      payload = invoke_chain(item['class'], normed) { normed }
+      return nil unless payload
+
+      verify_or_release(payload)
+      payload
+    end
+
+    def verify_or_release(payload)
+      verify_json(payload)
+    rescue ArgumentError
+      Wurk::Client.abandon_rejected_enqueue(payload)
+      raise
+    end
+
     def prepare_with_enqueue_claims(&)
-      return yield unless defined?(Wurk::UniqueJobs::Middleware::Client)
+      # Still an unloaded autoload: no chain can hold the native `lock:` middleware
+      # yet, and naming it here would load 15 files on the first push of every app.
+      return yield if Wurk.autoload?(:UniqueJobs)
       return yield if @chain.respond_to?(:exists?) && !@chain.exists?(Wurk::UniqueJobs::Middleware::Client)
 
       collect_enqueue_claims(&)
@@ -255,10 +308,55 @@ module Wurk
     end
 
     def push_with_enqueue_claims(payloads)
-      raw_push(payloads)
+      releasing_refused_claims(payloads) { raw_push(payloads) }
+    end
+
+    def releasing_refused_claims(payloads)
+      yield
     rescue ConnectionPool::TimeoutError, RedisClient::ConnectionError => e
       release_rejected_enqueue_payloads(payloads, e)
       raise
+    rescue *REFUSALS => e
+      release_refused_payloads(payloads, e)
+      raise
+    end
+
+    # Those of `payloads` the write path left on the error (#refuse). Only this
+    # push's own: an error out of a nested push, or out of a replay of the
+    # reliable_push buffer, names jobs that are someone else's to release.
+    def release_refused_payloads(payloads, error)
+      refused = {}.compare_by_identity
+      error.instance_variable_get(:@wurk_refused_payloads)&.each { |payload| refused[payload] = true }
+      payloads.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) if refused.key?(payload) }
+    end
+
+    # Leaves on `error` the payloads certain not to be in Redis, for whoever
+    # holds their claims.
+    def refuse(error, payloads)
+      noted = error.instance_variable_get(:@wurk_refused_payloads) || []
+      error.instance_variable_set(:@wurk_refused_payloads, noted + payloads)
+    end
+
+    # Which of `group`, written together, are certain not to be in Redis. One that
+    # would not serialize stopped the pipeline before it went out. Otherwise the
+    # error replies name their commands: LPUSH and ZADD carry the whole group, and
+    # a batched job has a script call of its own, known by its jid. An error that
+    # names none (redis-client < 0.23 reports only the first) proves nothing.
+    def refused_by(error, group)
+      return group unless error.is_a?(RedisClient::CommandError)
+      return group if failed_commands(error, 'LPUSH', 'ZADD').any?
+
+      named = failed_commands(error, 'EVALSHA', 'EVAL').flatten.to_set
+      group.select { |payload| named.include?(payload['jid']) }
+    end
+
+    def failed_commands(error, *verbs)
+      commands = []
+      while error
+        commands << Array(error.command)
+        error = error.respond_to?(:next_error) ? error.next_error : nil
+      end
+      commands.select { |command| verbs.include?(command.first.to_s.upcase) }
     end
 
     def release_rejected_enqueue_payloads(payloads, error)
@@ -267,30 +365,53 @@ module Wurk
       payloads.each do |payload|
         next if payload.instance_variable_get(:@wurk_enqueue_buffered)
 
-        Wurk::Client.abandon_rejected_enqueue(payload)
+        Wurk::Client.abandon_native_claim(payload)
       end
     end
 
-    def invoke_chain(normed)
-      @chain.invoke(normed['class'], normed, normed['queue'], pool) { normed }
+    # `job_class` as the caller gave it, a Class or a String, which is what
+    # Sidekiq hands middleware.
+    #
+    # Middleware that digests the args (unique, throttle) can trip over a NaN
+    # before they are verified. They are verified then, so the caller still gets
+    # the strict check's error, which names the job.
+    def invoke_chain(job_class, normed, &)
+      @chain.invoke(job_class, normed, normed['queue'], pool, &)
+    rescue ::JSON::GeneratorError
+      verify_json(normed)
+      raise
     end
 
-    def invoke_chain_verified(normed)
-      @chain.invoke(normed['class'], normed, normed['queue'], pool) do
+    # Nil when a middleware halted the job, whether it answered nil or false.
+    def invoke_chain_verified(job_class, normed)
+      invoke_chain(job_class, normed) do
         verify_json(normed)
         normed
+      end || nil
+    end
+
+    # A copy of the caller's Hash holding #push_bulk's own options under String
+    # keys. A nil or false one is dropped, and such a `jid` with it: Sidekiq reads
+    # them as not given.
+    def bulk_items(items)
+      raise ArgumentError, "Bulk items must be a Hash with 'class' and 'args' keys: `#{items}`" unless items.is_a?(Hash)
+
+      items = items.dup
+      BULK_OPTIONS.each do |name|
+        given = [items.delete(name), items.delete(name.to_sym)].find(&:itself)
+        items[name] = given if given
       end
+      items.delete('jid') unless items['jid']
+      items
     end
 
     def validate_bulk_shape!(items, args)
-      raise ArgumentError, "Bulk items must be a Hash with 'class' and 'args' keys: `#{items}`" unless items.is_a?(Hash)
-
       symbol_keys = items.keys.grep(Symbol)
       # Symbol keys raise here exactly like #push does (spec §31.1) and are
       # never stringified, so every read below can rely on String keys only.
       raise ArgumentError, "Bulk push keys must be Strings: `#{symbol_keys.inspect}`" unless symbol_keys.empty?
       raise ArgumentError, "Bulk arguments must be an Array of Arrays: `#{args.inspect}`" unless valid_bulk_args?(args)
-      raise ArgumentError, "Job 'jid' is only allowed with a single-job bulk" if explicit_jid?(items) && args.size > 1
+      raise ArgumentError, "Job 'jid' is only allowed with a single-job bulk" if jid_for_many?(items, args)
       raise ArgumentError, "Cannot pass both 'at' and 'spread_interval'" if conflicting_schedule?(items)
     end
 
@@ -298,18 +419,14 @@ module Wurk
       items.key?('at') && items.key?('spread_interval')
     end
 
+    # A lazy source is checked a slice at a time, as it is read (#flush_bulk).
     def valid_bulk_args?(args)
-      args.is_a?(Array) && args.all?(Array)
+      args.is_a?(Enumerator::Lazy) || (args.is_a?(Array) && args.all?(Array))
     end
 
-    def explicit_jid?(items)
-      items.key?('jid')
-    end
-
-    def bulk_base(items)
-      base = items.dup
-      %w[args at spread_interval batch_size].each { |k| base.delete(k) }
-      base
+    # A lazy source may not know its size, and then may hold more than one job.
+    def jid_for_many?(items, args)
+      items.key?('jid') && (args.size.nil? || args.size > 1)
     end
 
     # Up front, before the first slice is written — a policy discovered halfway
@@ -325,11 +442,12 @@ module Wurk
       Wurk::Collapse.reject_bulk!(base['class'], base[key] || class_defaults_for(base['class'])[key])
     end
 
-    def flush_bulk(args, at_values, base, batch_size)
+    def flush_bulk(args, times, base, batch_size)
       jids = []
-      args.each_slice(batch_size).with_index do |slice, slice_index|
-        offset  = slice_index * batch_size
-        ats     = at_values && at_values[offset, slice.size]
+      args.each_slice(batch_size) do |slice|
+        raise ArgumentError, "Bulk arguments must be an Array of Arrays: `#{slice.inspect}`" unless slice.all?(Array)
+
+        ats = times&.call(jids.size, slice.size)
         payloads = prepare_with_enqueue_claims { build_bulk_payloads(slice, base, ats) }
         enqueue_bulk_payloads(payloads.compact)
         jids.concat(payloads.map { |p| p && p['jid'] })
@@ -344,49 +462,81 @@ module Wurk
       emit_enqueued(payloads, buffered)
     end
 
-    # Only `args` and `jid` differ between the jobs of a slice, so normalizing
-    # runs once and each job is a merge over the result. A per-job `at` keeps
-    # the full walk: the expiry and deadline stamps are measured from it.
-    def build_bulk_payloads(slice, base, ats)
-      if ats
-        return slice.each_with_index.map do |job_args, idx|
-          invoke_chain_verified(normalize_item(base.merge('args' => job_args, 'at' => ats[idx])))
-        end
-      end
-
+    # Only `args`, `jid` and a scheduled job's `at` differ between the jobs of a
+    # slice, so normalizing runs once and each job is a copy of the result. Expiry
+    # and deadline stamps are measured from each job's own `at`, so a scheduled
+    # slice carrying either keeps the full walk per job.
+    #
+    # @return [Proc] (args, index in the slice) → normalized job
+    def bulk_job_builder(base, ats, count)
       template = normalize_item(base.merge('args' => NO_ARGS))
-      explicit_jid = base['jid']
-      slice.map do |job_args|
-        invoke_chain_verified(template.merge('args' => job_args, 'jid' => explicit_jid || SecureRandom.hex(12)))
+      jids     = bulk_jids(base['jid'], count)
+      return stamped_job_builder(base, ats, jids) if ats && (template['expires_in'] || template['deadline'])
+
+      lambda do |args, i|
+        job = template.dup
+        job['args'] = args
+        job['jid']  = jids[i]
+        job['at']   = ats[i] if ats
+        job
       end
     end
 
-    def expand_at(items, count)
-      return expand_spread(items, count) unless items.key?('at')
+    def stamped_job_builder(base, ats, jids)
+      ->(args, i) { normalize_item(base.merge('args' => args, 'at' => ats[i], 'jid' => jids[i])) }
+    end
 
-      at = items['at']
-      case at
+    # One random draw for the whole slice, since a draw is a system call. An
+    # explicit jid means a single-job bulk.
+    #
+    # A test suite that stubs `SecureRandom.hex` to know its jids stubs the call
+    # Sidekiq makes, one per job, so that is the call it gets.
+    def bulk_jids(explicit, count)
+      return [explicit] if explicit
+
+      stubbed = SecureRandom.singleton_methods(false).include?(:hex)
+      return Array.new(count) { SecureRandom.hex(JID_LENGTH / 2) } if stubbed
+
+      hex = SecureRandom.hex(count * JID_LENGTH / 2)
+      Array.new(count) { |i| hex.byteslice(i * JID_LENGTH, JID_LENGTH) }
+    end
+
+    # Whatever stops the slice, none of it is written, so the rows already built
+    # give back what they claimed. An `ensure`, because a request timeout and a
+    # worker's hard shutdown pass by every `rescue`.
+    def build_bulk_payloads(slice, base, ats)
+      built = []
+      build = bulk_job_builder(base, ats, slice.size)
+      slice.each_with_index { |args, i| built << invoke_chain_verified(base['class'], build.call(args, i)) }
+      complete = true
+      built
+    ensure
+      built.compact.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) } unless complete
+    end
+
+    # Nil for an immediate bulk, else a callable answering the run times of the
+    # `size` jobs from `offset`: a lazy source has no count to expand up front.
+    def bulk_times(items, args)
+      case at = items['at']
+      when nil then spread_times(items['spread_interval'])
+      when Numeric then ->(_offset, size) { Array.new(size, at) }
       when Array
-        raise ArgumentError, "'at' array size must match args" unless at.size == count
+        raise ArgumentError, "'at' array size must match args" unless at.size == args.size
         raise ArgumentError, "'at' array must contain only Numeric values" unless at.all?(Numeric)
 
-        at
-      when Numeric
-        Array.new(count, at)
+        ->(offset, size) { at[offset, size] }
       else
         raise ArgumentError, "'at' must be Numeric or Array<Numeric>"
       end
     end
 
-    def expand_spread(items, count)
-      return nil unless items.key?('spread_interval')
-
-      spread = items['spread_interval']
+    def spread_times(spread)
+      return nil if spread.nil?
       raise ArgumentError, "'spread_interval' must be positive Numeric" unless spread.is_a?(Numeric) && spread.positive?
 
       window = [spread.to_f, SPREAD_INTERVAL_FLOOR].max
       now    = ::Process.clock_gettime(::Process::CLOCK_REALTIME)
-      Array.new(count) { now + (rand * window) }
+      ->(_offset, size) { Array.new(size) { now + (rand * window) } }
     end
 
     # Inside a `Batch#jobs` block immediate batched pushes are accumulated in
@@ -510,12 +660,21 @@ module Wurk
 
     # Batch#jobs path: accumulate each non-scheduled batched payload into
     # the active buffer, flushing every N adds (when `buffer.ready?`).
+    #
+    # The write happens up to a whole block later, so the args are copied now: a
+    # caller refilling one Array for every job would otherwise rewrite the jobs
+    # it has already pushed.
     def buffer_add(buffer, payloads)
-      payloads.each do |payload|
-        buffer.add([payload])
+      waiting = payloads.dup
+      payloads.each { |payload| payload['args'] = JobUtil.snapshot(payload['args']) }
+      until waiting.empty?
+        buffer.add([waiting.shift])
         flush_batched(buffer.drain) if buffer.ready?
       end
       nil
+    rescue *REFUSALS => e
+      refuse(e, waiting)
+      raise
     end
 
     def atomic_push(conn, payloads)
@@ -536,11 +695,16 @@ module Wurk
     # duplicate the scheduled entry.
     def push_scheduled_split(conn, payloads)
       batched, plain = payloads.partition { |j| j['bid'] }
-      unless plain.empty?
-        enqueue_group(conn, plain) { conn.pipelined { |pipe| push_scheduled(pipe, plain) } }
-        mark_delivered(plain)
-      end
+      push_scheduled_group(conn, plain, batched) unless plain.empty?
       push_batched_scheduled_pipelined(conn, batched) unless batched.empty?
+    end
+
+    def push_scheduled_group(conn, plain, waiting)
+      enqueue_group(conn, plain) { conn.pipelined { |pipe| push_scheduled(pipe, plain) } }
+      mark_delivered(plain)
+    rescue *REFUSALS => e
+      refuse(e, refused_by(e, plain) + waiting)
+      raise
     end
 
     def enqueue_command(connection, *)
@@ -569,7 +733,7 @@ module Wurk
     def push_immediate(conn, payloads)
       now = now_in_millis
       batched, plain = payloads.partition { |j| j['bid'] }
-      push_plain(conn, plain, now) unless plain.empty?
+      push_plain(conn, plain, now, batched) unless plain.empty?
       push_batched_pipelined(conn, batched, now) unless batched.empty?
     end
 
@@ -579,22 +743,32 @@ module Wurk
     # reliable_push ledger, or a later slice's failure would report it as
     # undelivered.
     def push_batched_pipelined(conn, batched, now)
-      batched.each_slice(BATCH_PIPELINE_SLICE) do |slice|
+      each_batched_slice(batched) do |slice|
         enqueue_group(conn, slice) do
           eval_batched_slice(conn) { |pipe, eval_method| push_batched(pipe, slice, now, eval_method: eval_method) }
         end
+      end
+    end
+
+    def each_batched_slice(batched)
+      waiting = batched.each_slice(BATCH_PIPELINE_SLICE).to_a
+      until waiting.empty?
+        slice = waiting.shift
+        yield slice
         mark_delivered(slice)
       end
+    rescue *REFUSALS => e
+      refuse(e, refused_by(e, slice) + waiting.flatten(1))
+      raise
     end
 
     # Same slicing and NOSCRIPT recovery as push_batched_pipelined, for the
     # scheduled batched path (BATCH_SCHEDULE instead of BATCH_PUSH).
     def push_batched_scheduled_pipelined(conn, batched)
-      batched.each_slice(BATCH_PIPELINE_SLICE) do |slice|
+      each_batched_slice(batched) do |slice|
         enqueue_group(conn, slice) do
           eval_batched_slice(conn) { |pipe, eval_method| push_batched_scheduled(pipe, slice, eval_method: eval_method) }
         end
-        mark_delivered(slice)
       end
     end
 
@@ -637,11 +811,18 @@ module Wurk
     # all destined for the same queue) without paying for the `group_by`
     # Hash + per-group Array allocations; only a genuinely mixed-queue batch
     # falls through to grouping.
-    def push_plain(conn, payloads, now)
+    #
+    # `waiting` is what this push would write next: unsent, if a group here is
+    # refused, along with the groups after it.
+    def push_plain(conn, payloads, now, waiting)
       queue = uniform_queue(payloads)
       return push_plain_group(conn, queue, payloads, now) if queue
 
-      payloads.group_by { |j| j['queue'] }.each { |q, jobs| push_plain_group(conn, q, jobs, now) }
+      groups = payloads.group_by { |j| j['queue'] }.to_a
+      push_plain_group(conn, *groups.shift, now) until groups.empty?
+    rescue *REFUSALS => e
+      refuse(e, groups.to_a.flat_map(&:last) + waiting)
+      raise
     end
 
     def uniform_queue(payloads)
@@ -664,8 +845,9 @@ module Wurk
         end
       end
       mark_delivered(jobs)
-    rescue RedisClient::CommandError => e
-      mark_delivered(jobs) if lpush_applied?(e)
+    rescue *REFUSALS => e
+      mark_delivered(jobs) if e.is_a?(RedisClient::CommandError) && lpush_applied?(e)
+      refuse(e, refused_by(e, jobs))
       raise
     end
 
@@ -718,13 +900,15 @@ module Wurk
     def push_batched(conn, payloads, now, eval_method: :eval_cached)
       payloads.each do |j|
         j['enqueued_at'] = now
+        Wurk::Batch::Repush.note(j)
         Wurk::Lua::Loader.public_send(
           eval_method,
           conn,
           :batch_push,
           keys: ["b-#{j['bid']}", "b-#{j['bid']}-jids", "queue:#{j['queue']}", 'queues',
                  "b-#{j['bid']}-died", 'dead-batches'],
-          argv: [j['queue'], j['jid'], Wurk.dump_json(j), j['bid'], Wurk::Batch::DEFAULT_EXPIRY_SECONDS]
+          argv: [j['queue'], j['jid'], Wurk.dump_json(j), j['bid'], Wurk::Batch::DEFAULT_EXPIRY_SECONDS,
+                 JobUtil.returning_to_batch?(j) ? '1' : '']
         )
       end
       # Same pipeline, so a batched tracked push keeps its one round trip too.
@@ -743,19 +927,20 @@ module Wurk
     # #push_batched_scheduled_pipelined into one round trip per slice.
     def push_batched_scheduled(conn, payloads, eval_method: :eval_cached)
       payloads.each do |j|
+        Wurk::Batch::Repush.note(j)
         Wurk::Lua::Loader.public_send(
           eval_method,
           conn,
           :batch_schedule,
           keys: ['schedule', "b-#{j['bid']}", "b-#{j['bid']}-jids"],
           argv: [j['at'].to_s, Wurk.dump_json(j.except('enqueued_at', 'at')), j['jid'],
-                 Wurk::Batch::DEFAULT_EXPIRY_SECONDS]
+                 Wurk::Batch::DEFAULT_EXPIRY_SECONDS, JobUtil.returning_to_batch?(j) ? '1' : '']
         )
       end
     end
 
     def pool
-      @redis_pool || Thread.current[:wurk_via_pool] || @config.redis_pool
+      @redis_pool || Wurk::Client.via_pool || @config.redis_pool
     end
 
     # Record a write Redis has acknowledged, for {Client::Buffered} to subtract

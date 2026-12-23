@@ -12,7 +12,7 @@ module Wurk
     class Keyspace
       PAGE = 1000
       PROGRESS_EVERY = 100_000
-      # Lists and batches kept for a closer look. Far above any real fleet's
+      # Lists, batches and cron entries kept for a closer look. Far above any real fleet's
       # private lists; a keyspace with more has a bigger problem than this report.
       RETAINED = 10_000
 
@@ -25,7 +25,7 @@ module Wurk
       COUNTED = %w[private_lists batches unique_sha1 unique_sha256 unique_other gem_locks gem_keys
                    cron_entries namespaced_queues limiters].freeze
 
-      attr_reader :scanned, :counts, :private_lists, :batches
+      attr_reader :scanned, :counts, :private_lists, :batches, :cron_entries
 
       def initialize(reader, limit:, pause: 0.005, progress: nil)
         @reader = reader
@@ -37,6 +37,7 @@ module Wurk
         @counts = COUNTED.to_h { |name| [name, 0] }
         @private_lists = []
         @batches = []
+        @cron_entries = []
       end
 
       def truncated? = @truncated
@@ -76,7 +77,7 @@ module Wurk
         when /\Ab-/ then classify_batch(key)
         when /\Aunique:/ then classify_unique(key)
         when /\Auniquejobs:/ then classify_gem_lock(key)
-        when /\Acron_job:/ then @counts['cron_entries'] += 1 unless key.end_with?(':enqueued', ':jid_history')
+        when /\Acron_job:/ then classify_cron_entry(key)
         when /\Almtr/ then @counts['limiters'] += 1
         when NAMESPACED_QUEUE then @counts['namespaced_queues'] += 1
         end
@@ -89,6 +90,10 @@ module Wurk
 
       def classify_batch(key)
         retain(@batches, 'batches', key) unless key.match?(BATCH_SUFFIX)
+      end
+
+      def classify_cron_entry(key)
+        retain(@cron_entries, 'cron_entries', key) unless key.end_with?(':enqueued', ':jid_history')
       end
 
       def classify_unique(key)

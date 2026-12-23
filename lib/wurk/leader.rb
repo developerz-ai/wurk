@@ -5,6 +5,7 @@ require_relative 'component'
 require_relative 'fetcher/oom_drain'
 require_relative 'lua'
 require_relative 'metrics/process_counters'
+require_relative 'leader/transition_log'
 require_relative 'pool_checkout'
 require_relative 'timer_loop'
 
@@ -36,6 +37,8 @@ module Wurk
   #
   # Spec: docs/target/sidekiq-ent.md §6.
   class Leader
+    include TransitionLog
+
     DEFAULT_KEY = 'dear-leader'
     TOKEN_KEY = 'leader-token'
     DEFAULT_TTL = 30
@@ -118,6 +121,7 @@ module Wurk
       if transition == :gained
         Metrics::ProcessCounters.increment(:leader_acquired)
         @token = redis_call { |c| next_token(c) }
+        log_gained
         invoke_hook(@on_acquired) if @on_acquired
         dispatch_leader_event
       end
@@ -140,9 +144,8 @@ module Wurk
       redis_call(idempotent: true) do |c|
         Wurk::Lua::Loader.eval_cached(c, :release_if_owner, keys: [@key], argv: [@owner])
       end
-      @held = false
-      @token = nil
-      nil
+      log_released
+      step_down
     end
 
     def leader?
@@ -218,7 +221,9 @@ module Wurk
         return outcome
       end
 
+      was_leader = @held
       step_down
+      log_lost if was_leader
       read_lease_remaining
       nil
     end
@@ -253,6 +258,7 @@ module Wurk
     def step_down
       @held = false
       @token = nil
+      nil
     end
 
     def dispatch_leader_event
@@ -331,12 +337,9 @@ module Wurk
       acquire
     rescue StandardError => e
       @campaign_failed = true
+      log_unconfirmed(e)
       step_down
       report(e)
-    end
-
-    def report(error)
-      @config.handle_exception(error, context: THREAD_NAME) if @config.respond_to?(:handle_exception)
     end
 
     def wait_next

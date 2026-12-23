@@ -16,7 +16,7 @@ module ChangedChecks
 
   module_function
 
-  STAGES = %w[rubocop tests guards unit parity frontend python].freeze
+  STAGES = %w[rubocop tests guards unit parity frontend python typescript].freeze
 
   # stage => its files (empty: the stage takes none), in the order to run them.
   def plan(changed, tests)
@@ -41,6 +41,7 @@ module ChangedChecks
     when ORACLES then [['parity', []]]
     when %r{\Afrontend/} then [['frontend', []]]
     when %r{\Aclients/python/} then [['python', []], ['guards', []]]
+    when %r{\Aclients/typescript/}, 'docs/api/openapi.yaml' then [['typescript', []], ['guards', []]]
     when GUARDED then [['guards', []]]
     when %r{\A(?:lib|app)/} then [*code_stages(file, tests), ['parity', []]]
     else code_stages(file, tests)

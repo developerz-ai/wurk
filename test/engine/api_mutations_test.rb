@@ -280,14 +280,17 @@ class ApiMutationsTest < Wurk::Test::EngineCase
   # rather than being reported against every remaining key.
   def test_bulk_redis_error_is_503_not_a_per_entry_failure
     score, jid = push_to_zset('retry')
-    ::Wurk::SortedEntry.alias_method(:__orig_retry, :retry)
-    ::Wurk::SortedEntry.define_method(:retry) { raise RedisClient::CannotConnectError, 'down' }
+    # The class's own method: once a test of this process has called reliable_push!, a
+    # prepended one is found first, and putting that back here would make it call itself.
+    original = ::Wurk::Client.instance_method(:push_prepared)
+    original = original.super_method until original.owner == ::Wurk::Client
+    ::Wurk::Client.define_method(:push_prepared) { |*| raise RedisClient::CannotConnectError, 'down' }
     post '/wurk/api/retries', { keys: ["#{score}|#{jid}"], cmd: 'retry' }
 
     assert_equal 503, last_response.status
+    assert_equal([jid], fetch_set('retry').map { |j| j['jid'] })
   ensure
-    ::Wurk::SortedEntry.alias_method(:retry, :__orig_retry)
-    ::Wurk::SortedEntry.remove_method(:__orig_retry)
+    ::Wurk::Client.define_method(:push_prepared, original)
   end
 
   # --- Scheduled ----------------------------------------------------------

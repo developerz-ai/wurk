@@ -5,17 +5,22 @@
 Leader-elected, so each tick fires **exactly once** across the cluster:
 
 ```ruby
-Wurk::Cron.register("nightly report", "0 4 * * *", "ReportJob", [], queue: "low")
+Wurk.configure_server do |config|
+  config.periodic do |mgr|
+    mgr.tz = "Europe/Paris"   # optional: loops run on UTC unless you say otherwise
+    mgr.register("0 4 * * *", "ReportJob", queue: "low")
+  end
+end
 ```
 
-5-field crontab plus `@hourly`/`@daily`/etc., ranges, steps, and per-loop timezones. The dashboard's Cron page shows each loop's schedule and last-fired time.
+5-field crontab plus `@hourly`/`@daily`/etc., ranges, steps, and per-loop timezones (`tz:`). The dashboard's Cron page shows each loop's schedule and last-fired time.
 
 ## Rate limiters
 
 Five strategies (Enterprise parity), wrapped around the work you want to limit:
 
 ```ruby
-limiter = Wurk::Limiter.bucket("emails", 100, :minute)   # token bucket
+limiter = Wurk::Limiter.bucket("emails", 100, :minute)   # 100 per calendar minute
 limiter.within_limit { Mailer.deliver(...) }
 ```
 

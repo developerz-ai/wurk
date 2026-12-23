@@ -69,6 +69,7 @@ module Wurk
       private
 
       def build_payloads
+        check_retention!
         buffer = Wurk::Batch::Buffer.new([], nil)
         without_enclosing_batch do
           @flow.nodes.each { |node| buffer.add([payload_for(node)]) }
@@ -94,6 +95,16 @@ module Wurk
           raise InvalidGraph, "#{node.label} pipes from #{node.source.label}, which declares encrypt: true; " \
                               'an encrypted job stores no result for a pipe to carry'
         end
+      end
+
+      # Asked before any node is built: building one runs the client middleware, and
+      # the unique lock it takes would outlive the refusal.
+      def check_retention!
+        return unless Wurk::Status.retention(@config)&.zero? && (node = @flow.nodes.find(&:piped?))
+
+        raise InvalidGraph, "#{node.label} pipes from #{node.source.label}, but status_retention is 0: " \
+                            'a result is deleted as soon as its job succeeds, so there is none to carry. ' \
+                            'Set status_retention above 0, or leave it unset'
       end
 
       # Built in topological order, handed back in declaration order. The two

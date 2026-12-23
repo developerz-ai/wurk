@@ -429,11 +429,13 @@
   align-items: center;
   gap: to-rem(9);
 }
+// Root tokens, not the `--obs-*` aliases: the job lists use it outside `.obs`,
+// where an alias resolves to nothing and the active tab looks like the others.
 .obs-seg {
   display: inline-flex;
-  background: var(--obs-surface);
-  border: to-rem(1) solid var(--obs-border);
-  border-radius: var(--obs-radius-sm);
+  background: var(--surface);
+  border: to-rem(1) solid var(--border);
+  border-radius: var(--radius-sm);
   padding: to-rem(3);
   gap: to-rem(2);
 }
@@ -443,7 +445,7 @@
   padding: to-rem(6) to-rem(16);
   border: none;
   background: transparent;
-  color: var(--obs-muted);
+  color: var(--text-muted);
   border-radius: to-rem(3);
   cursor: pointer;
   transition:
@@ -451,11 +453,11 @@
     color var(--dur-fast) var(--ease-standard);
 }
 .obs-seg button:hover {
-  color: var(--obs-text-2);
+  color: var(--text);
 }
 .obs-seg button.is-active {
-  background: var(--obs-surface-2);
-  color: var(--obs-text);
+  background: var(--surface-strong);
+  color: var(--text-bright);
 }
 .obs-grid2 {
   display: grid;

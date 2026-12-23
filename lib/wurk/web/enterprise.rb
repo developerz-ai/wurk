@@ -298,6 +298,11 @@ module Wurk
           Wurk::Metrics::Query.queue_history(bucket, window, queues: queues, now: now)
         end
 
+        # Depth of all queues together over the same window: `[{at:, size:}, …]`.
+        def queue_depths(bucket, window:, now: ::Time.now)
+          Wurk::Metrics::Query.queue_depths(bucket, window, now: now)
+        end
+
         # Ent §5.3 Historical snapshots from the `history:metrics` stream,
         # oldest→newest. Returns `[{at:, processed:, failures:, …}, …]`.
         def snapshots(limit: Wurk::History::STREAM_DEFAULT_LIMIT)

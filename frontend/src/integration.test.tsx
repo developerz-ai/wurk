@@ -52,7 +52,7 @@ describe('routing + nav', () => {
     renderApp();
 
     expect(await screen.findByText('DASHBOARD PAGE')).toBeInTheDocument();
-    const dashLink = screen.getByRole('link', { name: 'Wurk — dashboard home' });
+    const dashLink = screen.getByRole('link', { name: /Wurk — dashboard home/ });
     expect(dashLink).toHaveAttribute('aria-current', 'page');
 
     const queuesLink = screen.getByRole('link', { name: 'Queues' });

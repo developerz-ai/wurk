@@ -320,7 +320,7 @@ class PreflightTest < Wurk::Test::UnitCase
 
   def test_known_broken_gems_and_a_released_sidekiq_are_findings
     report = Wurk::Preflight::Report.new('preflight')
-    specs = { 'sidekiq-status' => Object.new,
+    specs = { 'sidekiq-throttled' => Object.new,
               'sidekiq' => Struct.new(:full_gem_path, :version).new('/gems/sidekiq-7.3.10', '7.3.10') }
 
     checks_for(report).app(specs: specs)
@@ -572,7 +572,67 @@ class PreflightTest < Wurk::Test::UnitCase
     assert_equal pushed['jid'], doc.dig('sections', 'canary', 'pushed', 'a')
   end
 
+  # --- periodic schedules --------------------------------------------------
+
+  # "Clean" was the answer with entries the gem fires and Wurk would not.
+  def test_preflight_names_sidekiq_cron_entries_wurk_cannot_read
+    cron_entry('offices_close', 'every day at 5pm')
+    cron_entry('each_second', '* * * * * *')
+    cron_entry('month_end', '0 0 L * *')
+    cron_entry('nightly', '00 09 * * * America/New_York')
+    cron_entry('off', 'every day at 6pm', status: 'disabled')
+
+    doc = run_doc('preflight')
+    message = finding(doc, 'cron_unsupported').fetch('message')
+
+    assert_equal 'findings', doc['status']
+    ['offices_close', 'every day at 5pm', 'each_second'].each { |part| assert_includes message, part }
+    %w[month_end nightly off].each { |name| refute_match(/\b#{name}\b/, message) }
+  end
+
+  def test_preflight_names_a_loop_whose_timezone_is_unknown
+    loop_row('lost', '0 9 * * *', tz: 'Mars/Base')
+    loop_row('rails', '0 9 * * *', tz: 'Eastern Time (US & Canada)')
+
+    doc = run_doc('preflight')
+    message = finding(doc, 'periodic_timezone').fetch('message')
+
+    assert_includes warnings(doc), 'periodic_timezone'
+    ['X', 'lost', 'Mars/Base', 'UTC'].each { |part| assert_includes message, part }
+    refute_includes message, 'Eastern Time'
+  end
+
+  # Sidekiq Enterprise runs these in the process's zone and Wurk on UTC, by
+  # design: a fact for whoever migrates, not a fault.
+  def test_preflight_mentions_loops_without_a_timezone_as_information
+    loop_row('plain', '0 9 * * *')
+    loop_row('zoned', '0 9 * * *', tz: 'Europe/Berlin')
+
+    doc = run_doc('preflight')
+    found = finding(doc, 'periodic_utc')
+
+    assert_equal 'info', found['severity']
+    assert_match(/\b1\b.*UTC/, found['message'])
+    assert_empty warnings(doc)
+  end
+
+  def test_preflight_says_nothing_about_schedules_that_carry_over
+    cron_entry('nightly', '0 3 * * * America/Bogota')
+    loop_row('zoned', '0 9 * * *', tz: 'Europe/Berlin')
+
+    assert_empty codes(run_doc('preflight')) & %w[cron_unsupported periodic_timezone periodic_utc]
+  end
+
   private
+
+  def finding(doc, code)
+    doc['findings'].find { |row| row['code'] == code } || flunk("no #{code} finding in #{codes(doc).inspect}")
+  end
+
+  def cron_entry(name, cron, status: 'enabled')
+    @redis.call('SADD', 'cron_jobs:default', "cron_job:default:#{name}")
+    @redis.call('HSET', "cron_job:default:#{name}", 'name', name, 'cron', cron, 'klass', 'X', 'status', status)
+  end
 
   def rails_env(marker)
     { 'RAILS_ENV' => 'production', 'WURK_EMBED' => '1', 'WURK_COUNT' => '1', 'WURK_DISABLED' => nil,
@@ -676,7 +736,7 @@ class PreflightTest < Wurk::Test::UnitCase
   end
 
   def start_private_server
-    skip 'needs a redis-server binary' unless system('command -v redis-server > /dev/null 2>&1')
+    require_redis_server!
 
     @dir = Dir.mktmpdir('wurk-preflight')
     port = free_port

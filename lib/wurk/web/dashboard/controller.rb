@@ -72,6 +72,9 @@ module Wurk
           end
           public_send(action)
           @result || head(:no_content)
+        rescue ::Wurk::Api::Pagination::BadParam => e
+          @result = nil
+          render json: { error: e.message }, status: :bad_request
         rescue *::Wurk::Configuration::REDIS_ERROR_CLASSES => e
           ::Wurk.logger.warn("wurk web: redis unavailable (#{e.class}: #{e.message})")
           @result = nil

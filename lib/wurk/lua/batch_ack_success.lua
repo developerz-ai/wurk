@@ -16,6 +16,10 @@
 -- passed), decrementing `failures` so it converges to the count of jobs
 -- *still* failing — Sidekiq Pro semantics, spec §2.5. Also releases the
 -- `#jobs` block hold (Batch#jobs), which is a member of the live set too.
+-- A job's own hold on this batch goes with it (`hold:<jid>`, see
+-- Batch#take_hold): the block has closed by the time the job acks, so a hold
+-- still there was left by an earlier run killed inside it, and nothing else
+-- would ever release it.
 -- KEYS = [b-<bid>, b-<bid>-jids, b-<bid>-failed, b-<bid>-pkids]
 -- ARGV = [jid]
 -- Returns [removed (1/0), pending, live_jids, pending_kids].
@@ -35,9 +39,10 @@ if redis.call("srem", KEYS[3], ARGV[1]) == 1 then
   redis.call("hincrby", KEYS[1], "failures", -1)
 end
 local removed = redis.call("srem", KEYS[2], ARGV[1])
+local left = removed + redis.call("srem", KEYS[2], "hold:" .. ARGV[1])
 local pending
-if removed == 1 then
-  pending = redis.call("hincrby", KEYS[1], "pending", -1)
+if left > 0 then
+  pending = redis.call("hincrby", KEYS[1], "pending", -left)
 else
   pending = tonumber(redis.call("hget", KEYS[1], "pending")) or 0
 end

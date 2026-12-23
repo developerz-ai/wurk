@@ -78,8 +78,9 @@ module Wurk
     # refused before the script runs. `slot_ends_at` is the epoch second it closes,
     # so it is the earliest this identity can be admitted again; it comes back
     # from the script because deriving it here would mean re-aligning against
-    # the caller's clock instead of the one the decision was made on.
-    Outcome = Struct.new(:admitted, :jid, :slot_ends_at) do
+    # the caller's clock instead of the one the decision was made on. `key` is
+    # the slot itself, which {.remember} needs to give it back.
+    Outcome = Struct.new(:admitted, :jid, :slot_ends_at, :key) do
       # True when this push claimed the slot and the caller should enqueue.
       def admitted? = admitted
 
@@ -108,11 +109,34 @@ module Wurk
         # slot and is admitted again, so a pool retry converges on "won"
         # instead of reporting a drop the caller never suffered.
         prefix = key_prefix_for(job)
+        key = nil
         raw = with_pool(pool, idempotent: true) do |conn|
           key, ttl, ends = slot_for(conn, prefix, seconds)
           Lua::Loader.eval_cached(conn, :throttle_slot, keys: [key], argv: [ttl, jid, ends])
         end
-        Outcome.new(raw[0].to_i == 1, raw[1], raw[2].to_f)
+        Outcome.new(raw[0].to_i == 1, raw[1], raw[2].to_f, key)
+      end
+
+      # Notes on `job` the slot its push was just admitted to, so that a push
+      # refused later (bad args, a write Redis turns down) can give it back.
+      def remember(job, outcome, pool)
+        job.instance_variable_set(:@wurk_throttle_claim, [outcome.key, pool])
+      end
+
+      # Frees the slot {.remember} noted on `job`, if its jid still holds it: no
+      # job was written, so the slot would only drop the caller's retry. Called by
+      # Client once a push is certain never to land. Never raises, because the
+      # caller is about to raise what refused the push.
+      def release_refused(job)
+        key, pool = job.instance_variable_get(:@wurk_throttle_claim)
+        return unless key
+
+        job.instance_variable_set(:@wurk_throttle_claim, nil)
+        with_pool(pool, idempotent: true) do |conn|
+          Lua::Loader.eval_cached(conn, :release_if_owner, keys: [key], argv: [job['jid']])
+        end
+      rescue RedisClient::Error, ConnectionPool::TimeoutError => e
+        Wurk.logger.warn { "Wurk::Throttle: could not free the slot of a refused push: #{e.class}" }
       end
 
       private

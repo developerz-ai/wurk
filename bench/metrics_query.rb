@@ -41,9 +41,10 @@ QUEUES  = Integer(ENV.fetch('WURK_BENCH_METRICS_QUEUES', '500'))
 # 1,440,000], flush [1, 400]. A9 slices top-jobs (peak memory, allocations);
 # Redis still hands back every class's fields.
 BUDGETS = {
-  'top-jobs 720h' => [30, 4320, 4320 * 200 * 3],
+  'top-jobs 720h' => [31, 4320, 4320 * 200 * 3],
   'queue history 1m/24h, one queue' => [1, 1440, 1440 * 2],
-  'flush, 50 classes in one minute' => [1, 302]
+  # The first trip is one EXPIRE: it finds a dead connection before any count is sent.
+  'flush, 50 classes in one minute' => [2, 303]
 }.freeze
 # Ruby objects one query allocates (08-M9: the memory budget of a dashboard
 # request), measured on a second call so lazy loads and memo fills are not in

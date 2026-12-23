@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/reply_dropping_proxy'
 require 'securerandom'
 
 class MetricsHistoryTest < Wurk::Test::UnitCase
@@ -301,22 +302,22 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
     end
   end
 
-  # 8 commands for one class in one minute: HINCRBY p + ms on each `j|`
-  # bucket, BITFIELD + EXPIRE on the histogram, and one EXPIRE per `j|` bucket.
-  # 100 executions must not cost 800.
-  def test_a_flush_costs_eight_commands_regardless_of_execution_count
+  # 9 commands for one class in one minute: HINCRBY p + ms on each `j|`
+  # bucket, BITFIELD + EXPIRE on the histogram, one EXPIRE per `j|` bucket, and
+  # the EXPIRE that probes the connection. 100 executions must not cost 900.
+  def test_a_flush_costs_nine_commands_regardless_of_execution_count
     spy = Wurk::Test::CommandSpy.new(Wurk.redis_pool)
     acc = Wurk::Metrics::Accumulator.new
     100.times { acc.add(spy, @klass, bucket, 5, true) }
 
     Wurk::Metrics::History.flush(acc)
 
-    assert_equal 8, spy.count
+    assert_equal 9, spy.count
   end
 
   # 21-K4: the `j|` buckets are shared by every class, so a flush EXPIREs each
   # once, after its HINCRBYs — Sidekiq 8.1's ExecutionTracker#flush shape — not
-  # once per class: 50 classes are 6 commands each plus 2, not 8 each.
+  # once per class: 50 classes are 6 commands each plus 2 and the probe.
   def test_a_flush_expires_each_shared_bucket_once
     spy = Wurk::Test::CommandSpy.new(Wurk.redis_pool)
     acc = Wurk::Metrics::Accumulator.new
@@ -325,7 +326,7 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
 
     Wurk::Metrics::History.flush(acc)
 
-    assert_equal (50 * 6) + 2, spy.count
+    assert_equal (50 * 6) + 3, spy.count
     Wurk.redis do |c|
       assert_in_delta Wurk::Metrics::History::SHORT_TERM, c.call('TTL', Wurk::Metrics::History.minute_key(@at)), 60
       assert_in_delta Wurk::Metrics::History::MID_TERM, c.call('TTL', Wurk::Metrics::History.ten_minute_key(@at)), 60
@@ -344,17 +345,35 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
     Thread.current[:wurk_capsule] = nil
   end
 
-  # A transient Redis failure must not eat the window.
-  def test_a_failed_flush_keeps_its_counts
-    acc = flaky_accumulator
+  # A Redis nobody could reach must not eat the window.
+  def test_an_unreachable_redis_keeps_the_counts
+    acc = accumulate_through(unreachable_pool)
 
-    assert_raises(RuntimeError) { Wurk::Metrics::History.flush(acc) }
+    Wurk::Test.with_constants(Wurk::RedisPool, CONN_BACKOFF_BASE: 0.0, CONN_BACKOFF_JITTER: 0.0) do
+      assert_raises(RedisClient::CannotConnectError) { Wurk::Metrics::History.flush(acc) }
+    end
     refute_predicate acc, :empty?
+  end
+
+  def test_a_pool_with_no_free_connection_keeps_the_counts
+    pool = Wurk::RedisPool.new(size: 1, url: Wurk::Test.redis_url, name: 'starved', pool_timeout: 0.01)
+    acc = accumulate_through(pool)
+
+    pool.with do
+      Thread.new { assert_raises(ConnectionPool::TimeoutError) { Wurk::Metrics::History.flush(acc) } }.join
+    end
+
+    refute_predicate acc, :empty?
+    Wurk::Metrics::History.flush(acc)
+
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+  ensure
+    pool&.disconnect!
   end
 
   def test_the_tick_after_a_failed_flush_writes_the_counts_it_kept
     acc = flaky_accumulator
-    assert_raises(RuntimeError) { Wurk::Metrics::History.flush(acc) }
+    assert_raises(RedisClient::CannotConnectError) { Wurk::Metrics::History.flush(acc) }
 
     Wurk::Metrics::History.flush(acc)
 
@@ -369,10 +388,107 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
     acc.add(nil, healthy, bucket, 1, true)
     acc.add(FlakyPool.new(Wurk.redis_pool), @klass, bucket, 1, true)
 
-    assert_raises(RuntimeError) { Wurk::Metrics::History.flush(acc) }
+    assert_raises(RedisClient::CannotConnectError) { Wurk::Metrics::History.flush(acc) }
     Wurk::Metrics::History.flush(acc)
 
     assert_equal({ 'p' => '1', 'ms' => '1' }, minute_fields(healthy))
+  end
+
+  # The counts kept through an outage stay bounded, the newest minutes winning.
+  def test_the_window_kept_through_an_outage_is_bounded
+    cap = Wurk::Metrics::Accumulator::MAX_RETAINED_MINUTES
+    pool = FlakyPool.new(Wurk.redis_pool)
+    acc = Wurk::Metrics::Accumulator.new
+    (cap + 40).times { |i| acc.add(pool, @klass, bucket + i, 1, true) }
+    assert_raises(RedisClient::CannotConnectError) { Wurk::Metrics::History.flush(acc) }
+
+    kept = acc.drain.fetch(pool).keys
+
+    assert_equal cap, kept.size
+    assert_equal bucket + cap + 39, kept.max
+  end
+
+  # A Redis restart leaves every pooled socket dead. That is found out before the
+  # counts are sent, so it costs none of them.
+  def test_a_connection_that_died_while_idle_loses_nothing
+    pool = Wurk::RedisPool.new(size: 1, url: Wurk::Test.redis_url, name: 'stale')
+    id = pool.with { |c| c.call('CLIENT', 'ID') }
+    Wurk.redis { |c| c.call('CLIENT', 'KILL', 'ID', id) }
+
+    Wurk::Metrics::History.flush(accumulate_through(pool))
+
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+  ensure
+    pool&.disconnect!
+  end
+
+  # A server that stalls or drops the connection before the counts went out has
+  # none of them, whatever the error looks like.
+  def test_a_connection_lost_before_the_counts_were_sent_keeps_them
+    proxy = Wurk::Test::ReplyDroppingProxy.new(Wurk::Test.redis_url)
+    pool = Wurk::RedisPool.new(size: 1, url: proxy.url, name: 'stalled')
+    proxy.drop_reply_to(/\A(?!.*HINCRBY).*(?:PING|EXPIRE)/m, times: 2)
+    acc = accumulate_through(pool)
+
+    assert_raises(RedisClient::ConnectionError) { Wurk::Metrics::History.flush(acc) }
+    refute_predicate acc, :empty?
+    Wurk::Metrics::History.flush(acc)
+
+    assert_equal 2, proxy.dropped
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+  ensure
+    pool&.disconnect!
+    proxy&.stop!
+  end
+
+  # The server ran the pipeline and the reply was lost. Nobody can tell that from
+  # a pipeline that never ran, so the counts are not sent again: neither by
+  # redis-client's own reconnect nor by the next tick.
+  def test_a_lost_reply_never_counts_twice
+    proxy = Wurk::Test::ReplyDroppingProxy.new(Wurk::Test.redis_url)
+    pool = Wurk::RedisPool.new(size: 1, url: proxy.url, name: 'lossy')
+    proxy.drop_reply_to(/HINCRBY/, times: 1)
+    acc = accumulate_through(pool)
+
+    assert_raises(RedisClient::ConnectionError) { Wurk::Metrics::History.flush(acc) }
+    Wurk::Metrics::History.flush(acc)
+
+    assert_equal 1, proxy.dropped
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+  ensure
+    pool&.disconnect!
+    proxy&.stop!
+  end
+
+  # A command this server will never take (an ACL without BITFIELD, a key of
+  # another type) used to put the whole window back, so every tick added it to
+  # the buckets again.
+  def test_a_refused_command_does_not_repeat_the_ones_that_landed
+    Wurk.redis { |c| c.call('HSET', Wurk::Metrics::Histogram.key(@klass, @at), 'not', 'a bitfield') }
+    acc = accumulate_through(nil)
+
+    assert_raises(RedisClient::CommandError) { Wurk::Metrics::History.flush(acc) }
+    3.times { Wurk::Metrics::History.flush(acc) }
+
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+    assert_predicate acc, :empty?
+  end
+
+  # Redis runs the rest of a pipeline past a refusal: what landed counts once,
+  # what was refused is given up.
+  def test_a_partly_applied_pipeline_keeps_what_landed_once
+    other = "#{@klass}Other"
+    Wurk.redis { |c| c.call('SET', Wurk::Metrics::History.ten_minute_key(@at), 'not a hash') }
+    acc = accumulate_through(nil)
+    acc.add(nil, other, bucket, 3, true)
+
+    assert_raises(RedisClient::CommandError) { Wurk::Metrics::History.flush(acc) }
+    Wurk::Metrics::History.flush(acc)
+
+    assert_equal({ 'p' => '1', 'ms' => '9' }, minute_fields(@klass))
+    assert_equal({ 'p' => '1', 'ms' => '3' }, minute_fields(other))
+  ensure
+    Wurk.redis { |c| c.call('DEL', Wurk::Metrics::History.ten_minute_key(@at)) }
   end
 
   # ConnectionPool#shutdown is one-way, so counts recorded through a pool that
@@ -410,7 +526,7 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
       return @pool.with(&) if @failed
 
       @failed = true
-      raise 'redis down'
+      raise RedisClient::CannotConnectError, 'redis down'
     end
   end
 
@@ -659,8 +775,17 @@ class MetricsHistoryTest < Wurk::Test::UnitCase
 
   # One execution behind a pool that fails its first checkout — a Redis blip,
   # not a dead server.
-  def flaky_accumulator
-    Wurk::Metrics::Accumulator.new.tap { |acc| acc.add(FlakyPool.new(Wurk.redis_pool), @klass, bucket, 9, true) }
+  def flaky_accumulator = accumulate_through(FlakyPool.new(Wurk.redis_pool))
+
+  # One 9ms execution recorded through `pool`.
+  def accumulate_through(pool)
+    Wurk::Metrics::Accumulator.new.tap { |acc| acc.add(pool, @klass, bucket, 9, true) }
+  end
+
+  # Nothing listens on a port that was just given back.
+  def unreachable_pool
+    port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
+    Wurk::RedisPool.new(size: 1, url: "redis://127.0.0.1:#{port}", name: 'unreachable')
   end
 
   # This class's fields out of a shared bucket, prefix stripped, so two class

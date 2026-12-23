@@ -42,7 +42,9 @@ Current matrix:
 - sidekiq-unique-jobs-native: no gem in the bundle; that harness's lock scenarios and
   boot check on Wurk's native copy, and `interop.rb`, a gem pod and a native pod on one Redis
 - sidekiq-failures (1.1.0), without the test for upstream's ERB home page
-- sentry-sidekiq (6.5.0)
+- sentry-sidekiq (7.3.0)
+- sidekiq-scheduler (v6.0.2), without the example for upstream's ERB home page
+- sidekiq-status (v4.0.0), whole
 
 Each `boot_check.rb` runs under `sidekiq` and under `wurkswarm` with the preload on,
 off, and with fake testing mode switched on as the app loads (`boot_check_support.rb`).
@@ -52,5 +54,4 @@ red check on every PR in the repo, which buys nothing and hides real
 regressions — so the pin, and what still blocks it, is recorded in
 `docs/idea/14-ecosystem-compat.md` until the gap is closed.
 
-Target additions (see `docs/idea/14-ecosystem-compat.md`): sidekiq-status,
-sidekiq-scheduler, sidekiq-throttled.
+sidekiq-throttled is unsupported: `docs/idea/14-ecosystem-compat.md` says why.

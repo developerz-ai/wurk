@@ -37,6 +37,15 @@ describe('Dead page', () => {
     expect(screen.getByText('timed out 2')).toBeInTheDocument();
   });
 
+  it('puts the error and when it died ahead of the args and the jid', async () => {
+    stubFetch(() => page());
+    renderPage('/dead', '/dead', Dead);
+
+    await screen.findByText('Job1');
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim()).filter(Boolean);
+    expect(headers).toEqual([t('table.class'), t('table.error'), t('table.failed_at'), t('table.args'), t('table.jid')]);
+  });
+
   it('filters by error or args through ?substr=', async () => {
     const fetchMock = stubFetch(() => page());
     renderPage('/dead', '/dead', Dead);

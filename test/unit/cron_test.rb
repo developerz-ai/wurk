@@ -887,7 +887,7 @@ class CronTest < Wurk::Test::UnitCase
     first = loop_obj.next_fire_at(Time.utc(2026, 11, 1, 4, 0).to_i)
     fold_dup = loop_obj.next_fire_at(first)
 
-    skipped = loop_obj.next_fire_after(first, first)
+    skipped = loop_obj.next_fire_after(first)
 
     refute_equal fold_dup, skipped, 'next_fire_after must not return the fold duplicate'
     assert_operator skipped, :>, Time.utc(2026, 11, 1, 8, 0).to_i, 'should jump to the next day'
@@ -1720,7 +1720,7 @@ class CronTest < Wurk::Test::UnitCase
       break if slot.nil? || slot > to_utc.to_i
 
       fires << slot
-      slot = loop_obj.next_fire_after(slot, slot)
+      slot = loop_obj.next_fire_after(slot)
     end
     fires
   end

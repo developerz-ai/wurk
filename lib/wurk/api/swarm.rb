@@ -265,7 +265,7 @@ module Wurk
       def filter!(query)
         raw = query['filter']
         return nil if raw.nil? || raw == ''
-        return raw if raw.is_a?(::String) && raw.length <= MAX_FILTER_LENGTH
+        return raw if raw.is_a?(::String) && raw.valid_encoding? && raw.length <= MAX_FILTER_LENGTH
 
         raise Validation::Invalid, "The 'filter' parameter is a string of up to #{MAX_FILTER_LENGTH} characters."
       end

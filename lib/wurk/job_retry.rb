@@ -38,6 +38,11 @@ module Wurk
     # short-circuits processing (e.g. interrupt-handler re-pushed the job).
     class Skip < Handled; end
 
+    # The Skip whose job failed for good: whoever raised it has put the job in
+    # the dead set. Settled like any other, and counted and logged as a failure
+    # (JobLogger.failure?).
+    class Dead < Skip; end
+
     # Required registration producers use this explicit signal instead of an
     # ordinary host death-hook error, whose report-and-continue policy remains.
     class TerminalRegistrationFailed < ::RedisClient::Error; end
@@ -134,10 +139,14 @@ module Wurk
     #   * sidekiq_retry_in returned :discard → drop + death_handlers
     #   * sidekiq_retry_in returned :kill    → retries_exhausted (morgue)
     #   * otherwise → ZADD into `retry` at now + delay + jitter
+    #
+    # The options come out of Redis, so each can hold anything JSON can. One that
+    # makes no sense counts as not given: raising on it here would send the job to
+    # the dead set with all its retries unused.
     def process_retry(jobinst, msg, queue, exception)
       max_attempts = retry_attempts_from(msg['retry'], @max_retries)
 
-      msg['queue'] = msg['retry_queue'] || queue
+      msg['queue'] = retry_queue(msg) || queue
 
       stamp_error(msg, exception)
       count = bump_retry_count(msg)
@@ -158,7 +167,7 @@ module Wurk
     end
 
     def exhausted?(jobinst, msg, count, max_attempts, exception)
-      rf = msg['retry_for']
+      rf = retry_for(msg)
       if rf
         return false unless retry_for_exceeded?(msg['failed_at'], rf)
       elsif count < max_attempts
@@ -166,6 +175,25 @@ module Wurk
       end
       retries_exhausted(jobinst, msg, exception)
       true
+    end
+
+    # Nil unless it names a queue. The promoted job goes to whatever this says, and
+    # no worker polls a queue called `[]`. A number is a name, as it is for `queue`.
+    def retry_queue(msg)
+      case (name = msg['retry_queue'])
+      when ::String then name unless name.empty?
+      when ::Integer then name
+      end
+    end
+
+    # Written back, because Client checks the payload again when the retry is
+    # promoted and the scheduler buries a job it refuses.
+    def retry_for(msg)
+      return unless msg['retry_for']
+
+      seconds = JobUtil.retry_for_seconds(msg['retry_for'])
+      seconds ? msg['retry_for'] = seconds : msg.delete('retry_for')
+      seconds
     end
 
     def stamp_error(msg, exception)
@@ -198,8 +226,13 @@ module Wurk
       return if exception.backtrace.nil?
 
       cleaned = clean_backtrace(exception.backtrace)
-      lines = msg['backtrace'] == true ? cleaned : cleaned[0...msg['backtrace'].to_i]
-      msg['error_backtrace'] = compress_backtrace(lines)
+      lines = msg['backtrace'] == true ? cleaned : first_lines(cleaned, msg['backtrace'])
+      msg['error_backtrace'] = compress_backtrace(lines) if lines
+    end
+
+    # Bounded by the lines there are: Array#[] raises on a number past a C long.
+    def first_lines(lines, count)
+      lines[0...[count.to_i, lines.size].min] if count.respond_to?(:to_i)
     end
 
     # Host code, like the other hooks here: a raise out of this path is a job

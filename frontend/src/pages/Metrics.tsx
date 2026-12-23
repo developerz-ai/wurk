@@ -6,7 +6,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Skeleton } from '../components/Skeleton';
 import Modal from '../components/Modal';
 import { t } from '../i18n';
-import { formatBucket, formatDuration, formatNumber, truncate } from '../utils';
+import { formatBucket, formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse, truncate } from '../utils';
 import { timeZone } from '../tz';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
@@ -74,13 +74,17 @@ interface QueueHistoryResponse {
   bucket: string;
   window: number;
   queues: QueueSeries[];
+  /** All queues together, not only those listed. */
+  totals?: { at: number; size: number }[];
 }
 
 interface StatsData {
   processed: number;
   failed: number;
-  latency: number;
+  busy: number;
   processes: number;
+  concurrency: number;
+  queues?: Array<{ name: string; latency: number; paused: boolean }>;
 }
 
 const QUEUE_COLORS = [
@@ -104,34 +108,23 @@ const RANGES = [
   { key: '30d', bucket: '1h', window: '30d', hours: 30 * 24 },
 ] as const;
 
-function deltaPct(series: HistoryPoint[], key: 'processed' | 'failed'): number | null {
-  if (series.length < 2) return null;
-  const now = series[series.length - 1].at;
-  let cur = 0;
-  let prev = 0;
-  for (const p of series) {
-    if (p.at > now - 3600) cur += p[key];
-    else if (p.at > now - 7200) prev += p[key];
-  }
-  if (prev === 0) return cur === 0 ? null : 100;
-  return Math.round(((cur - prev) / prev) * 100);
-}
-
-function Delta(props: { pct: number | null; goodWhenUp: boolean }) {
+// The last hour against the one before it; nothing when that one had no job.
+function Delta(props: { minutes: HistoryPoint[] | undefined; stat: 'processed' | 'failed'; goodWhenUp: boolean }) {
+  const pct = createMemo(() => (props.minutes ? hourlyChange(lastTwoHours(props.minutes, props.stat)) : null));
+  const color = () => (pct() === 0 ? 'var(--obs-muted)' : pct()! > 0 === props.goodWhenUp ? 'var(--success)' : 'var(--danger)');
   return (
-    <Show when={props.pct !== null}>
-      {(() => {
-        const up = () => props.pct! >= 0;
-        const good = () => up() === props.goodWhenUp;
-        return (
-          <span style={{ 'font-size': '12px', 'margin-inline-start': '8px', color: good() ? 'var(--success)' : 'var(--danger)' }}>
-            {up() ? '↑' : '↓'}{Math.abs(props.pct!)}%
-          </span>
-        );
-      })()}
+    <Show when={pct() !== null}>
+      <span title={t('dashboard.vs_last_hour')} style={{ 'font-size': '12px', 'margin-inline-start': '8px', color: color() }}>
+        {pct()! > 0 ? '↑' : pct()! < 0 ? '↓' : ''}{Math.abs(pct()!)}%
+      </span>
     </Show>
   );
 }
+
+// The leader samples a gauge once a minute, so the bucket under way reads 0
+// until it has: not a queue that emptied.
+const sampled = <T,>(rows: T[], isEmpty: (row: T) => boolean): T[] =>
+  rows.length > 1 && isEmpty(rows[rows.length - 1]) ? rows.slice(0, -1) : rows;
 
 // Even downsample that anchors both endpoints — Math.floor with step =
 // arr.length/n never lands on the last index, so the highlighted peak could
@@ -186,6 +179,14 @@ export default function Metrics() {
     refetchInterval: 30000,
   }));
 
+  // The minute buckets of the last day, whatever range the charts are on (the 1h
+  // and 24h ranges plot these same ones).
+  const minutesQuery = useQuery(() => ({
+    queryKey: ['history', '1m', '24h'],
+    queryFn: () => getJSON<HistoryResponse>(`${basePath()}/api/history/1m?window=24h`),
+    refetchInterval: 30000,
+  }));
+
   const metricsQuery = useQuery(() => ({
     queryKey: ['metrics', range().hours],
     queryFn: () => getJSON<MetricsResponse>(`${basePath()}/api/metrics?hours=${range().hours}`),
@@ -198,31 +199,24 @@ export default function Metrics() {
     refetchInterval: 30000,
   }));
 
-  // Keep the full history for deltaPct() — slicing first would drop the
-  // previous-hour comparison window and force the 100% fallback on the 1h tab.
-  const fullSeries = createMemo(() =>
-    (historyQuery.data?.series ?? []).map((p) => ({ ...p, label: formatBucket(p.at, range().bucket, timeZone) })),
-  );
   const series = createMemo(() => {
     const r = range();
-    const sliceN = 'slice' in r ? r.slice : undefined;
-    return sliceN ? fullSeries().slice(-sliceN) : fullSeries();
+    const points = rolledUp(historyQuery.data?.series ?? []);
+    return ('slice' in r ? points.slice(-r.slice) : points).map((p) => ({ ...p, label: formatBucket(p.at, r.bucket, timeZone) }));
   });
   const hasThroughput = createMemo(() => series().some((p) => p.processed > 0 || p.failed > 0));
 
   // Queue depth = total jobs enqueued across all queues per bucket, downsampled
   // to a readable number of bars; the busiest bar is highlighted (design spec).
-  const queues = createMemo(() => queueQuery.data?.queues ?? []);
-  const ats = createMemo(() => queues()[0]?.points.map((p) => p.at) ?? []);
-  const depthRows = createMemo(() =>
-    sample(
-      ats().map((at, i) => ({
-        label: formatBucket(at, range().bucket, timeZone),
-        depth: queues().reduce((s, q) => s + (q.points[i]?.size ?? 0), 0),
-      })),
-      16,
-    ),
-  );
+  // The per-queue series stop at 25 queues, so the total is the server's.
+  const depthRows = createMemo(() => {
+    const { totals = [], queues = [] } = queueQuery.data ?? {};
+    if (queues.length === 0 && totals.every((p) => p.size === 0)) return [];
+    return sample(sampled(totals, (p) => p.size === 0), 16).map((p) => ({
+      label: formatBucket(p.at, range().bucket, timeZone),
+      depth: p.size,
+    }));
+  });
   const maxDepth = createMemo(() => Math.max(0, ...depthRows().map((r) => r.depth)));
 
   // % Total compares each top job against the full returned volume — the
@@ -242,6 +236,13 @@ export default function Metrics() {
     const n = statsQuery.data?.[key];
     return typeof n === 'number' ? formatNumber(n) : '—';
   };
+  // The queue whose oldest job has waited longest. `stats.latency` covers only
+  // `default`; a paused queue is waiting because someone asked it to.
+  const slowest = createMemo(() =>
+    (statsQuery.data?.queues ?? [])
+      .filter((q) => !q.paused)
+      .reduce<{ name: string; latency: number } | null>((worst, q) => (q.latency > (worst?.latency ?? 0) ? q : worst), null),
+  );
   // Same for the panels: a failed load with nothing cached is an error, and
   // only a successful empty answer is "no data".
   const failed = (q: { isError: boolean; data: unknown }) => q.isError && q.data === undefined;
@@ -280,7 +281,7 @@ export default function Metrics() {
           </div>
           <span class="obs-metric__value">
             {stat('processed')}
-            <Delta pct={deltaPct(fullSeries(), 'processed')} goodWhenUp />
+            <Delta minutes={minutesQuery.data?.series} stat="processed" goodWhenUp />
           </span>
           <span class="obs-metric__sub">{t('metrics.across_all_queues')}</span>
         </div>
@@ -291,17 +292,17 @@ export default function Metrics() {
           </div>
           <span class="obs-metric__value">
             {stat('failed')}
-            <Delta pct={deltaPct(fullSeries(), 'failed')} goodWhenUp={false} />
+            <Delta minutes={minutesQuery.data?.series} stat="failed" goodWhenUp={false} />
           </span>
-          <span class="obs-metric__sub">{t('metrics.total_failures')}</span>
+          <span class="obs-metric__sub">{t('metrics.failed_hint')}</span>
         </div>
         <div class="obs-card obs-metric">
           <div class="obs-metric__head">
-            <span class="obs-mono">{t('metrics.avg_latency')}</span>
+            <span class="obs-mono">{t('metrics.worst_latency')}</span>
             <Icon name="stopwatch" class="obs-metric__icon" />
           </div>
-          <span class="obs-metric__value">{statsQuery.data ? formatDuration(statsQuery.data.latency) : '—'}</span>
-          <span class="obs-metric__sub">{t('metrics.head_of_line')}</span>
+          <span class="obs-metric__value">{statsQuery.data?.queues ? formatDuration(slowest()?.latency ?? 0) : '—'}</span>
+          <span class="obs-metric__sub" title={slowest()?.name}>{slowest()?.name ?? (statsQuery.data ? t('metrics.queues_empty') : '')}</span>
         </div>
         <div class="obs-card obs-metric">
           <div class="obs-metric__head">
@@ -310,7 +311,7 @@ export default function Metrics() {
           </div>
           <span class="obs-metric__value">{stat('processes')}</span>
           <span class="obs-metric__sub">
-            {typeof statsQuery.data?.processes !== 'number' ? '' : statsQuery.data.processes > 0 ? t('metrics.stable') : t('metrics.no_workers')}
+            {typeof statsQuery.data?.processes === 'number' ? threadsInUse(statsQuery.data) : ''}
           </span>
         </div>
       </div>
@@ -341,7 +342,7 @@ export default function Metrics() {
               <AreaChart
                 data={series()}
                 height={300}
-                yAxisWidth={36}
+                unit={t(`metrics.per_${range().bucket}`)}
                 yDecimals={false}
                 xMinTickGap={56}
                 series={[
@@ -380,7 +381,6 @@ export default function Metrics() {
                   }))}
                   height={240}
                   name={t('metrics.queue_depth')}
-                  yAxisWidth={36}
                   yDecimals={false}
                   xMinTickGap={40}
                 />
@@ -460,10 +460,15 @@ function JobMetricsModal(props: { klass: string | null; hours: number; onClose: 
   }));
 
   const rows = createMemo(() =>
-    (data.data?.series ?? []).map((p) => ({ label: formatBucket(p.at, '1m', timeZone), processed: p.p, failed: p.f, runtime_ms: p.ms })),
+    rolledUp((data.data?.series ?? []).map((p) => ({ at: p.at, processed: p.p, failed: p.f }))).map((p) => ({
+      ...p,
+      label: formatBucket(p.at, '1m', timeZone),
+    })),
   );
   const hasData = createMemo(() => rows().some((r) => r.processed > 0 || r.failed > 0));
-  const totals = createMemo(() => rows().reduce((acc, r) => ({ processed: acc.processed + r.processed, failed: acc.failed + r.failed }), { processed: 0, failed: 0 }));
+  const totals = createMemo(() =>
+    (data.data?.series ?? []).reduce((acc, p) => ({ processed: acc.processed + p.p, failed: acc.failed + p.f }), { processed: 0, failed: 0 }),
+  );
 
   return (
     <Modal open={props.klass !== null} onClose={props.onClose} title={props.klass ?? ''} width={720}>
@@ -490,7 +495,7 @@ function JobMetricsModal(props: { klass: string | null; hours: number; onClose: 
               <LineChart
                 data={rows()}
                 height={240}
-                yAxisWidth={36}
+                unit={t('metrics.per_10m')}
                 yDecimals={false}
                 xMinTickGap={48}
                 legend
@@ -523,11 +528,14 @@ function QueueLatencyHistory(props: { range: (typeof RANGES)[number] }) {
   const queueKeys = createMemo(() => queues().map((q, i) => ({ key: `queue_${i}`, name: q.name })));
   const ats = createMemo(() => queues()[0]?.points.map((p) => p.at) ?? []);
   const rows = createMemo(() =>
-    ats().map((at, i) => {
-      const row: Datum = { label: formatBucket(at, props.range.bucket, timeZone) };
-      queues().forEach((q, qi) => { row[queueKeys()[qi].key] = q.points[i]?.latency ?? 0; });
-      return row;
-    }),
+    sampled(
+      ats().map((at, i) => {
+        const row: Datum = { label: formatBucket(at, props.range.bucket, timeZone) };
+        queues().forEach((q, qi) => { row[queueKeys()[qi].key] = q.points[i]?.latency ?? 0; });
+        return row;
+      }),
+      (row) => queueKeys().every((q) => row[q.key] === 0),
+    ),
   );
   const lineSeries = createMemo(() =>
     queueKeys().map((q, i) => ({ key: q.key, name: q.name, stroke: queueColor(i), strokeWidth: 2 })),
@@ -541,7 +549,7 @@ function QueueLatencyHistory(props: { range: (typeof RANGES)[number] }) {
           <h2 class="obs-panel__title" style={{ 'font-size': '18px' }}>{t('metrics.queue_latency_seconds')}</h2>
         </div>
         <div class="obs-chartbox">
-          <LineChart data={rows()} series={lineSeries()} height={240} legend yAxisWidth={40} xMinTickGap={48} />
+          <LineChart data={rows()} series={lineSeries()} height={240} legend xMinTickGap={48} />
         </div>
       </div>
     </Show>
@@ -589,7 +597,7 @@ function HistoricalSnapshots() {
           <h2 class="obs-panel__title" style={{ 'font-size': '18px' }}>{t('metrics.historical_snapshots')}</h2>
         </div>
         <div class="obs-chartbox">
-          <LineChart data={rows()} series={lineSeries()} height={240} legend yAxisWidth={40} yDecimals={false} xMinTickGap={48} />
+          <LineChart data={rows()} series={lineSeries()} height={240} legend yDecimals={false} xMinTickGap={48} />
         </div>
       </div>
     </Show>

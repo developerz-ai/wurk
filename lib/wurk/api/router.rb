@@ -45,7 +45,7 @@ module Wurk
       # body.
       def match(verb, path)
         verb = 'GET' if verb == 'HEAD'
-        segments = split(path).map { |seg| ::Rack::Utils.unescape_path(seg) }
+        segments = split(path).map { |seg| decode(seg) }
         allowed = []
         @routes.each do |route|
           params = bind(route.segments, segments)
@@ -73,6 +73,11 @@ module Wurk
       end
 
       def split(path) = path.to_s.split('/').reject(&:empty?)
+
+      # PATH_INFO arrives as binary, and JSON cannot write a binary string back
+      # to the client. Bytes that are not UTF-8 stay invalid here; the shape
+      # check of whichever route bound them refuses them (Validation.fits?).
+      def decode(segment) = ::Rack::Utils.unescape_path(segment).force_encoding(::Encoding::UTF_8)
 
       # nil (no match) is a different answer from {} (matched, no captures) —
       # the caller branches on it, so don't collapse them.

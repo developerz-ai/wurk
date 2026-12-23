@@ -122,7 +122,7 @@ class MetricsFlusherTest < Wurk::Test::UnitCase
 
   class BrokenPool
     def with(&)
-      raise 'redis down'
+      raise RedisClient::CannotConnectError, 'redis down'
     end
   end
 

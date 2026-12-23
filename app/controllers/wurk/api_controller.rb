@@ -19,6 +19,8 @@ module Wurk
     include SseStreaming
     include ::Wurk::Web::Dashboard::ApiActions
 
+    rescue_from(::Wurk::Api::Pagination::BadParam) { |ex| render json: { error: ex.message }, status: :bad_request }
+
     # SSE: one `event: stats` per tick with a fresh Stats snapshot. Caps at
     # `STREAM_MAX_DURATION` so a stale browser tab can't tie a Rails worker
     # forever; a stream that closes normally is reopened by EventSource after

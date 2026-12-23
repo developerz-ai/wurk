@@ -11,6 +11,10 @@ module Wurk
   class WorkSet
     include Enumerable
 
+    # A jid JSON writes as it is, so a payload that lacks it is another job's.
+    PLAIN_JID = /\A[\w.:-]+\z/
+    private_constant :PLAIN_JID
+
     # Optional `processes_key:` allows tests to operate on a namespaced
     # SET; production callers always use `Keys::PROCESSES` (wire-compat).
     def initialize(processes_key: Keys::PROCESSES)
@@ -41,22 +45,24 @@ module Wurk
     end
 
     # O(n) scan for a JID across all in-flight jobs. Returns nil when no
-    # match. Slow — not for app logic. Aliased as `find_work_by_jid` for
-    # Sidekiq wire-compat.
+    # match, and for a nil jid; the oldest run when two share it. Slow — not for
+    # app logic. Aliased as `find_work_by_jid` for Sidekiq wire-compat.
     def find_work(jid)
-      each do |_process_id, _thread_id, work|
-        return work if work.job.jid == jid
-      end
-      nil
+      return if jid.nil?
+
+      plain = jid.is_a?(::String) && jid.match?(PLAIN_JID)
+      works = collect_rows { |json| !plain || json.include?(jid) }.map(&:last)
+      works.select { |work| work.job.jid == jid }.min_by(&:run_at)
     end
     alias find_work_by_jid find_work
 
     private
 
-    def collect_rows
+    # Rows whose raw JSON the block accepts; all of them without one.
+    def collect_rows(&block)
       procs, all_works = fetch_work_hashes
       procs.zip(all_works).flat_map do |key, workers|
-        rows_for(key, workers)
+        rows_for(key, workers, &block)
       end
     end
 
@@ -75,6 +81,7 @@ module Wurk
     def rows_for(key, workers)
       workers.filter_map do |tid, json|
         next nil if json.nil? || json.empty?
+        next nil if block_given? && !yield(json)
 
         [key, tid, Work.new(key, tid, Wurk.load_json(json))]
       end

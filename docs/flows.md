@@ -252,6 +252,11 @@ result from, and tracking is normally opt-in. An *explicit* `track: false`
 on that source node is refused at build time rather than silently
 overridden.
 
+The result also has to outlive the job that wrote it, so a flow that pipes
+needs [`status_retention`](job-status.md) unset or above `0`. With `0` a result
+is deleted as soon as its job succeeds, and creating the flow raises
+`Wurk::Flow::InvalidGraph`.
+
 If the upstream result is missing, withheld (an `encrypt: true` job stores
 no result to pipe), or exceeds the stored-result size cap and comes back
 truncated, the link is marked **`broken`** with the reason recorded on the

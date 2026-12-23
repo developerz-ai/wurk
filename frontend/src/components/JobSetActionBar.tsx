@@ -1,6 +1,7 @@
-import { For } from 'solid-js';
+import { For, Show } from 'solid-js';
 import { t } from '../i18n';
-import { formatNumber } from '../utils';
+import { formatMinutes, formatNumber } from '../utils';
+import { SpreadSelect } from './SpreadSelect';
 
 // One button's worth of config: the wire `cmd`, its localized label, whether
 // it's destructive (red + confirm), and the count it'd act on (drives the
@@ -23,6 +24,12 @@ interface JobSetActionBarProps {
   matching?: string;
   // Entries a running filtered sweep has acted on so far.
   progress?: number | null;
+  // Minutes "Retry all" is spread over, 0 for at once. Left out where retries
+  // cannot be spread.
+  spread?: number;
+  onSpread?: (minutes: number) => void;
+  // The list is one error group's jobs.
+  grouped?: boolean;
   pending: boolean;
   onBulk: (cmd: string) => void;
   onAll: (cmd: string) => void;
@@ -36,8 +43,14 @@ export default function JobSetActionBar(props: JobSetActionBarProps) {
   // which reaches rows the operator cannot see on this page.
   const confirmDanger = (a: ActionDef, scope: string, always = false) =>
     (!a.danger && !always) || window.confirm(t('actions.confirm', { action: a.label, scope }));
-  const allScope = () =>
-    props.filtered ? t('actions.scope_matching', { n: props.matching ?? '?' }) : t('actions.scope_all');
+  const allScope = () => {
+    if (!props.filtered) return t('actions.scope_all');
+    return t(props.grouped ? 'actions.scope_group' : 'actions.scope_matching', { n: props.matching ?? '?' });
+  };
+  const confirmAll = (a: ActionDef) =>
+    a.cmd === 'retry' && props.spread
+      ? window.confirm(t('actions.confirm_spread', { scope: allScope(), time: formatMinutes(props.spread) }))
+      : confirmDanger(a, allScope(), props.filtered);
 
   return (
     <div class="action-bar">
@@ -64,12 +77,15 @@ export default function JobSetActionBar(props: JobSetActionBarProps) {
         </For>
       </div>
       <div class="action-bar-group">
+        <Show when={props.onSpread}>
+          <SpreadSelect value={props.spread ?? 0} onChange={(m) => props.onSpread!(m)} disabled={props.pending || props.total === 0} />
+        </Show>
         <For each={props.all}>
           {(a) => (
             <button
               class={`btn btn-sm btn-ghost${a.danger ? ' btn-danger' : ''}`}
               disabled={props.pending || props.total === 0}
-              onClick={() => confirmDanger(a, allScope(), props.filtered) && props.onAll(a.cmd)}
+              onClick={() => confirmAll(a) && props.onAll(a.cmd)}
             >
               {`${a.label} ${props.filtered ? t('actions.matching_suffix') : t('actions.all_suffix')}`}
             </button>

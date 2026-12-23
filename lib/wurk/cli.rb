@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# yaml, optparse and erb are required inside the two methods that use them
-# (#parse_config and #option_parser) rather than here. Together they cost ~45ms
+# yaml, optparse and erb are required where they are used (ConfigFile and
+# #option_parser) rather than here. Together they cost ~45ms
 # of the ~290ms `require "wurk"` spends, and only `exe/wurk` ever reaches them —
 # a Rails app that enqueues and processes jobs pays that on every boot for a
 # command-line parser it never runs. `require` is idempotent, so the lazy call
@@ -86,6 +86,9 @@ module Wurk
       end
     }.freeze
 
+    # Those still answered once a drain is under way; the others only ask for one.
+    DRAIN_SIGNALS = %w[TTIN INFO USR2].freeze
+
     # Table-driven so adding a flag doesn't grow `define_value_flags`'s ABC
     # size and the surface matches the Sidekiq docs row-for-row. The 5th
     # column is the assignment transform: `:to_i` parses as Integer, `:append`
@@ -102,7 +105,7 @@ module Wurk
     ].freeze
 
     # Same table shape, offered only when `api` is the subcommand: none of it
-    # means anything to a worker process, and `wurk --help` stays the worker's.
+    # means anything to a worker process, whose flags are what `wurk --help` lists.
     API_OPTION_FLAGS = [
       ['-b', '--bind ADDRESS', :api_bind,   "Address to bind (default #{DEFAULT_API_BIND})"],
       ['-p', '--port PORT',    :api_port,   "Port to listen on (default #{DEFAULT_API_PORT})", :to_i],
@@ -124,10 +127,11 @@ module Wurk
     ].freeze
 
     HELP_COMMANDS = "\nCommands:\n    " \
-                    "boot-check Boot as wurkswarm (or --runner wurk) would, then exit; no fork, no fetch (CI)\n    " \
-                    "health    Exit 0 if this host's workers are heartbeating\n    " \
-                    "preflight Read a live Redis: what will carry over to Wurk (read-only)\n    " \
-                    "verify    Post-cutover check of a live fleet (read-only)\n\nOptions:"
+                    "api         Serve the HTTP API and run no jobs (see wurk api --help)\n    " \
+                    "boot-check  Boot as wurkswarm (or --runner wurk) would, then exit; no fork, no fetch (CI)\n    " \
+                    "health      Exit 0 if this host's workers are heartbeating\n    " \
+                    "preflight   Read a live Redis: what will carry over to Wurk (read-only)\n    " \
+                    "verify      Post-cutover check of a live fleet (read-only)\n\nOptions:"
     HELP_API_NOTE = "\nThe worker flags -c, -g, -q and -t are accepted here and have no effect.\n\nOptions:"
     HELP_SWARM_NOTE = "\nForks WURK_COUNT worker processes from a preloaded parent and supervises them.\n\nOptions:"
     HELP_FOOTER = "\nEnvironment:\n    REDIS_URL         Redis to use (default redis://localhost:6379/0)\n    " \
@@ -207,7 +211,9 @@ module Wurk
       # before it would be kept and run only here, after the app's own code.
       enter_server_mode
       boot_application if boot_app
-      Swarm::TestModeGuard.enforce!(@config.logger)
+      TestModeGuard.enforce!(@config.logger)
+      # After the app, whose `config.health_check` wins over the variable.
+      validate_health_port! unless @config[:health_check_options]
       self_read, self_write = ::IO.pipe
       begin
         trap_signals(self_write)
@@ -251,15 +257,15 @@ module Wurk
       enter_server_mode
       # Only the children read it. Rejected here, a typo fails this boot instead of
       # crash-looping the fleet until the crash-loop exit.
-      Health.options_from_env
+      validate_health_port!
       boot_swarm_application if boot_app
       info = validate_redis!
       validate_pool_sizes!
+      validate_topology!
       BootChecks.run(@config, info)
       log_swarm_role
       @config[:identity] = identity
-      @swarm = Wurk::Swarm.new(topology: @config.topology, config: @config, exit_on_crash_loop: true,
-                               shutdown_timeout: @config[:timeout] || Swarm::DEFAULT_SHUTDOWN_TIMEOUT)
+      @swarm = build_swarm
       begin
         @swarm.boot(install_signals: true)
         @swarm.supervise
@@ -275,8 +281,8 @@ module Wurk
     # `wurk boot-check` — the boot of the runner named by --runner up to where it
     # would fork or fetch: #run_swarm's (the default) or #run's, with the same
     # require order, config file and checks, plus what a worker reaches only later
-    # (every constant, the routes), so a CI step finds what would crash-loop a
-    # deploy. `configure_server` blocks run, since their load errors are the point;
+    # (every constant, the routes, the settings its parts refuse), so a CI step
+    # finds what would crash-loop a deploy. `configure_server` blocks run, since their load errors are the point;
     # no lifecycle event fires (`:startup` included) and periodic loops are never
     # applied. Wurk's Redis pools refuse every command without --redis and every
     # write with it (Preflight::RedisGuard), so boot-time app code cannot touch a
@@ -393,10 +399,31 @@ module Wurk
         end
       rescue Interrupt
         logger.info 'Shutting down'
-        @launcher.stop
+        answering_signals(self_read) { @launcher.stop }
         logger.info 'Bye!'
         exit(0)
       end
+    end
+
+    # The drain holds the main thread, so its signals are read on another one: a
+    # drain that is not finishing is when an operator asks for a thread dump.
+    def answering_signals(self_read)
+      reader = ::Thread.new do
+        ::Thread.current.name = 'wurk-drain-signals'
+        while (signal = self_read.gets&.strip)
+          answer_while_draining(signal) if DRAIN_SIGNALS.include?(signal)
+        end
+      end
+      yield
+    ensure
+      reader&.kill&.join
+    end
+
+    # Reported, not raised: the join above would carry it into the exit code.
+    def answer_while_draining(signal)
+      handle_signal(signal)
+    rescue StandardError => e
+      @config.handle_exception(e, { context: "#{signal} during shutdown" })
     end
 
     # Self-pipe signal pattern — handlers must be async-signal-safe, so we
@@ -470,17 +497,42 @@ module Wurk
       end
     end
 
+    def build_swarm
+      Wurk::Swarm.new(topology: @config.topology, config: @config, exit_on_crash_loop: true,
+                      shutdown_timeout: @config[:timeout] || Swarm::DEFAULT_SHUTDOWN_TIMEOUT)
+    end
+
+    def validate_topology!
+      topology = @config.topology
+      unless topology.respond_to?(:slots)
+        raise StartupError, "config.topology must be a Wurk::Topology, got a #{topology.class}"
+      end
+
+      raise StartupError, 'config.topology has no slots, so there is nothing to fork' if topology.empty?
+    end
+
+    def validate_health_port!
+      Health.options_from_env
+    rescue ArgumentError => e
+      raise StartupError, e.message
+    end
+
     def boot_check_runner = @config[:boot_check_runner] || BOOT_CHECK_RUNNERS.first
 
     def boot_check_as_swarm(boot_app)
-      Health.options_from_env
+      validate_health_port!
       if boot_app
         boot_swarm_application
         boot_check_reach
       end
       validate_pool_sizes!
+      validate_topology!
       BootChecks.run(@config, boot_check_redis_info)
       log_swarm_role
+      build_swarm
+      # As ChildBoot does: a child runs its slot's threads, not the capsule's own.
+      @config.default_capsule.concurrency = @config.topology.slots.first.concurrency
+      boot_check_worker
     end
 
     def boot_check_as_wurk(boot_app)
@@ -488,10 +540,22 @@ module Wurk
         boot_application
         boot_check_reach
       end
+      validate_health_port! unless @config[:health_check_options]
       validate_pool_sizes!
       BootChecks.run(@config, boot_check_redis_info)
       BootChecks.warn_on_ignored_topology(@config, 'wurk')
       BootChecks.log_process_role(@config, 'boot-check (as wurk)')
+      boot_check_worker
+    end
+
+    # Builds what a worker builds on its way to the first fetch and starts none of
+    # it. A setting one of these constructors refuses ends `wurk` and crash-loops
+    # every child of a swarm, so a check that skipped them would pass it.
+    def boot_check_worker
+      # Builds a client, which connects only on its first command.
+      @config.default_capsule.redis_pool.with { nil }
+      @config.default_capsule.fetcher_class
+      Launcher.new(@config)
     end
 
     # What a worker loads only later: every constant, and the routes.
@@ -544,36 +608,52 @@ module Wurk
     end
 
     def setup_options(args)
-      opts = parse_options(args)
-      set_environment(opts[:environment])
-      opts[:config_file] ||= discover_config_file(opts[:require] || @config[:require])
-      opts = parse_config(opts[:config_file]).merge(opts) if opts[:config_file]
+      flags = parse_options(args)
+      set_environment(flags[:environment])
+      path = flags[:config_file] ||= discover_config_file(flags[:require] || @config[:require])
+      file = path ? parse_config(path, overridden: flags.keys) : {}
+      opts = file.merge(flags)
       apply_defaults!(opts)
-      apply_options(opts)
+      apply_options(opts, queues_from: file.key?(:queues) ? "#{path}: queues" : '--queue')
     end
 
     def apply_defaults!(opts)
       opts[:queues] ||= ['default']
       return if opts[:concurrency] || ENV['RAILS_MAX_THREADS'].nil?
 
-      opts[:concurrency] = Integer(ENV.fetch('RAILS_MAX_THREADS'))
+      opts[:concurrency] = rails_max_threads
     end
 
-    def apply_options(opts)
+    def rails_max_threads
+      Integer(ENV.fetch('RAILS_MAX_THREADS'))
+    rescue ArgumentError
+      raise StartupError, "RAILS_MAX_THREADS: #{ENV['RAILS_MAX_THREADS'].inspect} is not a number"
+    end
+
+    def apply_options(opts, queues_from: '--queue')
       @config.merge!(opts.except(:capsules))
       cap = @config.default_capsule
-      cap.queues = opts[:queues]
+      assign_queues(cap, opts[:queues], queues_from)
       cap.concurrency = opts[:concurrency] || @config[:concurrency]
       apply_capsules(opts[:capsules])
     end
 
+    # Only the config file can name capsules, and ConfigFile has checked their shape.
     def apply_capsules(capsule_configs)
       capsule_configs&.each do |name, cap_config|
         @config.capsule(name.to_s) do |cap|
-          cap.queues = cap_config[:queues] if cap_config[:queues]
+          if cap_config[:queues]
+            assign_queues(cap, cap_config[:queues], "#{@config[:config_file]}: capsules.#{name}.queues")
+          end
           cap.concurrency = cap_config[:concurrency] if cap_config[:concurrency]
         end
       end
+    end
+
+    def assign_queues(cap, queues, source)
+      cap.queues = queues
+    rescue ArgumentError => e
+      raise StartupError, "#{source}: #{e.message}"
     end
 
     def discover_config_file(require_path)
@@ -586,30 +666,11 @@ module Wurk
       nil
     end
 
-    def parse_config(path)
+    def parse_config(path, overridden: [])
       raise StartupError, "No such file #{path}" unless ::File.exist?(path)
 
-      require 'erb'
-      require 'yaml'
-
-      erb = ::ERB.new(::File.read(path), trim_mode: '-')
-      erb.filename = ::File.expand_path(path)
-      opts = ::YAML.safe_load(erb.result, permitted_classes: [Symbol], aliases: true) || {}
-      symbolize_keys_deep!(opts)
-      # Environment overlay: `production:` / `staging:` etc.
-      overlay = opts.delete(@environment.to_sym) if @environment
-      opts.merge!(overlay) if overlay.is_a?(Hash)
-      opts.delete(:strict) # Sidekiq parity — strict_fetch removed in 8.x
-      opts
-    end
-
-    def symbolize_keys_deep!(hash)
-      hash.keys.each do |k|
-        sym = k.respond_to?(:to_sym) ? k.to_sym : k
-        hash[sym] = hash.delete(k)
-        symbolize_keys_deep!(hash[sym]) if hash[sym].is_a?(Hash)
-      end
-      hash
+      require_relative 'cli/config_file'
+      ConfigFile.new(path, @environment, logger, overridden: overridden).options
     end
 
     def set_environment(cli_env) # rubocop:disable Naming/AccessorMethodName
@@ -703,8 +764,7 @@ module Wurk
       restart = restart_state
       first_error = ENV.delete(PRELOAD_FIRST_ENV)
       ENV['RACK_ENV'] = ENV['RAILS_ENV'] = @environment
-      require 'rails'
-      define_active_job_adapter
+      prepare_rails
       return note_preload_first(first_error) if first_error
 
       begin
@@ -740,11 +800,26 @@ module Wurk
     # The binary that was run: only `wurk boot-check` reaches this with a command.
     def restart_executable = @command ? WURK_EXECUTABLE : SWARM_EXECUTABLE
 
-    # The app root for a `-r` that is the app directory or its environment file.
+    # The app root when `-r` names a Rails app: its directory, which as in Sidekiq
+    # is always taken for one, or its config/environment.rb. Rack apps use that
+    # layout too, so for the file it is config/application.rb that has to say so.
     def rails_app_root(require_path)
       path = ::File.expand_path(require_path.to_s)
-      path = ::File.dirname(path, 2) if ::File.basename(path) == 'environment.rb'
-      path if ::File.directory?(path) && ::File.exist?(::File.join(path, 'config/application.rb'))
+      if ::File.directory?(path)
+        path if ::File.exist?(::File.join(path, 'config/application.rb'))
+      elsif path.end_with?('/config/environment.rb')
+        root = ::File.dirname(path, 2)
+        root if defines_rails_application?(::File.join(root, 'config/application.rb'))
+      end
+    end
+
+    RAILS_APPLICATION_CLASS = /^[^#\n]*(?:<|Class\.new\()\s*(?:::)?Rails::Application\b/
+    private_constant :RAILS_APPLICATION_CLASS
+
+    # Read, not run: running it is what needs to know. Binary, so that no locale
+    # makes a name in it an invalid string.
+    def defines_rails_application?(file)
+      ::File.file?(file) && ::File.binread(file).match?(RAILS_APPLICATION_CLASS)
     end
 
     # Spec §7.2/§7.3. Before the swarm parent forks, `Bundler.require` the
@@ -802,23 +877,38 @@ module Wurk
     # the host's entrypoint and reads the resulting classes.
     def boot_application
       ENV['RACK_ENV'] = ENV['RAILS_ENV'] = @environment
-      require_path = @config[:require]
-      if ::File.directory?(require_path.to_s)
-        boot_rails_application(require_path)
+      path = ::File.expand_path(@config[:require])
+      if ::File.directory?(path)
+        boot_rails_application(::File.join(path, 'config/environment.rb'))
+      elsif rails_app_root(path) && ::Gem.loaded_specs.key?('railties')
+        boot_rails_application(path)
       else
-        require ::File.expand_path(require_path)
+        # Also a Rails app started outside its bundle: requiring Rails for it could
+        # activate another version than the one its config/boot.rb sets up.
+        require path
+        # A web process that has the engine pushes payloads this file never named.
+        define_active_job_adapter if defined?(::ActiveJob)
         @config[:tag] ||= default_tag
       end
     end
 
-    def boot_rails_application(require_path)
-      require 'rails'
-      define_active_job_adapter
+    def boot_rails_application(environment_file)
+      prepare_rails
       # No railtie here (see boot_application), and a host's after_initialize hook
       # may wrap the reloader, so it has to be the Rails one by then.
       ::ActiveSupport.on_load(:after_initialize, yield: true) { |app| RailsBoot.install_reloader(app) }
-      require ::File.expand_path("#{require_path}/config/environment.rb")
+      require environment_file
       @config[:tag] ||= default_tag(::Rails.root) if defined?(::Rails) && ::Rails.respond_to?(:root)
+    end
+
+    # What config/application.rb may name before anything of the app has run:
+    # the ActiveJob adapter and `config.wurk`, which the engine and the railtie
+    # define in a web process.
+    def prepare_rails
+      require 'rails'
+      define_active_job_adapter
+      require_relative 'rails_config'
+      RailsConfig.define
     end
 
     # Standalone mode never loads the engine, so the ActiveJob `:wurk` /

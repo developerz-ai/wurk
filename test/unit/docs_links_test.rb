@@ -642,3 +642,67 @@ class DocsEnvTableTest < Minitest::Test
                  'add a row, or stop claiming every'
   end
 end
+
+# The README is also the front page of the published API reference and ships
+# inside the gem, and a relative link is dead in both: every docs link it held
+# answered 404 on the API site. So it links this repository by absolute URL,
+# and this resolves those URLs, headings included, against the tree. The same
+# goes for the TypeScript client's README, which ships in its package.
+class ReadmeLinksTest < Minitest::Test
+  parallelize_me!
+
+  ROOT = DocsLinksTest::ROOT
+  READMES = %w[README.md clients/typescript/README.md].freeze
+  REPO_PICTURE = %r{https://raw\.githubusercontent\.com/developerz-ai/wurk/main/([^"\s)]+)}
+  REPO_LINK = %r{\Ahttps://github\.com/developerz-ai/wurk/(?:blob|tree)/main/([^#]+)(?:#(.+))?\z}
+
+  def self.errors(path)
+    DocsLinksTest.prose_lines(path).flat_map do |line_no, text|
+      text.scan(DocsLinksTest::LINK).flatten.filter_map do |href|
+        problem = problem_with(href, path)
+        "#{line_no}: #{href} #{problem}" if problem
+      end
+    end
+  end
+
+  def self.problem_with(href, path)
+    return anchor_problem(path, href.delete_prefix('#')) if href.start_with?('#')
+    return 'is relative' unless href.start_with?('https://')
+
+    target, anchor = href.match(REPO_LINK)&.captures
+    return unless target
+
+    file = File.join(ROOT, target)
+    return 'names no file' unless File.exist?(file)
+
+    anchor_problem(file, anchor) if anchor
+  end
+
+  def self.anchor_problem(file, anchor)
+    'names no heading' unless DocsLinksTest.anchors(file).include?(anchor)
+  end
+
+  def test_every_readme_link_resolves
+    READMES.each { |readme| assert_empty self.class.errors(File.join(ROOT, readme)), readme }
+  end
+
+  # Pictures are absolute URLs for the same reason, in `src` and `srcset` alike.
+  def test_every_picture_is_in_the_repository
+    [*READMES, 'docs/wiki/Performance.md'].each do |page|
+      pictures = File.read(File.join(ROOT, page)).scan(REPO_PICTURE).flatten
+
+      assert_empty(pictures.reject { |path| File.file?(File.join(ROOT, path)) }, page)
+    end
+  end
+
+  def test_a_dead_link_is_named
+    readme = File.join(ROOT, 'README.md')
+    blob = 'https://github.com/developerz-ai/wurk/blob/main/docs/running.md'
+
+    assert_nil self.class.problem_with("#{blob}#the-two-runners", readme)
+    assert_equal 'is relative', self.class.problem_with('docs/running.md', readme)
+    assert_equal 'names no file', self.class.problem_with("#{blob}x", readme)
+    assert_equal 'names no heading', self.class.problem_with("#{blob}#gone", readme)
+    assert_equal 'names no heading', self.class.problem_with('#gone', readme)
+  end
+end

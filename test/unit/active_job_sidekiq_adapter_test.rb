@@ -5,6 +5,9 @@ require 'active_job'
 require 'wurk/active_job/wrapper'
 require 'active_job/queue_adapters/wurk_adapter'
 require 'json'
+require 'open3'
+require 'rbconfig'
+require 'tempfile'
 
 # A migrating app keeps `config.active_job.queue_adapter = :sidekiq` after the
 # one-line gem swap (pillar 1). In a wurk-only bundle Rails' built-in
@@ -56,6 +59,80 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
 
   def test_job_wrapper_constant_points_to_canonical_wrapper
     assert_same Sidekiq::ActiveJob::Wrapper, ActiveJob::QueueAdapters.lookup(:sidekiq)::JobWrapper
+  end
+
+  # --- the shim, the real gem, and Rails without a built-in adapter --------
+
+  # Loads the adapter in a process where `gem "sidekiq"` activates the gemspec
+  # SPEC names, as it does in a bundle that holds it. RAILS_82 drops Active Job's
+  # own `SidekiqAdapter`, which Rails 8.2 no longer ships.
+  ADAPTER_PROBE = <<~RUBY
+    require 'wurk'
+    require 'active_job'
+    ActiveJob::QueueAdapters.send(:remove_const, :SidekiqAdapter) if ENV['RAILS_82']
+    module ActivateSidekiq
+      def gem(name, *)
+        return super unless name == 'sidekiq'
+
+        Gem.loaded_specs['sidekiq'] = eval(ENV.fetch('SPEC'))
+        true
+      end
+    end
+    ActiveJob::QueueAdapters.singleton_class.prepend(ActivateSidekiq)
+    require 'active_job/queue_adapters/wurk_adapter'
+    adapters = ActiveJob::QueueAdapters
+    owner = if adapters.autoload?(:SidekiqAdapter) then 'rails, not loaded'
+            elsif !adapters.const_defined?(:SidekiqAdapter, false) then 'none'
+            elsif adapters::SidekiqAdapter < adapters::WurkAdapter then 'wurk'
+            end
+    legacy = Object.const_get('ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper').name if owner == 'wurk'
+    print [owner, legacy].inspect.gsub('nil', 'null')
+  RUBY
+  SHIM_SPEC = "Gem::Specification.load('#{File.expand_path('../../ecosystem/sidekiq-shim/sidekiq.gemspec',
+                                                           __dir__)}')".freeze
+  REAL_SPEC = "Gem::Specification.new('sidekiq', '8.1.8') { |s| s.add_dependency 'rack', '>= 3' }"
+
+  # Rails' own adapter, and with it the payload class such an app already has in Redis.
+  def test_with_the_shim_rails_own_adapter_stays_and_is_not_loaded
+    skip 'this Rails ships no SidekiqAdapter' unless rails_ships_the_adapter?
+
+    assert_equal ['rails, not loaded', nil], load_adapter(SHIM_SPEC)
+  end
+
+  def test_with_the_shim_and_no_adapter_in_rails_wurk_defines_it
+    assert_equal ['wurk', WRAPPER_CLASS], load_adapter(SHIM_SPEC, 'RAILS_82' => '1')
+  end
+
+  def test_the_real_gem_keeps_its_own_adapter
+    assert_equal ['rails, not loaded', nil], load_adapter(REAL_SPEC) if rails_ships_the_adapter?
+
+    assert_equal ['none', nil], load_adapter(REAL_SPEC, 'RAILS_82' => '1')
+  end
+
+  # No Rails directory and no engine, so nothing but the CLI is left to define them.
+  def test_a_worker_booted_from_one_file_knows_both_payload_classes
+    script = <<~RUBY
+      require 'wurk'
+      require 'wurk/cli'
+      cli = Wurk::CLI.instance
+      cli.parse(['-r', ARGV.first])
+      cli.send(:boot_application)
+      names = %w[Sidekiq::ActiveJob::Wrapper ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper]
+      print names.map { |name| Object.const_get(name).name }.inspect
+    RUBY
+    app = Tempfile.create(['app', '.rb'])
+    app.write("require 'active_job'")
+    app.close
+
+    assert_equal [WRAPPER_CLASS, WRAPPER_CLASS], run_ruby(script, app.path)
+  ensure
+    File.delete(app.path)
+  end
+
+  # Rails 8.2 passes the job being checkpointed; 8.1 passes nothing.
+  def test_stopping_takes_the_job_or_nothing
+    refute_predicate @adapter, :stopping?
+    refute @adapter.stopping?(make_job)
   end
 
   # --- enqueue: identical canonical wire shape as the :wurk path ----------
@@ -126,6 +203,24 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
   # --- helpers -----------------------------------------------------------
 
   private
+
+  def rails_ships_the_adapter?
+    File.exist?(File.join(Gem.loaded_specs.fetch('activejob').full_gem_path,
+                          'lib/active_job/queue_adapters/sidekiq_adapter.rb'))
+  end
+
+  def load_adapter(spec, env = {})
+    run_ruby(ADAPTER_PROBE, env: { 'SPEC' => spec }.merge(env))
+  end
+
+  def run_ruby(script, *, env: {})
+    env = { 'COVERAGE' => nil, 'REDIS_URL' => Wurk::Test.redis_url }.merge(env)
+    lib = File.expand_path('../../lib', __dir__)
+    out, err, status = Open3.capture3(env, RbConfig.ruby, '-I', lib, '-e', script, *)
+
+    assert_predicate status, :success?, err
+    JSON.parse(out)
+  end
 
   def build_job_class(queue)
     klass = Class.new(::ActiveJob::Base) do

@@ -35,7 +35,7 @@ class ApiEndpointsTest < Wurk::Test::EngineCase
 
   STATS_KEYS = %i[
     processed failed expired enqueued busy scheduled retries dead
-    processes latency queues
+    processes concurrency latency queues
   ].freeze
 
   def test_stats_payload_includes_every_documented_key
@@ -208,13 +208,15 @@ class ApiEndpointsTest < Wurk::Test::EngineCase
     assert_operator json_body[:total], :>=, json_body[:filtered_total]
   end
 
-  def test_filtered_total_is_a_lower_bound_when_the_page_fills
+  # The confirm before "Kill matching" quotes this count, so it covers every
+  # match the scan can reach, not the first page of them.
+  def test_filtered_total_counts_past_the_page
     3.times { push_to_zset('retry') }
     get "/wurk/api/retries?count=2&substr=#{CGI.escape(@class_name)}"
 
     assert_equal 2, json_body[:entries].size
-    assert_equal 2, json_body[:filtered_total]
-    refute json_body[:filtered_total_exact]
+    assert_equal 3, json_body[:filtered_total]
+    assert json_body[:filtered_total_exact]
   end
 
   def test_filtered_total_is_a_lower_bound_past_the_scan_limit
@@ -624,15 +626,42 @@ class ApiEndpointsTest < Wurk::Test::EngineCase
     cleanup_queue_metric(name, key)
   end
 
+  def test_queue_history_totals_every_queue_per_bucket
+    epoch = (::Time.now.to_i / 60) * 60
+    fields = Array.new(30) { |i| ["qmqt-#{@ns}-#{i}|sz", 7] }.flatten
+    ::Wurk.redis { |c| c.call('HSET', "qm|1m|#{epoch}", *fields) }
+    get '/wurk/api/queue-history/1m?window=1h'
+
+    assert_ok
+    assert_equal 60, json_body[:totals].size
+    assert_operator json_body[:totals].find { |p| p[:at] == epoch }[:size], :>=, 210
+  ensure
+    ::Wurk.redis { |c| c.call('HDEL', "qm|1m|#{epoch}", *fields.each_slice(2).map(&:first)) }
+  end
+
   def test_queue_history_supports_single_queue_filter
     name = "qmqf-#{@ns}"
     _epoch, key = seed_queue_metric(name, size: 3, latency: 1.0)
     get "/wurk/api/queue-history/1m?window=1h&queue=#{name}"
 
     assert_ok
+    refute_includes json_body, :totals
     assert_equal([name], json_body[:queues].map { |q| q[:name] })
   ensure
     cleanup_queue_metric(name, key)
+  end
+
+  # The Queues page charts its deepest queues, which `queue=` can only name one
+  # of and no name at all would pick alphabetically.
+  def test_queue_history_narrows_to_several_queues
+    names = %w[a b c].map { |suffix| "qmqs-#{@ns}-#{suffix}" }
+    keys = names.map { |name| seed_queue_metric(name, size: 3, latency: 1.0).last }
+    get '/wurk/api/queue-history/1m', { window: '1h', queues: names.last(2) }
+
+    assert_ok
+    assert_equal(names.last(2), json_body[:queues].map { |q| q[:name] })
+  ensure
+    names.zip(keys).each { |name, key| cleanup_queue_metric(name, key) }
   end
 
   def test_queue_history_rejects_unknown_bucket

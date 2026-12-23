@@ -71,8 +71,8 @@ class ClientTest < Wurk::Test::UnitCase
     end
 
     assert_equal ts, flag.to_i
-    assert_operator ttl, :>, 0
-    assert_operator ttl, :<=, Wurk::IterableJob::CANCELLATION_PERIOD
+    assert_operator ttl, :>, Wurk::IterableJob::STATE_TTL - 60, 'as long as the job may still be waiting to run'
+    assert_operator ttl, :<=, Wurk::IterableJob::STATE_TTL
   ensure
     @pool.with { |c| c.call('DEL', "it-#{jid}") }
   end
@@ -213,16 +213,16 @@ class ClientTest < Wurk::Test::UnitCase
     assert_equal 3, client.normalized
   end
 
-  def test_push_bulk_with_an_at_array_normalizes_each_job
+  def test_push_bulk_with_an_at_array_normalizes_once_per_slice
     client = counting_client
     now = Time.now.to_f + 60
     client.push_bulk('class' => @class_name, 'args' => [[1], [2]], 'at' => [now, now + 1])
 
-    assert_equal 2, client.normalized
+    assert_equal 1, client.normalized
   end
 
-  # A per-job `at` moves what an expiry is measured from, which is why that path
-  # keeps the full walk.
+  # A per-job `at` moves what an expiry is measured from, which is why a slice
+  # that has one keeps the full walk per job.
   def test_push_bulk_stamps_expiry_from_each_jobs_own_at
     now = Time.now.to_f + 60
     @client.push_bulk('class' => @class_name, 'args' => [[1], [2]], 'at' => [now, now + 100], 'expires_in' => 10)

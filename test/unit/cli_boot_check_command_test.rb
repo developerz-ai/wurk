@@ -13,10 +13,15 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
     Wurk::CLI.reset_instance!
     @out = StringIO.new
     @cli = Wurk::CLI.new
-    @cli.config = Wurk::Configuration.new
-    @cli.config.logger = ::Logger.new(@out)
-    # Nothing listens here: a boot-check that touches Redis without --redis fails.
-    @cli.config.redis = { url: 'redis://127.0.0.1:1/0', reconnect_attempts: 0 }
+    @cli.config = fresh_config
+  end
+
+  def fresh_config
+    Wurk::Configuration.new.tap do |config|
+      config.logger = ::Logger.new(@out)
+      # Nothing listens here: a boot-check that touches Redis without --redis fails.
+      config.redis = { url: 'redis://127.0.0.1:1/0', reconnect_attempts: 0 }
+    end
   end
 
   def teardown
@@ -46,7 +51,7 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
     %i[load_rails_framework preload_bundler_groups boot_application eager_load_application eager_load_rails
        draw_routes].each { |m| @cli.define_singleton_method(m) { order << m } }
 
-    with_no_swarm_or_launcher { recording_eager_load(order) { assert_equal 0, @cli.run_boot_check } }
+    with_nothing_started { recording_eager_load(order) { assert_equal 0, @cli.run_boot_check } }
 
     assert_equal %i[load_rails_framework preload_bundler_groups boot_application eager_load_application
                     eager_load! eager_load_rails draw_routes], order
@@ -60,7 +65,7 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
     %i[load_rails_framework preload_bundler_groups boot_application eager_load_application eager_load_rails
        draw_routes].each { |m| @cli.define_singleton_method(m) { order << m } }
 
-    with_no_swarm_or_launcher { recording_eager_load(order) { assert_equal 0, @cli.run_boot_check } }
+    with_nothing_started { recording_eager_load(order) { assert_equal 0, @cli.run_boot_check } }
 
     assert_equal %i[boot_application eager_load! eager_load_rails draw_routes], order
     assert_match(/wurk: boot-check \(as wurk\); 1 process/, @out.string)
@@ -134,6 +139,77 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
     assert_match(/holds 3 connections, fewer than its concurrency of 20/, error.message)
   end
 
+  # Settings the runner refuses only once it builds what it is about to start.
+  # A check that passes one of these is a false pass: the deploy then exits or
+  # crash-loops. `both` is refused by either runner, `swarm` by wurkswarm alone.
+  REFUSED = {
+    'a_concurrency_of_zero' =>
+      [:both, ->(c) { c.concurrency = 0 }, /Concurrency of 0 is not supported|concurrency must be > 0/],
+    'a_capsule_concurrency_of_zero' =>
+      [:both, ->(c) { c.capsule('slow') { |cap| cap.concurrency = 0 } }, /Concurrency of 0 is not supported/],
+    'a_fetch_class_that_is_not_one' =>
+      [:both, ->(c) { c[:fetch_class] = 'Nope' }, /fetch_class must be a class, got "Nope"/],
+    'a_job_logger_that_is_not_a_class' =>
+      [:both, ->(c) { c[:job_logger] = 'Nope' }, /undefined method [`']new'/],
+    'a_redis_driver_nothing_registered' =>
+      [:both, ->(c) { c.redis = { url: 'redis://127.0.0.1:1/0', driver: :nope } }, /Unknown driver :nope/],
+    'a_cron_tick_that_is_not_a_number' =>
+      [:both, ->(c) { c[:cron_tick_interval] = 'soon' }, /cron_tick_interval must be a number of seconds above 0/],
+    'a_cron_tick_of_zero' =>
+      [:both, ->(c) { c[:cron_tick_interval] = 0 }, /cron_tick_interval must be/],
+    'a_topology_with_no_slots' =>
+      [:swarm, ->(c) { c.topology = Wurk::Topology.new }, /config\.topology has no slots/],
+    'a_topology_that_is_not_one' =>
+      [:swarm, ->(c) { c.topology = { count: 2 } }, /config\.topology must be a Wurk::Topology, got a Hash/],
+    'a_swarm_heartbeat_timeout_below_the_floor' =>
+      [:swarm, ->(c) { c[:swarm_heartbeat_timeout] = 1 }, /swarm_heartbeat_timeout must be >= 20/]
+  }.freeze
+
+  REFUSED.each do |name, (runners, setting, message)|
+    define_method("test_wurkswarm_refuses_#{name}_so_the_check_does") { assert_refused('wurkswarm', setting, message) }
+    if runners == :both
+      define_method("test_wurk_refuses_#{name}_so_the_check_does") { assert_refused('wurk', setting, message) }
+    else
+      define_method("test_wurk_ignores_#{name}_so_the_check_does") do
+        parse(%w[boot-check --runner wurk])
+        setting.call(@cli.config)
+
+        assert_equal 0, @cli.run_boot_check(boot_app: false)
+      end
+    end
+  end
+
+  def test_a_bad_health_port_fails_the_check_for_either_runner
+    %w[wurkswarm wurk].each do |runner|
+      error = with_env('WURK_HEALTH_PORT' => 'nope') { assert_refused(runner, ->(_) {}, /WURK_HEALTH_PORT/) }
+
+      assert_instance_of Wurk::CLI::StartupError, error, runner
+    end
+  end
+
+  def test_a_bad_memory_metric_fails_the_check_when_a_limit_uses_it
+    with_env('WURK_MAXMEM_METRIC' => 'bogus', 'WURK_MAXMEM_MB' => '500') do
+      assert_refused('wurkswarm', ->(_) {}, /memory_limit_metric must be one of rss, pss, uss/)
+    end
+  end
+
+  # The slot's concurrency is what a child runs, whatever the capsule says.
+  def test_a_declared_slot_stands_in_for_the_default_capsules_concurrency
+    parse(%w[boot-check])
+    @cli.config.concurrency = 0
+    @cli.config.topology = Wurk::Topology.flat(count: 1, queues: %w[default], concurrency: 3)
+
+    assert_equal 0, @cli.run_boot_check(boot_app: false)
+  end
+
+  def test_building_the_worker_starts_no_thread
+    parse(%w[boot-check])
+    before = Thread.list
+    with_nothing_started { @cli.run_boot_check(boot_app: false) }
+
+    assert_empty Thread.list - before
+  end
+
   # The preload-first retry re-runs the binary that was run, with its command.
   def test_the_preload_first_restart_reruns_wurk_for_a_command
     parse(%w[boot-check])
@@ -145,10 +221,28 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
   def test_help_lists_the_command
     parse([])
 
-    assert_includes @cli.send(:option_parser, {}).to_s, 'boot-check Boot as wurkswarm (or --runner wurk) would'
+    assert_match(/boot-check +Boot as wurkswarm \(or --runner wurk\) would/, @cli.send(:option_parser, {}).to_s)
   end
 
   private
+
+  def assert_refused(runner, setting, message)
+    @cli.config = fresh_config
+    parse(['boot-check', '--runner', runner])
+    setting.call(@cli.config)
+    error = assert_raises(StandardError) { with_nothing_started { @cli.run_boot_check(boot_app: false) } }
+
+    assert_match(message, error.message, runner)
+    error
+  end
+
+  def with_env(vars)
+    saved = vars.keys.to_h { |key| [key, ENV.fetch(key, nil)] }
+    ENV.update(vars)
+    yield
+  ensure
+    ENV.update(saved)
+  end
 
   def parse(args)
     prev = ENV.delete('RAILS_MAX_THREADS')
@@ -175,14 +269,18 @@ class CLIBootCheckCommandTest < Wurk::Test::UnitCase
     Wurk.define_singleton_method(:eager_load!, original)
   end
 
-  def with_no_swarm_or_launcher
-    swarm_new = Wurk::Swarm.method(:new)
-    launcher_new = Wurk::Launcher.method(:new)
-    Wurk::Swarm.define_singleton_method(:new) { |*| raise 'boot-check built a swarm' }
-    Wurk::Launcher.define_singleton_method(:new) { |*| raise 'boot-check built a launcher' }
+  # Both get built, to refuse what the runner would. Neither may start.
+  def with_nothing_started
+    starts = [[Wurk::Swarm, :boot], [Wurk::Launcher, :run]].map { |klass, name| [klass, name, klass.instance_method(name)] }
+    starts.each do |klass, name, _|
+      klass.send(:remove_method, name)
+      klass.define_method(name) { |*, **| raise "boot-check started a #{klass}" }
+    end
     yield
   ensure
-    Wurk::Swarm.define_singleton_method(:new, swarm_new)
-    Wurk::Launcher.define_singleton_method(:new, launcher_new)
+    starts.each do |klass, name, original|
+      klass.send(:remove_method, name)
+      klass.define_method(name, original)
+    end
   end
 end

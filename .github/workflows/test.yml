@@ -46,6 +46,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       frontend: ${{ steps.filter.outputs.frontend }}
       python: ${{ steps.filter.outputs.python }}
+      typescript: ${{ steps.filter.outputs.typescript }}
       specdocs: ${{ steps.filter.outputs.specdocs }}
       workflows: ${{ steps.filter.outputs.workflows }}
       # `true` only on a push whose tree a green PR run already covered
@@ -108,6 +109,14 @@ jobs:
               - '.github/workflows/test.yml'
             python:
               - 'clients/python/**'
+              # The python-client job parses it.
+              - 'docs/api/openapi.yaml'
+              - '.github/workflows/test.yml'
+            typescript:
+              - 'clients/typescript/**'
+              # The client's tests hold it to the document, and its e2e to the server.
+              - 'docs/api/openapi.yaml'
+              - 'lib/wurk/api/**'
               - '.github/workflows/test.yml'
             specdocs:
               - 'docs/target/**'
@@ -663,6 +672,21 @@ jobs:
       - name: python client tests
         if: env.RUN == 'true'
         run: python -m unittest discover -s clients/python/tests -v
+      # The Ruby suite reads this file with Psych. Someone who generates a client from it
+      # uses another parser, and PyYAML refuses things that Psych lets through.
+      - name: the OpenAPI document parses with PyYAML
+        if: env.RUN == 'true'
+        run: |
+          pip install 'PyYAML==6.0.3'
+          python - <<'PYTHON'
+          import yaml
+
+          with open("docs/api/openapi.yaml", encoding="utf-8") as document:
+              spec = yaml.safe_load(document)
+          assert spec["openapi"].startswith("3."), spec["openapi"]
+          assert spec["paths"], "no paths"
+          print(f"OpenAPI {spec['openapi']}, {len(spec['paths'])} paths")
+          PYTHON
 
   # The Python client against a real `wurk api` and Redis
   # (clients/python/tests/test_end_to_end.py). Not a required check: it boots
@@ -709,6 +733,95 @@ jobs:
         run: |
           pip install ./clients/python
           python -m unittest discover -s clients/python/tests -p test_end_to_end.py -v
+
+  # The TypeScript client, on the two runtimes its README names: bun and Node. Not a
+  # required check.
+  typescript-client:
+    name: typescript-client
+    needs: detect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: clients/typescript
+    env:
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.typescript == 'true')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: env.RUN == 'true'
+        with:
+          bun-version: "1.5.0"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.RUN == 'true'
+        with:
+          node-version: "24"
+      - name: install
+        if: env.RUN == 'true'
+        run: bun install --frozen-lockfile
+      - name: typecheck
+        if: env.RUN == 'true'
+        run: bun run typecheck
+      - name: tests on bun
+        if: env.RUN == 'true'
+        run: bun test
+      - name: build
+        if: env.RUN == 'true'
+        run: bun run build
+      - name: tests on Node
+        if: env.RUN == 'true'
+        run: bun run test:node
+
+  # The TypeScript client against a real `wurk api` and Redis
+  # (clients/typescript/test/e2e.test.ts), like `python-e2e`. Not a required check.
+  typescript-e2e:
+    name: typescript-client e2e
+    needs: detect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7.4
+        ports: ["6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+          --health-start-period 1s
+    env:
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.typescript == 'true')) }}
+      # The server the test starts runs on this bundle, which has a web server.
+      BUNDLE_GEMFILE: ${{ github.workspace }}/test/dummy/Gemfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+        with:
+          persist-credentials: false
+      # Not DB 0, which the test refuses.
+      - name: resolve redis url
+        if: env.RUN == 'true'
+        run: echo "WURK_E2E_REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/3" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        if: env.RUN == 'true'
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: env.RUN == 'true'
+        with:
+          bun-version: "1.5.0"
+      - name: typescript client end-to-end
+        if: env.RUN == 'true'
+        working-directory: clients/typescript
+        run: |
+          bun install --frozen-lockfile
+          bun test test/e2e.test.ts
 
   # Oracle suite: independently written oracles for the documented Sidekiq
   # behaviour, pinned to the upstream revision in test/parity/.sidekiq_sha.

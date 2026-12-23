@@ -86,6 +86,24 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+  - package-ecosystem: bun
+    directory: "/clients/typescript"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+      # Every security bump in this tree as one PR, not one per advisory (owner, 2026-11-26).
+      bun-typescript-client-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
   # Every action is SHA-pinned and reviewed as one diff, so majors join the
   # group too: the July 2026 batch was four separate major PRs (#330-#333) for
   # one afternoon's review.

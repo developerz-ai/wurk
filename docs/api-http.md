@@ -45,7 +45,9 @@ engine-nested mount (mode 1 below). Registering the first token is what
 brings the API into existence at all; call it again to replace a token's
 scopes.
 
-`scopes:` is any non-empty subset of `%i[enqueue read admin]` — see
+A token must be at least 20 characters long, or registering it raises
+`ArgumentError`; `openssl rand -hex 32` makes a good one. `scopes:` is any non-empty
+subset of `%i[enqueue read admin]` — see
 [Authentication & scopes](#authentication--scopes).
 
 ## Mounting
@@ -113,16 +115,16 @@ bundle exec wurk api --port 7433 -r ./config/environment.rb
 run Wurk::API
 ```
 
-```
-$ bundle exec wurk api --help
-Usage: wurk api [options]
-    -b, --bind ADDRESS               Address to bind (default 0.0.0.0)
-    -p, --port PORT                  Listen on PORT
-    -s, --server NAME                Rack handler to serve with (default: the first installed)
-    -r, --require [PATH|DIR]         Location of Rails app or .rb file to require
-    -e, --environment ENV            Application environment
-    -C, --config PATH                path to YAML config file
-```
+The flags that matter here (`bundle exec wurk api --help` lists them all):
+
+| Flag | Meaning |
+|---|---|
+| `-p, --port PORT` | Port to listen on (default 7433) |
+| `-b, --bind ADDRESS` | Address to bind (default `0.0.0.0`) |
+| `-s, --server NAME` | Rack handler to serve with (default: the first installed) |
+| `-r, --require PATH` | Rails app directory or `.rb` file to load |
+| `-e, --environment ENV` | Application environment |
+| `-C, --config PATH` | YAML config file |
 
 `wurk api` starts **only** the HTTP surface — no fetcher, no heartbeat, no
 job ever runs in this process. It binds `0.0.0.0` by default (the point of
@@ -244,7 +246,7 @@ branches on; renaming one is a breaking change, adding one is not.
 | `unsupported_api_version` | 404 | Not `/v1`. |
 | `unauthorized` | 401 | Missing or invalid bearer token. |
 | `insufficient_scope` | 403 | Valid token, missing scope. |
-| `invalid_request` | 400 | Malformed body, bad query param, unknown top-level job key. |
+| `invalid_request` | 400 | Malformed body, bad query param, unknown top-level job key, or a value that cannot be stored. |
 | `payload_too_large` | 413 | Body, `args`, or one bulk job's `args` exceeded its configured cap (`max_bytes` extension member). |
 | `class_not_allowed` | 403 | `class` is not on `config.api_enqueue_classes`. |
 | `job_not_found` | 404 | No job with this jid in the set the route addresses, or no tracked status for it. |
@@ -340,23 +342,37 @@ reshaped. An HTTP-enqueued job is byte-identical to one pushed by
 | `GET /jobs/:jid` | `read` | State, progress, result, error — from `Wurk::Status`. Only answers for a class with `track: true`; an untracked, unknown, or TTL-expired jid all read the same `404 job_not_found`, because Redis holds nothing that tells them apart. |
 | `DELETE /jobs/:jid` | `admin` | Removes a not-yet-run job from `schedule` or `retry` by jid. **Not** a running-job cancel — a job already handed to a processor keeps running, and one that already died stays in `dead`. Optional `?score=` (the `at` of a `/scheduled` or `/retries` row) finds the job with one `ZRANGEBYSCORE` instead of scanning the set. |
 
-Job body, all keys optional except `class`:
+Job body. `class` and `args` are required (`[]` for a job that takes none), every other
+key is optional:
 
 ```json
 {
   "class": "HardWorker",
   "args": [1, "two"],
   "queue": "default",
-  "at": 1786000000,
+  "at": 1893456000,
   "retry": 5,
   "tags": ["billing"],
   "track": true,
   "timeout": 30,
-  "deadline": 1786000600,
-  "unique_for": 300,
-  "collapse": "user-42-digest"
+  "deadline": 3600,
+  "unique_for": 300
 }
 ```
+
+The type of each key is in [`openapi.yaml`](api/openapi.yaml) under `JobOptions`. As from
+Ruby, most of them are not checked: a value of another type is stored as it came, and the
+worker decides what it means. What cannot be stored or scheduled is
+`400 invalid_request`: text that is not UTF-8, a number too large for JSON such as `1e400`, a
+`batch_size` that is not a number and, with unique jobs on, a `unique_for` below one
+second. `at` is an epoch time in seconds; leave it out to run now. `timeout`, `deadline` and
+`unique_for` are durations in seconds. For `/jobs/bulk`, `args` is one array per job and
+`at` may be one time for all of them or an array with one per job.
+
+`collapse` takes the same policy object as in Ruby, for example
+`{"policy": "debounce", "wait": 5}` or `{"policy": "throttle", "slot": 60}`
+([details](unique-jobs.md#12-collapsing-bursts-and-rate-ceilings--collapse)). It cannot be
+combined with `unique_for`, and `/jobs/bulk` refuses it.
 
 Allowed top-level keys: `class args queue at retry jid backtrace tags dead
 retry_for retry_queue expires_in track timeout deadline encrypt unique_for
@@ -386,7 +402,7 @@ deep a queue is.
 | `GET /queues/:name` | `read` | Gauges + a page of waiting jobs. No `404` for an unused name — a queue is a Redis LIST that exists only while it has members, so "never enqueued" and "just drained" are the same state. |
 | `POST /queues/:name/pause` | `admin` | Stops the fleet fetching from this queue. |
 | `POST /queues/:name/unpause` | `admin` | |
-| `POST /queues/:name/clear` | `admin` | Deletes every job waiting in the queue (`Queue#clear`). Takes `Idempotency-Key`. |
+| `POST /queues/:name/clear` | `admin` | Deletes every job waiting in the queue (`Queue#clear`). Takes `Idempotency-Key`. In all four routes, percent-encode a name with a space or a `/` (`two%20words`). |
 | `GET /retries` | `read` | Paged `retry` set. |
 | `POST /retries/:jid/retry` | `admin` | Puts the job back on its queue now and refunds the attempt (`SortedEntry#retry`, the dashboard's Retry). Optional `?score=`; takes `Idempotency-Key`. `404 job_not_found` if it is no longer in `retry`. |
 | `GET /scheduled` | `read` | Paged `schedule` set. |
@@ -460,8 +476,21 @@ surface (`enqueue`, `bulk`, `status`, `cancel`, `queues`, `queue`,
 `batches`, `stats`) and error handling
 (`WurkAPIError`/`RateLimitedError`).
 
-Thin on purpose: no retries, no connection pooling, no framework
-integration — wrap it, or reach for `requests`/`httpx` yourself, for
-anything beyond a straight `/v1` call. Not yet published to PyPI; install
-from the repo (`pip install ./clients/python`) until the surface above is
-declared frozen.
+It is not on PyPI yet; install it from the repo (`pip install ./clients/python`).
+
+**TypeScript**: [`clients/typescript/`](../clients/typescript/), for bun, Node and any
+other runtime with `fetch`, with no dependencies and one typed method per operation in
+[`openapi.yaml`](api/openapi.yaml):
+
+```ts
+import { Client } from "wurk-client";
+
+const wurk = new Client("https://jobs.example.com/wurk/api", { token });
+const jid = await wurk.enqueue("HardWorker", [1, "two"], { queue: "default" });
+```
+
+It is not on npm yet; [its README](../clients/typescript/README.md) shows how to install it
+from a checkout.
+
+Both are thin on purpose: no retries, no connection pooling, no framework integration.
+For another language, generate a client from `openapi.yaml`, or call the API directly.

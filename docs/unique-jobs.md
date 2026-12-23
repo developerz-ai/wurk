@@ -60,7 +60,7 @@ end
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `unique_for` | `Integer` seconds, `ActiveSupport::Duration`, any `Numeric`, or `false` | none — no lock | Lock TTL in seconds. Floats are truncated. `false` or absent disables uniqueness for that push. |
-| `unique_until` | `:success` or `:start` | `:success` | When the lock is released. Anything else falls back to `:success`. |
+| `unique_until` | `:success` or `:start` | `:success` | When the lock is released. Anything else falls back to `:success`, with one warning per class in the log. |
 
 There is **no default TTL**. A worker with no `unique_for` is never deduped,
 even with `unique!` on — the option is what opts a worker in. Keep the TTL
@@ -94,9 +94,11 @@ already exists and is held by a **different** JID, the push is dropped:
   `Wurk::Unique: duplicate ChargeJob dropped (jid=… blocked by jid=…)`.
 - Nothing raises. A dropped duplicate is normal operation, not an error.
 
-Two pushes are **not** duplicates when the JID already holding the lock is the
-job's own JID — that is a re-push of the same job (schedule or retry
-promotion), and it proceeds.
+A **re-push** is never a duplicate. A job that comes back from the `schedule` or
+`retry` set, from a limiter's reschedule or from the dead set was accepted
+before, and it proceeds whether or not it still holds the lock. If the lock is
+free it takes it again; if a later job holds it by now, the job runs without one
+and leaves that job's lock alone.
 
 ---
 
@@ -110,6 +112,8 @@ promotion), and it proceeds.
 | `perform` raises | lock retained → the retry can run; duplicates still blocked | already released → a duplicate can be enqueued mid-run |
 | `perform` succeeds | **lock released** | already released |
 | Retries exhausted / `retry: false` (automatic death) | lock released by the death handler | already released |
+| The push is refused (bad arguments, an error from Redis) | the lock that push took is released | same |
+| The connection drops during the push | lock retained: the job may have been written | same |
 | Manual kill from the dashboard or `RetrySet#kill` | **lock retained** until TTL expiry | already released |
 | Process crash (SIGKILL, OOM) | lock retained until TTL expiry | depends on whether `perform` had started |
 
@@ -183,14 +187,14 @@ end
 `unique_for + delay` (rounded up), so the lock spans the wait *and* the
 execution window. An `at` in the past uses the base TTL unchanged. When the
 scheduler promotes the job from the `schedule` ZSET to its queue, the client
-chain runs again — the lock is still held by that job's own JID, so promotion
-is recognized as a re-push and the job is not lost.
+chain runs again; it is recognized as a re-push and the job is not lost.
 
 **Retries.** Same mechanism: a `retry` ZSET entry promoted back to its queue
-re-enters the client chain holding its own lock, and proceeds. With
-`unique_until: :success` the lock is deliberately held across the whole retry
-chain — that is the point of the mode — so the retry window must fit inside
-`unique_for` or a duplicate becomes enqueueable mid-retry.
+re-enters the client chain and proceeds. With `unique_until: :success` the lock
+is deliberately held across the whole retry chain — that is the point of the
+mode — so the retry window must fit inside `unique_for` or a duplicate becomes
+enqueueable mid-retry. When that has happened (or with `:start`, where the lock
+was gone before the first run), the retry and the duplicate both run.
 
 **Batches.** Batch jobs go through the same client middleware, and the batch
 counters are incremented by the push that the middleware halts. A deduped job
@@ -199,6 +203,14 @@ consistent, and the batch's callbacks still fire when the jobs that *were*
 added finish. Be aware that `Batch#jobs` returning fewer jobs than you pushed
 is the expected outcome, not a bug — check the return values if you need to
 know.
+
+**Other middleware that halts a re-push.** `unique_for:` never drops an accepted
+job, but another client middleware may, such as a `lock: :until_executing` whose
+key a newer job has taken. The scheduler, the limiter and a manual retry
+(`SortedEntry#retry`, `#add_to_queue`, `retry_all`) then log a warning with the
+job's class and jid, and take the job out of its batch, so the batch still
+finishes. A middleware that puts a job off instead (it pushes the same job with a
+later `at` and halts this push) keeps it in its batch.
 
 ---
 
@@ -525,9 +537,18 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
   100,000 jobs between them.** It reads both whole, twice, to know a lock is free;
   above that it leaves every lock to its TTL rather than block on the read.
 
-`on_conflict: :replace` walks the queue, the schedule and the retry set inside one
-script to find the job to replace, 50 entries at a time, as the gem's does. Redis
-waits for it, so on a long queue prefer `:reject` or `:reschedule`.
+`on_conflict: :replace` looks for the job to replace in its queue, then the schedule,
+then the retry set. While the three hold at most 2,000 entries together, one script does
+it, as in the gem, and Redis waits for it (about 3 ms with small jobs, 16 ms with 2 KB
+ones). Above that Wurk reads 1,000 entries per call, so Redis serves other clients in
+between, but the push itself takes a round trip per 1,000 entries: on a very long queue
+prefer `:reject` or `:reschedule`. A job that moves behind the search between two calls,
+such as a retry that comes due after its queue was read, is missed. Then the older job
+stays and the new push is dropped, as when the older job is already running.
+
+When several pushes replace the same job at once, one of them survives: a push that loses
+the lock it has just freed is dropped and leaves the winner alone. In the gem it deletes
+the winner as well, and none is left.
 
 ### Renewing a long run's lock: `refresh_lock!` (Wurk only)
 

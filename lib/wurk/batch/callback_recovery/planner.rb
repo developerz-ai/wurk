@@ -145,7 +145,7 @@ module Wurk
           return false if live.nil?
 
           unless planner == 'v1'
-            Callbacks.clear_death_on_recovery(@parent)
+            Callbacks.lift_death_from_parent(@bid, @parent)
             Callbacks.maybe_fire(@parent, pending: pending.to_i, live: live.to_i, kids: kids.to_i)
           end
           true
