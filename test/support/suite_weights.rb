@@ -2,9 +2,9 @@
 
 module Wurk
   module Test
-    # Seconds a test file takes on a quiet box, for the files slow enough to unbalance a
-    # deal. SuiteBalance spreads them over the workers of one run, TestShards over the CI
-    # runners. They only rank the files, so they may drift; a run with CI or
+    # Seconds a test file takes on a quiet box, for the files slow enough to unbalance the
+    # shares that TestShards deals to the CI runners. (The workers of one run need no deal:
+    # an idle one takes the next class.) They only rank the files, so they may drift; a run with CI or
     # WURK_TEST_TIMINGS set ends by printing its slowest files, to refresh this from.
     module SuiteWeights
       ROOT = File.expand_path('../..', __dir__)
@@ -43,8 +43,8 @@ module Wurk
       def self.of(file) = SECONDS.fetch(file, DEFAULT)
 
       # The file a test class is written in, relative to the repo; nil for a class without a name.
-      def self.file_of(suite)
-        location = suite.name && Object.const_source_location(suite.name)
+      def self.file_of(class_name)
+        location = class_name && Object.const_source_location(class_name)
         location&.first&.delete_prefix("#{ROOT}/")
       end
     end

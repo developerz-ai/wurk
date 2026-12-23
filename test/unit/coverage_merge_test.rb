@@ -103,7 +103,7 @@ class CoverageMergeTest < Minitest::Test
     read = resultset.call
     _, err = capture_io do
       swap(SimpleCov::ResultMerger, :read_resultset, -> { read }) do
-        swap(SimpleCov, :running=, ->(value) { stopped << value }) do
+        swap(SimpleCov, :external_at_exit=, ->(value) { stopped << value }) do
           Merge.verify!(since: Time.now.to_i - 1)
         rescue SystemExit => e
           status = e
@@ -137,7 +137,7 @@ class CoverageMergeTest < Minitest::Test
 
     refute_nil status, 'an incomplete merge must abort the run'
     refute_predicate status, :success?
-    assert_equal [false], stopped
+    assert_equal [true], stopped
     assert_match(/\Acoverage merge incomplete: missing worker-0\b/, err)
   end
 

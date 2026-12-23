@@ -64,7 +64,7 @@ Two things to know about the block form:
 
 Because the mode is a process global plus a thread local, and the fake store is
 process-global, a threaded parallel test runner shares both. Wurk's own suite
-sidesteps this by forking (`minitest-parallel_fork`); if you parallelize with
+sidesteps this by forking (`fast_rspec`); if you parallelize with
 threads, use the block form and don't assert on `Sidekiq::Worker.jobs` across
 threads.
 

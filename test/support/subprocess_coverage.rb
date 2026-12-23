@@ -26,9 +26,9 @@ SimpleCov.coverage_dir File.join(Wurk::Test::CoveragePart.dir, 'subprocess', Pro
 SimpleCov.start do
   enable_coverage :branch
   primary_coverage :line
-  Wurk::Test::CoverageProfile::LEFT_OUT.each { |dir| add_filter dir }
+  Wurk::Test::CoverageProfile::LEFT_OUT.each { |dir| skip dir }
   # Store this process's entry only; merging every entry is the parent's job,
   # and doing it in each of ~100 probes quadruples their runtime.
-  use_merging false
+  merging false
   at_exit { SimpleCov::ResultMerger.store_result(SimpleCov.result) }
 end

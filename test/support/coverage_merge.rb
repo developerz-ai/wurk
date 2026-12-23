@@ -33,9 +33,9 @@ module Wurk
       end
 
       # The gate itself, run in the parent once every worker has been reaped
-      # and has stored: fail the run by name, and stop SimpleCov first — its
-      # at-exit hook does nothing once `running` is false — so no percentage
-      # is printed for a partial suite. Called from Minitest.after_run, i.e.
+      # and has stored: fail the run by name, and take the report from SimpleCov
+      # first — its at-exit hook does nothing once `external_at_exit` is true —
+      # so no percentage is printed for a partial suite. Called from Minitest.after_run, i.e.
       # inside Minitest's own at_exit, where `abort` sets the exit status.
       def verify!(since:)
         missing = missing_workers(
@@ -45,7 +45,7 @@ module Wurk
         )
         return if missing.empty?
 
-        SimpleCov.running = false
+        SimpleCov.external_at_exit = true
         abort failure_message(missing)
       end
 

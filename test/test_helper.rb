@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'fast_rspec'
 require_relative 'support/coverage_start'
 
 $LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
@@ -9,7 +10,7 @@ require 'uri'
 
 # --- Per-worker Redis DB isolation -----------------------------------------
 # Tests must never touch the base Redis DB (0): teardown runs FLUSHDB, which
-# would wipe a developer's real data. Each minitest-parallel_fork worker instead
+# would wipe a developer's real data. Each parallel worker instead
 # gets its own logical DB (Redis ships 16; workers use 1..14, 15 is reserved) so concurrent test
 # classes never see each other's keys. The baseline below (DB 1) covers the
 # parent / serial (un-forked) run; after_parallel_fork bumps each worker to its
@@ -138,7 +139,6 @@ COVERAGE_STARTED_AT = Time.now.to_i
 
 require_relative 'support/coverage_merge'
 require_relative 'support/redis_db_lock'
-require_relative 'support/suite_balance'
 require_relative 'support/suite_report'
 
 if ENV['COVERAGE'] && defined?(SimpleCov)
@@ -163,9 +163,9 @@ if ENV['COVERAGE'] && defined?(SimpleCov)
   end
 end
 
-# minitest-parallel_fork forks ENV["NCPU"] workers — and it forks that many
-# regardless of how many suites there are, so idle extra workers run their
-# startup FLUSHDB too. Each worker is isolated on its own Redis logical DB
+# fast_rspec forks ENV["NCPU"] workers — and, because of the after_parallel_fork hook
+# below, that many regardless of how many suites there are, so idle extra workers run
+# their startup FLUSHDB too. Each worker is isolated on its own Redis logical DB
 # (1..14; never 0, and 15 is reserved). More workers than DBs would collide and
 # a colliding worker's FLUSHDB would wipe a peer's keys mid-test — the root cause
 # of the #84 batch-TTL and #73 periodic-leader flakes. Cap the worker count to
@@ -259,7 +259,7 @@ rescue StandardError
   nil
 end
 
-# minitest-parallel_fork runs each test class in a forked worker, so the
+# fast_rspec runs each test class in a forked worker, so the
 # parent's SimpleCov (started above) sees almost no execution — a naive
 # coverage run reports ~1%. Re-init SimpleCov inside each worker with a unique
 # command name (SimpleCov.at_fork) so every worker writes its own resultset;
@@ -269,13 +269,6 @@ end
 # Each forked worker gets its own Redis DB (isolation) and, under COVERAGE, its
 # own SimpleCov resultset. parallel_fork keeps a single after_parallel_fork
 # block, so both concerns share one hook.
-if Minitest.respond_to?(:parallel_fork_suites)
-  Minitest.singleton_class.prepend(Module.new do
-    def parallel_fork_suites = Wurk::Test::SuiteBalance.order(super, parallel_fork_number)
-  end)
-  Minitest.singleton_class.prepend(Wurk::Test::SuiteReport::Workers)
-end
-
 if ENV.fetch(Wurk::Test::RedisDbLock::OWNER_ENV, nil) == Process.pid.to_s
   neighbours_at_start = Wurk::Test::RedisNeighbours.count
   Minitest.after_run do
@@ -384,7 +377,7 @@ module Wurk
       include SwarmTeardown
 
       def self.parallelize_me!
-        # No-op. minitest-parallel_fork deals whole classes to forked workers and runs them serially in each.
+        # No-op. fast_rspec hands whole classes to forked workers, which run them serially.
       end
     end
   end

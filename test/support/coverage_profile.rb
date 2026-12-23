@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+# First: simplecov-cobertura brings upstream's simplecov, which Bundler puts ahead of fast_rspec's.
+require 'fast_rspec'
 require 'simplecov'
 require 'simplecov-cobertura'
 
@@ -18,10 +20,11 @@ module Wurk
       def self.apply(simplecov, gate: true)
         simplecov.enable_coverage :branch
         simplecov.primary_coverage :line
-        LEFT_OUT.each { |dir| simplecov.add_filter dir }
+        LEFT_OUT.each { |dir| simplecov.skip dir }
         # Count lib files no test ever requires, so an untested file reads as 0%
-        # instead of silently dropping out of the denominator.
-        simplecov.track_files 'lib/**/*.rb'
+        # instead of silently dropping out of the denominator. The pattern keeps
+        # whatever was loaded from elsewhere (app/) in the report.
+        simplecov.cover 'lib/**/*.rb', //
         simplecov.formatter SimpleCov::Formatter::CoberturaFormatter
         # SimpleCov drops a resultset entry older than merge_timeout (600s by default)
         # when it merges, and the first worker to finish may be older than that by the
