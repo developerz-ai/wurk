@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../engine_test_helper'
+require 'wurk/web/dashboard/serializers'
 require 'wurk/web/dashboard/stats_tick'
 
 # Proves a Redis blip surfacing inside an engine action renders as a

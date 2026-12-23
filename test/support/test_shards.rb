@@ -15,10 +15,19 @@ module Wurk
       LAYERS = %w[unit integration engine].freeze
 
       def self.all(root = SuiteWeights::ROOT)
-        in_load_order(Dir.glob(LAYERS.map { |layer| "test/#{layer}/**/*_test.rb" }, base: root))
+        in_load_order(Dir.glob(LAYERS.map { |layer| "test/#{layer}/**/*_test.rb" }, base: root), root)
       end
 
-      def self.in_load_order(files) = files.sort_by { |file| [LAYERS.index(file.split('/')[1]), file] }
+      # Within a layer, the files that load test_helper come first. Minitest runs the suite
+      # from an at_exit hook, and hooks run last to first: a plain `minitest/autorun` ahead
+      # of lib/ means lib/'s own hooks fire before the suite, which then runs in a process
+      # that Processor takes to be exiting.
+      def self.in_load_order(files, root = SuiteWeights::ROOT)
+        files.sort_by do |file|
+          loads_helper = File.read(File.join(root, file)).include?('test_helper')
+          [LAYERS.index(file.split('/')[1]), loads_helper ? 0 : 1, file]
+        end
+      end
 
       def self.pick(files, spec = ENV.fetch(ENV_KEY, nil))
         return files if spec.to_s.empty?

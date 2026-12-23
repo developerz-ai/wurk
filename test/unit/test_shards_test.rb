@@ -61,6 +61,12 @@ class TestShardsTest < Wurk::Test::UnitCase
     end
   end
 
+  def test_every_shard_loads_the_library_before_a_plain_minitest_file
+    (1..8).flat_map { |total| SHARDS.split(SHARDS.all, total) }.each do |files|
+      assert_includes File.read(File.join(WEIGHTS::ROOT, files.first)), 'test_helper', files.first
+    end
+  end
+
   def test_the_split_does_not_depend_on_the_order_of_the_list
     assert_equal SHARDS.split(SHARDS.all, 3), SHARDS.split(SHARDS.all.shuffle, 3)
   end
