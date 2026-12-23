@@ -79,8 +79,9 @@ jobs:
               # sidekiq shim gem every harness Gemfile resolves `sidekiq` to;
               # test/ecosystem/** holds each harness's Gemfile, PIN and guards.
               - 'bin/test-ecosystem'
-              - 'ecosystem/**'
-              - 'test/ecosystem/**'
+              # Not their READMEs: the shim's names the version, so every release edits it.
+              - 'ecosystem/**/!(*.md)'
+              - 'test/ecosystem/**/!(*.md)'
               # Gemfile.lock is deliberately absent from the filter — it is
               # gitignored and can never appear in a diff; `Gemfile` and the
               # gemspec are what actually move dependencies.
@@ -89,10 +90,17 @@ jobs:
               - '*.gemspec'
               - '.github/workflows/ecosystem.yml'
 
+  # Four runners, each a share of the suites (WURK_ECOSYSTEM_SHARD). The denominator follows
+  # the matrix, and a share with no suite fails.
   ecosystem:
+    name: ecosystem ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: detect
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # Every test/ecosystem/<gem>/ clones and installs its own bundle, and most suites then
     # take seconds. sidekiq-status is the slow one: each of its examples forks a worker.
     timeout-minutes: 25
@@ -140,6 +148,8 @@ jobs:
           bun-version: "1.5.0"
       - name: rake test:ecosystem
         if: env.RUN == 'true'
+        env:
+          WURK_ECOSYSTEM_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: bundle exec rake test:ecosystem
 
   # Watcher for upstream Sidekiq releases. Files one developerz.ai ask per

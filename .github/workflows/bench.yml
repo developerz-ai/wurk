@@ -58,8 +58,12 @@ jobs:
         id: filter
         with:
           filters: |
+            # lib/** without wurk/version.rb, the one file under lib/ a release PR edits.
             bench:
-              - 'lib/**'
+              - 'lib/*'
+              - 'lib/!(wurk)/**'
+              - 'lib/wurk/!(version.rb)'
+              - 'lib/wurk/*/**'
               - 'exe/**'
               - 'bench/**'
               - 'bin/bench-compare'

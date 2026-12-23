@@ -23,9 +23,20 @@ set -euo pipefail
 # REDIS_URL is ignored. test/ecosystem/redis_guard.rb enforces this, and scans each
 # prepared checkout for anything left pointing at DB 0; a harness's REDIS_SCAN_ALLOW
 # lists the files that only look that way, each with its reason.
+#
+# WURK_ECOSYSTEM_SHARD=k/n runs every n-th harness from the k-th, in name order, so that
+# n runners cover each one exactly once. Unset, all of them run.
 
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
+
+shard="${WURK_ECOSYSTEM_SHARD:-1/1}"
+if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+  echo "bin/test-ecosystem: WURK_ECOSYSTEM_SHARD must be k/n with 1 <= k <= n, got '$shard'" >&2
+  exit 1
+fi
+shard_index=${BASH_REMATCH[1]}
+shard_total=${BASH_REMATCH[2]}
 
 # Overridable so a test can drive this script over fixture harnesses.
 ECOSYSTEM_DIR="${ECOSYSTEM_HARNESS_DIR:-$ROOT/test/ecosystem}"
@@ -68,11 +79,17 @@ root_lock="$ROOT/Gemfile.lock"
 lock_sum() { if [ -f "$root_lock" ]; then cksum <"$root_lock"; fi; }
 lock_before=$(lock_sum)
 
+# Byte order: a glob sorts by locale, and the shards must agree on the order.
+names=$(cd "$ECOSYSTEM_DIR" && printf '%s\n' */PIN | sed 's|/PIN$||' | LC_ALL=C sort)
+
+position=0
 ran=0
 failures=0
-for harness in "$ECOSYSTEM_DIR"/*/; do
+for name in $names; do
+  harness="$ECOSYSTEM_DIR/$name"
   [ -f "$harness/PIN" ] || continue
-  name=$(basename "$harness")
+  position=$((position + 1))
+  [ $(((position - 1) % shard_total)) -eq $((shard_index - 1)) ] || continue
   harness_dir="$ECOSYSTEM_DIR/$name"
   repo=$(awk '/^repo:/ {print $2}' "$harness_dir/PIN")
   sha=$(awk '/^sha:/ {print $2}' "$harness_dir/PIN")
@@ -170,7 +187,7 @@ for harness in "$ECOSYSTEM_DIR"/*/; do
 done
 
 if [ "$ran" -eq 0 ]; then
-  echo "no ecosystem harnesses found under $ECOSYSTEM_DIR (expected <gem>/PIN)"
+  echo "no ecosystem harnesses for shard $shard under $ECOSYSTEM_DIR (expected <gem>/PIN)"
   exit 1
 fi
 if [ "$failures" -gt 0 ]; then
