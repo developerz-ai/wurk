@@ -17,7 +17,7 @@ Guidance for agents in this repository. **Budget: under 12,000 chars** — the d
 
 Three pillars, all must stay true:
 
-1. **100% drop-in.** Same Redis key schema, same job JSON, same Ruby DSL. Existing Sidekiq jobs and Redis data keep working on a one-line gem swap. sidekiq-cron, sidekiq-unique-jobs, sidekiq-failures and sentry-sidekiq pass their own test suite against Wurk (exclusions per `test/ecosystem/README.md`); the rest (sidekiq-scheduler, sidekiq-status, sidekiq-throttled) are tracked in `docs/idea/14-ecosystem-compat.md`.
+1. **100% drop-in.** Same Redis key schema, same job JSON, same Ruby DSL. Existing Sidekiq jobs and Redis data keep working on a one-line gem swap. sidekiq-cron, -unique-jobs, -failures, -scheduler, -status and sentry-sidekiq pass their own test suite against Wurk (exclusions per `test/ecosystem/README.md`); sidekiq-throttled is unsupported (`docs/idea/14-ecosystem-compat.md`).
 2. **Free.** Pro + Ent feature parity in the same gem. No tiers, no flags gating Ent behavior, no license checks.
 3. **Measured.** Two suites, different jobs. `rake bench` is the REGRESSION check (wurk vs its own past self; a regression beyond both runs' error bounds plus 5% is flagged on the PR — advisory, see `.github/CLAUDE.md`). `rake bench:vs_sidekiq` is the COMPARISON vs stock Sidekiq. A green bench says nothing about Sidekiq. The latest published comparison has Wurk SLOWER than stock Sidekiq (0.87x–1.02x depending on workload, parity on CPU/IO, behind on noop and boot; `docs/benchmarks.md`) — do not add a "faster" claim to the README, site, or llms.txt until that doc's numbers support it.
 

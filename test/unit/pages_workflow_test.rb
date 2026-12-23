@@ -27,19 +27,12 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
   ROOT = File.expand_path('../..', __dir__)
   PAGES_YML = File.join(ROOT, '.github', 'workflows', 'pages.yml')
 
-  CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-  SETUP_RUBY = 'ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0'
-  CONFIGURE_PAGES = 'actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d'
-  UPLOAD_PAGES = 'actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9'
-  DEPLOY_PAGES = 'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346'
-
-  PINS = {
-    'actions/checkout' => '3d3c42e5aac5ba805825da76410c181273ba90b1',
-    'ruby/setup-ruby' => 'f9c4492e86def3e644ab32a0ef185eda5b0c20d0',
-    'actions/configure-pages' => '45bfe0192ca1faeb007ade9deae92b16b8254a0d',
-    'actions/upload-pages-artifact' => 'fc324d3547104276b827a68afc52ff2a11cc49c9',
-    'actions/deploy-pages' => '368f82528645a54fb793d4d04e342629a3f51346'
-  }.freeze
+  CHECKOUT = 'actions/checkout'
+  SETUP_RUBY = 'ruby/setup-ruby'
+  CONFIGURE_PAGES = 'actions/configure-pages'
+  UPLOAD_PAGES = 'actions/upload-pages-artifact'
+  DEPLOY_PAGES = 'actions/deploy-pages'
+  ACTIONS = [CHECKOUT, SETUP_RUBY, CONFIGURE_PAGES, UPLOAD_PAGES, DEPLOY_PAGES].freeze
 
   PUSH_PATHS = [
     'docs/**',
@@ -71,11 +64,11 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
           'timeout-minutes' => 10,
           'permissions' => { 'contents' => 'read' },
           'steps' => [
-            { 'uses' => CHECKOUT, 'with' => { 'persist-credentials' => false } },
-            { 'uses' => SETUP_RUBY, 'with' => { 'ruby-version' => '3.4', 'bundler-cache' => true } },
+            { 'uses' => pinned(CHECKOUT), 'with' => { 'persist-credentials' => false } },
+            { 'uses' => pinned(SETUP_RUBY), 'with' => { 'ruby-version' => '3.4', 'bundler-cache' => true } },
             { 'run' => 'bundle exec rake yard docs:llms_full' },
-            { 'uses' => CONFIGURE_PAGES },
-            { 'uses' => UPLOAD_PAGES, 'with' => { 'path' => 'docs/site' } }
+            { 'uses' => pinned(CONFIGURE_PAGES) },
+            { 'uses' => pinned(UPLOAD_PAGES), 'with' => { 'path' => 'docs/site' } }
           ]
         },
         'deploy' => {
@@ -87,7 +80,7 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
             'name' => 'github-pages',
             'url' => '${{ steps.deploy.outputs.page_url }}'
           },
-          'steps' => [{ 'id' => 'deploy', 'uses' => DEPLOY_PAGES }]
+          'steps' => [{ 'id' => 'deploy', 'uses' => pinned(DEPLOY_PAGES) }]
         }
       }
     }
@@ -155,6 +148,15 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
     assert_includes error.message, 'SHA'
   end
 
+  def test_guard_rejects_an_action_nobody_expects
+    workflow = split_workflow
+    workflow.fetch('jobs').fetch('build').fetch('steps') << { 'uses' => pinned('somebody/else') }
+
+    error = assert_raises(Minitest::Assertion) { assert_pages_workflow(workflow) }
+
+    assert_includes error.message, 'supply-chain'
+  end
+
   private
 
   def assert_pages_workflow(workflow)
@@ -188,7 +190,7 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
       uses = jobs.fetch(name).fetch('steps').filter_map { |step| step['uses'] }
       own = name == 'build' ? UPLOAD_PAGES : DEPLOY_PAGES
       foreign = uses.grep(%r{actions/(upload-pages-artifact|deploy-pages)@}).reject do |use|
-        use.start_with?(own)
+        use.start_with?("#{own}@")
       end
 
       assert_empty foreign, "#{name} must not carry the other job's pages action"
@@ -212,13 +214,9 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
     uses.each do |use|
       assert_match(/\A[^@]+@[0-9a-f]{40}\z/, use, "action must be pinned to a 40-hex SHA: #{use}")
     end
-    pinned = uses.to_h do |use|
-      action, sha = use.split('@', 2)
-      [action, sha]
-    end
-
-    assert_equal PINS, pinned,
-                 'every action must keep its pinned SHA; an added or changed action is a supply-chain change'
+    # Which ones, not at which SHA: Dependabot moves the pins, and its pull request shows them.
+    assert_equal ACTIONS.sort, uses.map { |use| use.split('@', 2).first }.sort,
+                 'an added or replaced action is a supply-chain change'
 
     assert_includes build_steps.map { |step| step['run'] }, 'bundle exec rake yard docs:llms_full',
                     'the build job must still generate the YARD api/ pages and llms-full.txt'
@@ -251,8 +249,9 @@ class PagesWorkflowTest < Wurk::Test::UnitCase
     assert trigger.key?('workflow_dispatch'), 'manual dispatch of the pages workflow must stay available'
   end
 
-  def find_step(container, pinned, job_name)
-    action = pinned.split('@', 2).first
+  def pinned(action) = "#{action}@#{'0' * 40}"
+
+  def find_step(container, action, job_name)
     container.fetch('steps').find { |step| step['uses']&.start_with?("#{action}@") } ||
       raise(Minitest::Assertion, "#{job_name} lost its #{action} step")
   end

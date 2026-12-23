@@ -12,12 +12,12 @@
   fragment: |-
     # Pro Fast API: Lua-backed Queue#delete_job / #delete_by_class, mixed into
 - entry: 'Search covers queue LISTs too, with explicit scan bounds'
-  anchor: 'lib/wurk/web/search.rb#L28-L39'
+  anchor: 'lib/wurk/web/search.rb#L30-L41'
   fragment: |-
     SCAN_LIMIT_PER_QUEUE = 5_000
     SCAN_BUDGET = ScanBudget::ENTRIES
 - entry: 'Search covers queue LISTs too, with explicit scan bounds'
-  anchor: 'lib/wurk/web/search.rb#L56'
+  anchor: 'lib/wurk/web/search.rb#L58'
   fragment: |-
     def truncated? = @truncated
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'

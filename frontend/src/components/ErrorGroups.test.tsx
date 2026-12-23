@@ -146,6 +146,17 @@ describe('error groups', () => {
     await waitFor(() => expect(reads()).toBe(before + 1));
   });
 
+  it('lists the 100 largest and says how many jobs the rest hold', async () => {
+    const groups = Array.from({ length: 103 }, (_, i) => group(i.toString(16).padStart(TIMEOUT.length, '0'), `Error${i}`, 'm', 200 - i));
+    stub(() => page(groups, { folded: 5 }));
+    renderPage('/dead?view=errors', '/dead', Dead);
+
+    expect(await screen.findByText('Error99')).toBeInTheDocument();
+    expect(screen.queryByText('Error100')).toBeNull();
+    // 100 + 99 + 98, and the 5 the server left out.
+    expect(screen.getByText(t('groups.folded', { n: '302' }))).toBeInTheDocument();
+  });
+
   it('offers no action in read-only mode', async () => {
     stubFetch((url) => (url.pathname.endsWith('/groups') ? page([group(TIMEOUT, 'Net::ReadTimeout', 'm', 2)]) : listing), { readOnly: true });
     renderPage('/retries?view=errors', '/retries', Retries);

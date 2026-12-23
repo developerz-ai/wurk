@@ -1543,13 +1543,13 @@ implementation map ([Pro §13 implementation mapping — Lua API](../target/side
 
 ## Search covers queue LISTs too, with explicit scan bounds
 
-**Wurk:** `Wurk::Web::Search` (`lib/wurk/web/search.rb:56`) scans queue LISTs
+**Wurk:** `Wurk::Web::Search` (`lib/wurk/web/search.rb:58`) scans queue LISTs
 as well as the three sorted sets, ignoring case — `KINDS = %w[queues retry scheduled dead]`
-(`lib/wurk/web/search.rb:56`) — and is deliberately bounded: at most
+(`lib/wurk/web/search.rb:58`) — and is deliberately bounded: at most
 `SCAN_LIMIT_PER_QUEUE = 5_000` elements per queue and `SCAN_BUDGET = 20_000`
-per request (`lib/wurk/web/search.rb:56`), and 32 MB of payloads
+per request (`lib/wurk/web/search.rb:58`), and 32 MB of payloads
 ([`Web::ScanBudget`](../../lib/wurk/web/scan_budget.rb)), with `truncated?` flipping when a
-bound stops the scan with elements unexamined (`lib/wurk/web/search.rb:56`).
+bound stops the scan with elements unexamined (`lib/wurk/web/search.rb:58`).
 
 **Spec:** Pro's search is the dashboard search box on the Retry / Scheduled /
 Dead pages, substring over job payloads via `ZSCAN`
@@ -1564,7 +1564,7 @@ wrong. The result shape is a sorted-set row plus a `:kind` discriminator and
 `:name`, so Pro-shaped consumers keep their contract and the new fields are
 additive.
 
-**Anchor:** `lib/wurk/web/search.rb:28-39`, `lib/wurk/web/search.rb:56`; Pro
+**Anchor:** `lib/wurk/web/search.rb:30-41`, `lib/wurk/web/search.rb:58`; Pro
 web search ([Pro §10.1 Mount — Retry/Scheduled/Dead search box](../target/sidekiq-pro.md#101-mount)); free WebHelpers
 ([free §25.7 WebHelpers — `search(jobset, substr)`](../target/sidekiq-free.md#257-sidekiqwebhelpers-included-in-action-via-webapplicationhelpers)).
 

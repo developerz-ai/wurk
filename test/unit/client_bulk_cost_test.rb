@@ -37,6 +37,7 @@ class ClientBulkCostTest < Wurk::Test::UnitCase
     large = count_random_draws { bulk(Array.new(200) { |i| [i] }) }
     sliced = count_random_draws { bulk(Array.new(200) { |i| [i] }, { 'batch_size' => 100 }) }
 
+    assert_operator small, :>, 0, 'the count sees no draw at all'
     assert_equal small, large
     assert_equal large * 2, sliced
   end
@@ -71,6 +72,7 @@ class ClientBulkCostTest < Wurk::Test::UnitCase
     @pool.with { |conn| conn.call('SET', "queue:#{@queue}", 'not a list') }
     small, large = [40, 160].map { |size| count_lookups { refused_batch(size) } }
 
+    assert_operator small, :>, 0, 'the count sees no lookup at all'
     assert_operator large, :<=, small * 6, "#{small} lookups for 40 jobs, #{large} for 160"
   end
 

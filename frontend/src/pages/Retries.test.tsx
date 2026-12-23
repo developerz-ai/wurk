@@ -145,6 +145,23 @@ describe('a filter that read only part of the set', () => {
   });
 });
 
+describe('a scan position left behind', () => {
+  it('is not carried into the whole list by way of the errors', async () => {
+    const fetchMock = stub((url) => {
+      if (url.pathname.endsWith('/groups')) return { total: 0, cursor: 0, scanned: 0, next_cursor: null, folded: 0, groups: [] };
+      const base = { total: 30_001, page: 0, count: 25, entries: [entry(1)] };
+      return url.searchParams.get('substr') ? { ...base, filtered_total: 1, filtered_total_exact: false, cursor: 0, scanned: 20_000, next_cursor: 20_000 } : base;
+    });
+    renderRetries('/retries?substr=boom');
+    fireEvent.click(await screen.findByRole('button', { name: t('common.scan_next') }));
+    await waitFor(() => expect(retryRequests(fetchMock).at(-1)!.searchParams.get('cursor')).toBe('20000'));
+
+    fireEvent.click(screen.getByRole('button', { name: t('groups.errors') }));
+    await waitFor(() => expect(retryRequests(fetchMock).at(-1)!.searchParams.get('substr')).toBe(''));
+    expect(retryRequests(fetchMock).at(-1)!.searchParams.get('cursor')).toBeNull();
+  });
+});
+
 describe('spreading retries', () => {
   it('sends the whole set through the spread path, never as a retry of everything', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);

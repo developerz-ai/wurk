@@ -137,6 +137,20 @@ test("a refusal that says when to come back carries retryAfter", async () => {
   assert.equal((await failure(client.stats())).retryAfter, 7);
 });
 
+test("a Retry-After that is not a number of seconds leaves retryAfter undefined", async () => {
+  for (const value of ["Wed, 23 Dec 2026 18:00:00 GMT", "", "-1", "soon"]) {
+    answer = problem(503, "unavailable", { "retry-after": value });
+
+    assert.equal((await failure(client.stats())).retryAfter, undefined, value);
+  }
+});
+
+test("an undefined object property is left out, as JSON.stringify does", async () => {
+  await client.enqueue("Job", [{ a: undefined, b: 1 }]);
+
+  assert.deepEqual(JSON.parse(last().body).args, [{ b: 1 }]);
+});
+
 test("an answer that is not Wurk's is an error, whatever its status", async () => {
   for (const status of [200, 502]) {
     answer = { status, type: "text/html", body: "<html>not here</html>" };

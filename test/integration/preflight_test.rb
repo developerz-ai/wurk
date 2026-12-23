@@ -616,6 +616,17 @@ class PreflightTest < Wurk::Test::UnitCase
     assert_empty warnings(doc)
   end
 
+  # Its lid can be read right before it is unregistered.
+  def test_preflight_leaves_out_a_loop_that_is_gone
+    loop_row('zoned', '0 9 * * *', tz: 'Europe/Berlin')
+    @redis.call('SADD', Wurk::Cron::PERIODIC_KEY, 'gone')
+
+    doc = run_doc('preflight')
+
+    assert_equal 1, doc['sections']['schedules']['loops']
+    refute_includes codes(doc), 'periodic_utc'
+  end
+
   def test_preflight_says_nothing_about_schedules_that_carry_over
     cron_entry('nightly', '0 3 * * * America/Bogota')
     loop_row('zoned', '0 9 * * *', tz: 'Europe/Berlin')

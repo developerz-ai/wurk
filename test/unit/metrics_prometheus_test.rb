@@ -268,7 +268,10 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     acc = Wurk::Metrics::History::ACCUMULATOR
     3.times { acc.add(nil, 'PromHistJob', 0, 25, true) }
     acc.drain
-    families = parse(@collector.render)
+    # The process may have run more classes than get a series of their own.
+    families = Wurk::Test.with_constants(Wurk::Metrics::ProcessFamilies, HISTOGRAM_CLASSES: 10_000) do
+      parse(@collector.render)
+    end
     buckets = families['wurk_job_duration_seconds_bucket']
 
     assert_operator buckets[{ 'class' => 'PromHistJob', 'le' => '0.02' }], :<=,

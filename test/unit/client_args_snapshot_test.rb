@@ -133,7 +133,7 @@ class ClientArgsSnapshotTest < Wurk::Test::UnitCase
 
   def count_parses(&)
     parses = 0
-    trace = TracePoint.new(:call) { |tp| parses += 1 if tp.method_id == :load_json }
+    trace = TracePoint.new(:call) { |tp| parses += 1 if tp.method_id == :parse && tp.self.equal?(JSON) }
     trace.enable(target_thread: Thread.current, &)
     parses
   end

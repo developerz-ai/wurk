@@ -120,7 +120,7 @@ With no argument, mode defaults to `pr` (the same path `bin/check pr` takes).
 | `75` | Bundler is on `PATH` but the gems are not installed — `bin/setup` has never run here. |
 | `75` | No Redis at `REDIS_URL`. When that is unset, the private server from `bin/redis` is used, and never `:6379`. |
 | `75` | No `bun` on `PATH` — frontend gate cannot execute. |
-| `75` | `changed` only: no `main` to compare with. |
+| `75` | `changed` only: no `main` to compare with, or no `node` on `PATH` for a change to `clients/typescript/`. |
 
 `75` is the platform's "preconditions unmet" code, and all five triggers share it
 on purpose: none of them says anything about the diff. A gate that cannot reach its Redis,
@@ -261,7 +261,7 @@ every comment it posts is marked as coming from a bot. What that means for you:
   `.dz/maintainer/maintainer.yml`) is closed with the rule it ran into, not left
   open.
 - **Not every comment gets a reply.** A "+1" or a thanks is read and left alone.
-- **A human is asked** for security reports and license questions. Report a
+- **A human decides** on security reports, license questions and breaking changes. Report a
   vulnerability privately through the repository's Security tab, not in an
   issue.
 

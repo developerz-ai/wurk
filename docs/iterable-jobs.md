@@ -172,7 +172,7 @@ Sidekiq uses, so the data is wire-compatible both directions.
 |---|---|---|
 | `STATE_TTL` | 30 days | HASH expiry, refreshed on every checkpoint |
 | `STATE_FLUSH_INTERVAL` | 5 seconds | cursor flush cadence **and** cancellation poll cadence |
-| `CANCELLATION_PERIOD` | 3 days | shorter TTL applied once `cancelled` is written |
+| `CANCELLATION_PERIOD` | 3 days | shorter TTL once the job itself has cancelled or seen the mark; a mark set [from outside](#5-cancellation) keeps `STATE_TTL` |
 
 The loop is:
 

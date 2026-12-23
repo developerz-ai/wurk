@@ -41,7 +41,8 @@ module ChangedChecks
     when ORACLES then [['parity', []]]
     when %r{\Afrontend/} then [['frontend', []]]
     when %r{\Aclients/python/} then [['python', []], ['guards', []]]
-    when %r{\Aclients/typescript/}, 'docs/api/openapi.yaml' then [['typescript', []], ['guards', []]]
+    when %r{\Aclients/typescript/} then [['typescript', []], ['guards', []]]
+    when 'docs/api/openapi.yaml' then [['typescript', []], ['python', []], ['guards', []]]
     when GUARDED then [['guards', []]]
     when %r{\A(?:lib|app)/} then [*code_stages(file, tests), ['parity', []]]
     else code_stages(file, tests)

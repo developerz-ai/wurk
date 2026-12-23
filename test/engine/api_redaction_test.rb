@@ -90,11 +90,26 @@ class ApiRedactionTest < Wurk::Test::EngineCase
   def test_search_does_not_confirm_an_encrypted_argument_through_another_field
     @options[:redact_args] = nil
     push('retry', 'encrypt' => true, 'lock_args' => ['s3cret'], 'args' => %w[user-1 sealed])
-    { 's3cret' => 0, 'sealed' => 0, 'user-1' => 1, 'encrypted data' => 0 }.each do |typed, found|
+    { 's3cret' => 0, 'sealed' => 0, 'user-1' => 1, 'encrypted data' => 1 }.each do |typed, found|
       get '/wurk/api/search', { substr: typed }
 
       assert_equal found, JSON.parse(last_response.body)['total'], typed
     end
+  end
+
+  def test_search_finds_a_job_by_the_mask_it_shows
+    push('retry')
+    get '/wurk/api/search', { substr: '[filtered]' }
+
+    assert_equal 1, JSON.parse(last_response.body)['total']
+  end
+
+  def test_a_job_that_says_it_is_not_encrypted_is_found_by_any_field
+    @options[:redact_args] = nil
+    push('retry', 'encrypt' => false, 'tags' => ['vip-tag'])
+    get '/wurk/api/search', { substr: 'vip-tag' }
+
+    assert_equal 1, JSON.parse(last_response.body)['total']
   end
 
   # A refused job quotes its arguments in the error.

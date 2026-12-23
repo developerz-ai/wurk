@@ -23,6 +23,11 @@ def bench_redis_url(default_db)
   uri.to_s
 end
 
+# For a message or a report header: a managed Redis URL carries its password.
+def printable_redis_url(url)
+  url.sub(%r{//.*@}, '//')
+end
+
 # benchmark/ips window for one report: each script passes the window it was
 # tuned for, and `WURK_BENCH_MAX_TIME` / `WURK_BENCH_MAX_WARMUP` (seconds) cap
 # every script at once. bench.yml sets them because it pays for six full runs

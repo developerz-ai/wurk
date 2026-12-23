@@ -20,9 +20,12 @@ module Wurk
     class OrphanReclaim
       THRESHOLD = Middleware::PoisonPill::RECOVERY_THRESHOLD
       TTL = Middleware::PoisonPill::RECOVERY_TTL
-      # The last hour of TTL, in ms: where a kill's counter expires, at random.
-      KILL_EXPIRY_SPREAD = 3_600_000
-      private_constant :KILL_EXPIRY_SPREAD
+      # The last 12 hours of TTL, in ms: where a kill's counter expires, at random.
+      KILL_EXPIRY_SPREAD = 12 * 3_600_000
+      # How far from the drawn expiry a kill is still this call's. Redis keeps the
+      # millisecond; Dragonfly is a few off when a script sets it.
+      KILL_EXPIRY_TOLERANCE = 250
+      private_constant :KILL_EXPIRY_SPREAD, :KILL_EXPIRY_TOLERANCE
 
       def initialize(config)
         @config = config
@@ -76,8 +79,8 @@ module Wurk
       # kill needs settling: the job is gone from the private list, so no later
       # sweep would find it, and the death handlers (a batch's `:death`, a unique
       # lock's release) would never fire. A kill leaves the recovery counter
-      # expiring at the millisecond this call drew, dead-set entry or not, so
-      # that exact expiry proves the kill was this call's. Returns the recovery
+      # expiring at the moment this call drew, dead-set entry or not, so that
+      # expiry proves the kill was this call's. Returns the recovery
       # count for a kill this call made; nil for a requeue or a move someone else
       # made, which need nothing more; raises the original error when the payload
       # is still in the private list, which is the next pass's to move.
@@ -92,7 +95,7 @@ module Wurk
             pipe.call('PEXPIRETIME', counter)
           end
         end
-        return count.to_i if expires_at == kill[1]
+        return count.to_i if expires_at && (expires_at - kill[1]).abs <= KILL_EXPIRY_TOLERANCE
         raise error if still_there
 
         nil

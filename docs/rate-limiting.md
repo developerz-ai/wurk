@@ -146,7 +146,7 @@ A block is required — `within_limit` without one raises `ArgumentError`.
 
 | Type | On exhaustion | Poll interval | Timeout |
 |---|---|---|---|
-| `concurrent` | retry loop until a slot frees | about 50 ms, growing to about 250 ms as the wait goes on | `OverLimit` past `wait_timeout` (or return `nil` under `policy: :ignore`) |
+| `concurrent` | retry loop until a slot frees | 50 ms, growing to 250 ms as the wait goes on, each give or take half | `OverLimit` past `wait_timeout` (or return `nil` under `policy: :ignore`) |
 | `bucket` | sleep to the next boundary, then retry | none before the boundary | `OverLimit` at once when the boundary is past `wait_timeout`, or `used:` is more than `count` |
 | `window` | retry loop until the oldest entry slides out | 500 ms | `OverLimit` past `wait_timeout` |
 | `leaky` | retry loop while the bucket drains | 50 ms | `OverLimit` past `wait_timeout` |

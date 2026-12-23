@@ -111,6 +111,13 @@ describe('Search', () => {
       await waitFor(() => expect(posts(fetchMock)).toEqual([['/wurk/api/queues/default/delete', { jid: 'jid-boom-2' }]]));
     });
 
+    // A queue delete would look for it in the wrong place.
+    it('offers no action on a set hit it cannot address', async () => {
+      await open({ ...RETRY_HIT, score: undefined });
+
+      expect(screen.queryByRole('button', { name: t('actions.delete'), hidden: true })).toBeNull();
+    });
+
     it('offers no action in read-only mode', async () => {
       await open(RETRY_HIT, { readOnly: true });
 

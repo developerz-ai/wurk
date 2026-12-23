@@ -14,8 +14,11 @@ module Wurk
     #
     # Spec: docs/target/sidekiq-free.md §6.4; Sidekiq wiki Iteration.
     class ActiveRecordEnumerator
+      # `all` drops the records of a loaded relation, for a resume only: Rails 7.1 walks
+      # those in memory and takes `start:` for the lowest key even with `order: :desc`,
+      # so the rows below the cursor were never visited.
       def initialize(relation, cursor: nil, **options)
-        @relation = relation
+        @relation = cursor ? relation.all : relation
         @cursor = cursor
         @options = options
       end
