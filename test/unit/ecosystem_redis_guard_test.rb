@@ -85,6 +85,38 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
     end
   end
 
+  def suites_in_shard(shard)
+    out, status = run_script(env: { 'WURK_ECOSYSTEM_SHARD' => shard })
+
+    assert_predicate status, :success?, out
+    out.scan(/^==> (\S+)/).flatten
+  end
+
+  def test_the_shards_run_every_harness_exactly_once
+    names = %w[a-gem b-gem b-gem-native c-gem some-gem]
+    names.each { |name| harness(name) }
+
+    assert_equal names, (1..3).flat_map { |shard| suites_in_shard("#{shard}/3") }.sort
+    assert_equal names, suites_in_shard(nil)
+  end
+
+  def test_a_shard_with_no_harness_fails
+    out, status = run_script(env: { 'WURK_ECOSYSTEM_SHARD' => '2/2' })
+
+    refute_predicate status, :success?, out
+    assert_includes out, 'no ecosystem harnesses for shard 2/2'
+  end
+
+  %w[0/2 3/2 2 a/b 1/0].each do |shard|
+    define_method("test_the_shard_#{shard.tr('/', '_of_')}_aborts_before_any_suite") do
+      out, status = run_script(env: { 'WURK_ECOSYSTEM_SHARD' => shard })
+
+      refute_predicate status, :success?, out
+      assert_includes out, 'WURK_ECOSYSTEM_SHARD must be k/n'
+      refute_predicate self, :suite_started?
+    end
+  end
+
   # `bin/rake test:ecosystem` runs the script under wurk's own bundle, whose lock file
   # Bundler 4 names in BUNDLE_LOCKFILE. It outranks BUNDLE_GEMFILE, so each harness's
   # `bundle install` wrote itself over the checkout's Gemfile.lock.

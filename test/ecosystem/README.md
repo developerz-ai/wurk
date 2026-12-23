@@ -29,7 +29,8 @@ checks out the SHA, and runs the gem's own `rake test` under the overlay
 Gemfile. The suite's failures are the spec: fix wurk, or document the
 divergence as intentional.
 
-Run: `bin/rake test:ecosystem` (wraps `bin/test-ecosystem`).
+Run: `bin/rake test:ecosystem` (wraps `bin/test-ecosystem`). CI splits the harnesses over
+four runners with `WURK_ECOSYSTEM_SHARD=k/n`; a new directory joins a shard by itself.
 Redis: each run boots a throwaway `redis-server` on a free port, because these suites
 flush their DB around every example. CI passes its service as `ECOSYSTEM_REDIS_URL`,
 which must name DB 15 and not the local default port; anything else aborts. After

@@ -27,8 +27,8 @@
 # 2026-09-01T05:12Z.) We still wait
 # for reviewer bots (coderabbit/copilot) to settle before acting. The native
 # review: block below activates the developerz review lane alongside CodeRabbit
-# (force: true — requests changes on a finding that must be fixed, never
-# approves). Everything
+# (force: true — requests changes on a finding that must be fixed, approves
+# when there is none). Everything
 # not set here uses the schema defaults. release: is now declared explicitly
 # (see the release: block) rather than inherited, because the inherited default
 # described a lane this repo does not run.
@@ -228,7 +228,7 @@ review:
   depth: inline               # not deep — no checkout guarantee, avoids review.depth_unservable
   profile: chill
   request_changes: true       # a finding that must be fixed is a change request, as a maintainer's would be
-  approval: false             # first live pass must not APPROVE
+  approval: true              # an AI approval is part of the merge gate (owner ruling 2026-12-23)
   high_level_summary: true
   learnings: false            # no KB write-back on a public repo yet
   chat_auto_reply: true       # keep on — the reply lane is the positive control
