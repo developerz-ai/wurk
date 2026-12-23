@@ -42,8 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      ruby: ${{ steps.filter.outputs.ruby }}
-      # `ruby` minus the paths only the guard manifest reads: false on a docs-only change.
+      # false when a PR changes only files that no test outside test/guards.txt reads.
       code: ${{ steps.filter.outputs.code }}
       frontend: ${{ steps.filter.outputs.frontend }}
       python: ${{ steps.filter.outputs.python }}
@@ -68,17 +67,16 @@ jobs:
         id: filter
         with:
           filters: |
-            ruby:
-              # Everything the Ruby suite or rubocop READS, not just what it
-              # loads. The doc-guard tests (readme/claude_md/llms_txt claims,
-              # contributing line refs, docs links, wiki pages, site code
-              # blocks, spec docs) read README.md, CLAUDE.md, CONTRIBUTING.md,
-              # CHANGELOG.md, docs/**, bench/** and test/ecosystem/*/PIN; a path
-              # missing here lets a PR that breaks one of those guards report
-              # green without running it (and docs/wiki/** is then published).
-              # `*.md` is root-level markdown only.
-              - '*.md'
-              - 'docs/**'
+            # What can change what the code does, so the whole suite runs. A PR that touches
+            # none of it still gets the guards in the required `test` job: there is no
+            # third kind of path that runs nothing. There used to be, and twice a PR merged
+            # green while breaking a test on main (#952 changed only .mcp.json; every
+            # tracked file is read by test/unit/public_tree_test.rb).
+            # test/unit/guard_manifest_test.rb names the paths that may stay out of here
+            # and fails on a tracked file that is neither.
+            #
+            # Gemfile.lock is absent because it is gitignored and never in a diff.
+            code:
               - 'bench/**'
               - 'lib/**'
               - 'app/**'
@@ -90,60 +88,16 @@ jobs:
               - 'frontend/**'
               # The sidekiq shim gem: linted by rubocop, run by the ecosystem lane.
               - 'ecosystem/**'
-              # demo/ is read by the suite (DemoSoakTest, the demo lock guard), and
-              # Dependabot now moves demo/Gemfile.lock on its own.
+              # Read by the suite: DemoSoakTest and the demo lock guard.
               - 'demo/**'
-              # The policy and briefs are read by test/unit/health_brief_test.rb,
-              # release_due_brief_test.rb and maintainer_policy_contract_test.rb.
-              - '.dz/**'
-              # Agent config: test/unit/ai_config_test.rb pins the hooks and these rule files.
-              - '.claude/**'
-              - '.github/*.md'
-              # Rubocop's own config moves the lint verdict without touching Ruby.
-              - '.rubocop.yml'
-              # Gemfile.lock is deliberately absent from the filter — it is
-              # gitignored and can never appear in a diff; `Gemfile` and the
-              # gemspec are what actually move dependencies.
-              - 'Gemfile'
-              - 'Rakefile'
-              - '*.gemspec'
-              # The bun/node pin sites test/unit/toolchain_pins_test.rb reads
-              # and requires to agree. Dependabot's docker bump edits the
-              # Dockerfile and nothing else: without these, that PR skipped the
-              # Ruby suite and merged green with the pins disagreeing. The
-              # workflows glob also covers this file (a filter change must
-              # re-run the suite it gates).
-              - 'Dockerfile'
-              - 'mise.toml'
-              - '.github/workflows/*.yml'
-              # Root agent config. Every tracked file is read by test/unit/public_tree_test.rb, and
-              # #952 changed only .mcp.json: neither filter named it, so the PR skipped the required
-              # checks and merged green with a host the guard rejects on main. In `code` too, so such
-              # a change runs the full suite, not only the docs guards.
-              - '.coderabbit.yml'
-              - '.mcp.json'
-              - '.ui-debugger-mcp.json'
-            # Everything in `ruby` that can change what code does. A change outside this but
-            # inside `ruby` is docs-only: it can only break a test in test/guards.txt, so it
-            # runs those instead of the whole suite. Keep in step with `ruby`;
-            # test/unit/guard_manifest_test.rb fails if a `ruby` path is neither here nor docs.
-            code:
-              - 'bench/**'
-              - 'lib/**'
-              - 'app/**'
-              - 'exe/**'
-              - 'bin/**'
-              - 'test/**'
-              - 'tasks/**'
-              - 'config/**'
-              - 'frontend/**'
-              - 'ecosystem/**'
-              - 'demo/**'
+              - 'vendor/**'
               - '.rubocop.yml'
               - 'Gemfile'
               - 'Rakefile'
               - '*.gemspec'
               - 'Dockerfile'
+              - '.dockerignore'
+              - '.gitignore'
               - 'mise.toml'
               - '.github/workflows/*.yml'
               - '.coderabbit.yml'
@@ -161,28 +115,31 @@ jobs:
             workflows:
               - '.github/workflows/**'
 
-  # ONE full run of the Ruby suite, on the newest Ruby and the newest Rails,
-  # with the coverage gate folded into it.
+  # ONE full run of the Ruby suite, on the newest Ruby and the newest Rails, with
+  # coverage, split over three runners. The `test` job below is the verdict.
   #
-  # It used to be four: a three-leg version matrix (3.3/8.0, 3.4/7.2, 4.0/8.0)
-  # plus a separate `coverage` job that ran the identical suite a second time
-  # under SimpleCov. That is four executions of the same tests to answer two
-  # questions, and the version matrix was pinned to Rails lines (7.2, 8.0) that
-  # are no longer the newest anyway. Wurk targets current Ruby and current
-  # Rails; the floor in the gemspec (>= 3.2) is held by rubocop's
-  # `TargetRubyVersion: 3.2`, which rejects newer syntax. It does not see runtime APIs; the compat matrix does.
+  # Each shard runs `rake test` on its share of the files (WURK_TEST_SHARD) and hands on
+  # what it measured. `strategy.job-total` is the denominator, so a shard added to or
+  # dropped from the list still leaves every file in exactly one share
+  # (test/unit/test_shards_test.rb).
   #
   # Workers: test_helper's Wurk::Test::DEFAULT_NCPU (half the cores, 1..4), so
   # 2 on ubuntu-latest's 4 vCPU. NCPU overrides it.
-  test:
-    name: test + coverage (latest ruby/rails)
+  test-shards:
+    name: test shard ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: detect
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      # A red shard is a verdict on its own files; the others still have theirs to give.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       redis:
-        image: redis:7.4
+        # An empty image starts no service, so a run with nothing to test skips the pull.
+        image: ${{ (needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true'))) && 'redis:7.4' || '' }}
         # Container port only: Docker binds a free host port and the
         # `resolve redis port` step reads it back, so nothing assumes 6379.
         ports: ["6379"]
@@ -198,46 +155,35 @@ jobs:
       RAILS_VERSION: "8.1"
       COVERAGE: "1"
       WURK_REQUIRE_REDIS_SERVER: "1"
-      # A failed `detect` has no outputs to gate on, and would skip this job, which
-      # satisfies the ruleset. So `!cancelled()` above keeps it running, and RUN then runs
-      # everything: that failure must never read as nothing to test.
+      WURK_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      WURK_COVERAGE_PART: shard-${{ matrix.shard }}
+      # A failed `detect` has no outputs to gate on, and would skip this job. So
+      # `!cancelled()` above keeps it running, and RUN then runs everything: that failure
+      # must never read as nothing to test.
       # Gated per STEP, not per job (#469). A job-level `if:` that evaluates
       # false reports the check as "skipped", and GitHub counts a skipped
       # required check as SATISFIED — so a PR outside the filter would merge
       # with the gate never having run. Per-step gating makes the job run and
       # report a real success; on an irrelevant change it just does nothing.
-      # Every path-gated job in this file (parity, spec-docs, actionlint, lint,
-      # frontend, python-client) uses this same RUN pattern; keep it that way.
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true'))) }}
-      # A docs-only PR still gets a verdict from this required job: the guard manifest,
-      # the only tests a docs edit can break. It leaves lib/ untouched, so the coverage
-      # gate has nothing new to measure.
-      GUARDS_ONLY: ${{ needs.detect.outputs.dup != 'true' && github.event_name == 'pull_request' && needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code != 'true' }}
+      # Every path-gated job in this file uses this same RUN pattern; keep it that way.
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
+        if: env.RUN == 'true'
         with:
           persist-credentials: false
       # Must be a STEP: the `job` context is available in
       # `jobs.<id>.steps.env` but NOT in `jobs.<id>.env`, so the host port
       # Docker assigned above cannot be read from the job-level `env:` block.
       - name: resolve redis port
-        if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
+        if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
-        if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
+        if: env.RUN == 'true'
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
           bundler-cache: true
           cache-version: rails-${{ env.RAILS_VERSION }}
-      - name: guard manifest (docs-only change)
-        if: env.GUARDS_ONLY == 'true'
-        run: env -u COVERAGE bundle exec rake test:guards
-        env:
-          # The public-tree guard's private words (test/unit/public_tree_test.rb). Required on
-          # this repository's own runs, where the secret exists; forks and Dependabot get none.
-          PUBLIC_TREE_PRIVATE_WORDS: ${{ secrets.PUBLIC_TREE_PRIVATE_WORDS }}
-          PUBLIC_TREE_PRIVATE_WORDS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && '1' || '' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: env.RUN == 'true'
         with:
@@ -290,37 +236,44 @@ jobs:
           docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
           sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
           redis-server --version
-      # COVERAGE=1 is set for the whole job, so this one invocation is both the
-      # test gate and the blocking line+branch coverage gate (>= 90% each, from
-      # test_helper's SimpleCov config). The Cobertura report is still uploaded
-      # for per-file inspection.
+      # The step name is an input: bin/ci-dup-push looks for a run that really ran it.
       - name: rake test (with coverage gate)
         if: env.RUN == 'true'
         run: bundle exec rake test
-      - name: upload coverage report
-        if: always() && env.RUN == 'true'
+        env:
+          # One shard runs the public-tree guard, and this is the required check, so the
+          # private words are checked here too and not only in `guards`.
+          PUBLIC_TREE_PRIVATE_WORDS: ${{ secrets.PUBLIC_TREE_PRIVATE_WORDS }}
+          PUBLIC_TREE_PRIVATE_WORDS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && '1' || '' }}
+      # The resultset is a dotfile, which upload-artifact leaves out unless told.
+      - name: upload this shard's coverage data
+        if: env.RUN == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage
-          path: coverage/coverage.xml
-          if-no-files-found: warn
-          # For per-file inspection of a recent run, not an archive.
-          retention-days: 7
+          name: coverage-shard-${{ matrix.shard }}
+          path: |
+            coverage/parts/shard-${{ matrix.shard }}/.resultset.json
+            coverage/parts/shard-${{ matrix.shard }}/files.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
-  # Most red runs on a real change are a guard that fails the same way on every leg,
-  # after minutes of suite. This answers first, and the compat legs wait on it, so a
-  # guard failure costs one job and not four. `test` deliberately does not wait: it is
-  # the required check, and it must run and report whatever happens here. Not required
-  # itself, because `test` runs these same tests.
-  guards:
-    name: guards (docs + workflow contracts)
-    needs: detect
-    if: ${{ !cancelled() }}
+  # The required check. It is green only when every shard is, and when their merged
+  # coverage clears the line and branch floors (>= 90% each). `rake test:coverage_gate`
+  # refuses a merge that misses a shard, a resultset or a single test file, so a lost
+  # artifact is a failure and never a lower number.
+  test:
+    name: test + coverage (latest ruby/rails)
+    needs: [detect, test-shards]
+    # always(), not !cancelled(): a shard that was cancelled or skipped has to turn this
+    # red. A required job that is itself skipped counts as passing.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       redis:
-        image: ${{ (needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true')))) && 'redis:7.4' || '' }}
+        # Only the guards of a docs-only change need a server here.
+        image: ${{ (needs.detect.result == 'success' && needs.detect.outputs.dup != 'true' && github.event_name == 'pull_request' && needs.detect.outputs.code != 'true') && 'redis:7.4' || '' }}
         ports: ["6379"]
         options: >-
           --health-cmd "redis-cli ping"
@@ -331,7 +284,87 @@ jobs:
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
       RAILS_VERSION: "8.1"
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true'))) }}
+      SHARDS: ${{ needs.test-shards.result }}
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true')) }}
+      # A docs-only PR still gets a verdict from this required job: the guard manifest,
+      # the only tests a docs edit can break. It leaves lib/ untouched, so the coverage
+      # gate has nothing new to measure.
+      GUARDS_ONLY: ${{ needs.detect.result == 'success' && needs.detect.outputs.dup != 'true' && github.event_name == 'pull_request' && needs.detect.outputs.code != 'true' }}
+    steps:
+      - name: every shard succeeded
+        run: |
+          if [ "$SHARDS" != success ]; then
+            echo "::error::the test shards ended '$SHARDS', so the suite has no verdict"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+          cache-version: rails-${{ env.RAILS_VERSION }}
+      - name: resolve redis port
+        if: env.GUARDS_ONLY == 'true'
+        run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
+      - name: guard manifest (docs-only change)
+        if: env.GUARDS_ONLY == 'true'
+        run: bundle exec rake test:guards
+        env:
+          # The public-tree guard's private words (test/unit/public_tree_test.rb). Required on
+          # this repository's own runs, where the secret exists; forks and Dependabot get none.
+          PUBLIC_TREE_PRIVATE_WORDS: ${{ secrets.PUBLIC_TREE_PRIVATE_WORDS }}
+          PUBLIC_TREE_PRIVATE_WORDS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && '1' || '' }}
+      - name: collect the shards' coverage data
+        if: env.RUN == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          path: coverage/downloaded
+      # One directory per part is what the gate reads; the artifact names already give that.
+      - name: coverage gate over every shard
+        if: env.RUN == 'true'
+        run: |
+          mkdir -p coverage
+          mv coverage/downloaded coverage/parts
+          bundle exec rake test:coverage_gate
+      - name: upload coverage report
+        if: always() && env.RUN == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage/coverage.xml
+          if-no-files-found: warn
+          # For per-file inspection of a recent run, not an archive.
+          retention-days: 7
+
+  # The first answer on a code change: most red runs are a guard that fails the same way
+  # everywhere, and this says so in under two minutes, by name. Nothing waits for it. The
+  # compat leg used to, which put these minutes in front of every green PR to save one
+  # job on a red one. Not required, because the shards of `test` run these same tests.
+  guards:
+    name: guards (docs + workflow contracts)
+    needs: detect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: ${{ (needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true'))) && 'redis:7.4' || '' }}
+        ports: ["6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+          --health-start-period 1s
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
+      RAILS_VERSION: "8.1"
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
@@ -355,16 +388,108 @@ jobs:
           PUBLIC_TREE_PRIVATE_WORDS: ${{ secrets.PUBLIC_TREE_PRIVATE_WORDS }}
           PUBLIC_TREE_PRIVATE_WORDS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && '1' || '' }}
 
-  # Support-window legs the single `test` job cannot answer: the gemspec floor
-  # (Ruby 3.2.x, pinned to a full patch so the leg doesn't silently move
-  # between runs) on current Rails, and the oldest supported Rails (7.1.x)
-  # on newest Ruby — plus the same latest-Ruby/latest-Rails config against
-  # Valkey and on Dragonfly instead of Redis. `test` covers latest × latest on
-  # Redis 7.4, so that leg is not repeated here. Runs the same full suite, but with no
-  # COVERAGE=1: the 90% SimpleCov gate is measured by the `test` job alone,
-  # and a coverage merge across legs would be one more moving part. Not a
-  # required check — same as topology.yml — so these legs report without
-  # gating merges. No continue-on-error: a leg failure is a real signal.
+  # The support floor: the gemspec's lowest Ruby (3.2.x, pinned to a full patch so the leg
+  # does not silently move between runs) on current Rails. The one compat leg a PR runs,
+  # split over three runners the way `test-shards` is. No COVERAGE=1: the floors are
+  # measured by the `test` job alone.
+  compat-floor-shards:
+    name: compat floor shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: detect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      redis:
+        # An empty image starts no service, so a no-op run skips the pull.
+        image: ${{ (needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true'))) && 'redis:7.4' || '' }}
+        ports: ["6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+          --health-start-period 1s
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
+      RAILS_VERSION: "8.1"
+      WURK_REQUIRE_REDIS_SERVER: "1"
+      WURK_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      # Per-step gate, not a job-level `if:` (#469) — see `test-shards`.
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+        with:
+          persist-credentials: false
+      - name: resolve redis port
+        if: env.RUN == 'true'
+        run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        if: env.RUN == 'true'
+        with:
+          ruby-version: "3.2.11"
+          bundler-cache: true
+          cache-version: rails-${{ env.RAILS_VERSION }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: env.RUN == 'true'
+        with:
+          bun-version: "1.5.0"
+      # Pinned alongside Bun for the same reason as the `test` job: vitest and
+      # Vite's toolchain execute against Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.RUN == 'true'
+        with:
+          node-version: "24"
+      - name: build dashboard SPA
+        if: env.RUN == 'true'
+        run: bundle exec rake frontend:build
+      - name: dummy app setup
+        if: env.RUN == 'true'
+        run: |
+          cd test/dummy
+          bundle install
+          bin/rails db:prepare
+      # Fault specs own their Redis processes even when the suite's service is
+      # Valkey or Dragonfly. The service container does not provide a host binary.
+      - name: install redis-server binary
+        if: env.RUN == 'true'
+        run: |
+          docker run --rm --entrypoint cat redis:7.4 /usr/local/bin/redis-server > "$RUNNER_TEMP/redis-server"
+          sudo install -m 0755 "$RUNNER_TEMP/redis-server" /usr/local/bin/redis-server
+          redis-server --version
+      - name: rake test
+        if: env.RUN == 'true'
+        run: bundle exec rake test
+
+  # The required check for the floor, green only when every shard is. always(), so a
+  # cancelled or skipped shard fails it: a required job that is itself skipped passes.
+  compat-floor:
+    name: compat (ruby 3.2.11, rails 8.1, redis)
+    needs: compat-floor-shards
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      SHARDS: ${{ needs.compat-floor-shards.result }}
+    steps:
+      - name: every shard succeeded
+        run: |
+          if [ "$SHARDS" != success ]; then
+            echo "::error::the compat floor shards ended '$SHARDS', so the floor has no verdict"
+            exit 1
+          fi
+
+  # The rest of the support window: the oldest supported Rails (7.1.x), and the stores,
+  # each at the oldest version the docs support and at a current one. `test` covers the
+  # newest Ruby and Rails on Redis 7.4, the Redis floor.
+  #
+  # They run on every push to main and on the weekly schedule, never on a pull request,
+  # where each is a no-op that reports. Not required checks. No continue-on-error: a leg
+  # failure is a real signal.
   #
   # The dummy app's Gemfile floats `rails >= 7.1`, so the 7.1 leg must pin the
   # series itself. `cd test/dummy && bundle install` runs under Bundler
@@ -373,27 +498,21 @@ jobs:
   # root Gemfile's RAILS_VERSION pin against that Gemfile's own dependency
   # set — `~> 7.1.0` then constrains the dummy app too.
   #
-  # Versions looked up 2026-08 (ruby-builder-versions.json / rubygems.org /
-  # hub.docker.com): ruby 3.2.11; rails series 8.1 (8.1.4), 7.1 (7.1.6);
-  # redis:7.4 = 7.4.11; valkey/valkey:8.1 = 8.1.10. Dragonfly v1.34.0 is pinned to
-  # the documented support floor in docs/deployment.md, not to its newest release.
-  #
   # The newest-Ruby legs float on the "4.0" series, spelled the same way as
   # the `test`, `parity` and `lint` jobs: setup-ruby resolves it to the
   # newest 4.0.x it has builds for. A full patch here can outrun the
-  # builders — 4.0.9 was read off rubygems.org, but the newest builder
-  # release for ubuntu-24.04 was 4.0.7, so setup-ruby failed both 4.0 legs
-  # with "Unknown version 4.0.9" (#618). The 3.2 floor stays full-pinned: a
-  # floor that floats could stop testing the gemspec's actual minimum.
+  # builders (#618). The 3.2 floor stays full-pinned: a floor that floats could
+  # stop testing the gemspec's actual minimum.
   #
   # The 7.1 leg also depends on the root Gemfile's json < 3 pin (ActiveSupport
   # 7.1 passes the quirks_mode: keyword json 3 removed) — set there, keyed on
   # the same RAILS_VERSION this job exports.
+  #
+  # The current stores are pinned by digest, read from each registry on 2026-12-23, so a
+  # moved tag cannot change what a leg tests. Move them by hand.
   compat:
     name: compat (ruby ${{ matrix.ruby }}, rails ${{ matrix.rails }}, ${{ matrix.backend }})
-    needs: [detect, guards]
-    # Runs whatever `guards` did, so it reports instead of showing as skipped; RUN is
-    # what stops the suite when a guard failed.
+    needs: detect
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -401,19 +520,8 @@ jobs:
       # A red leg is a real support-window break; surface it next to the
       # others instead of cancelling the remaining legs.
       fail-fast: false
-      # PULL REQUESTS RUN ONE LEG: `pr: true`, the support floor, which is also the
-      # required check `compat (ruby 3.2.11, rails 8.1, redis)`. The other legs are
-      # always created and report (a no-op on a PR), and do their work on every push
-      # to main and on the schedule. Four ~9-minute legs on every PR were the single
-      # largest line in this repo's CI (2026-11-28 sweep: 87 PR runs a week).
       matrix:
         include:
-          - ruby: "3.2.11"
-            rails: "8.1"
-            backend: redis
-            image: redis:7.4
-            ping: redis-cli ping
-            pr: true
           - ruby: "4.0"
             rails: "7.1"
             backend: redis
@@ -421,10 +529,20 @@ jobs:
             ping: redis-cli ping
           - ruby: "4.0"
             rails: "8.1"
+            backend: redis-8
+            image: redis:8.12.2@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71
+            ping: redis-cli ping
+          - ruby: "4.0"
+            rails: "8.1"
             backend: valkey
             image: valkey/valkey:8.1
             ping: valkey-cli ping
-          # The Dragonfly a production adopter runs. Stock Lua settings on purpose
+          - ruby: "4.0"
+            rails: "8.1"
+            backend: valkey-9
+            image: valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
+            ping: valkey-cli ping
+          # The Dragonfly floor in docs/deployment.md. Stock Lua settings on purpose
           # (no allow-undeclared-keys), so a script that needs the server-wide flag
           # fails here. Without memlock Dragonfly falls back from io_uring to epoll
           # and the leg would stop testing the I/O path production uses.
@@ -434,10 +552,17 @@ jobs:
             image: ghcr.io/dragonflydb/dragonfly:v1.34.0
             ping: redis-cli ping
             store_options: --ulimit memlock=-1
+          # What production adopters run.
+          - ruby: "4.0"
+            rails: "8.1"
+            backend: dragonfly-1.39
+            image: ghcr.io/dragonflydb/dragonfly:v1.39.0@sha256:0fa01a2b929e704c7a9300d23e7f52002ebd39e90996fb8bb63826aed92fa06f
+            ping: redis-cli ping
+            store_options: --ulimit memlock=-1
     services:
       store:
         # An empty image starts no service, so a no-op leg skips the pull.
-        image: ${{ (needs.detect.result != 'success' || (github.event_name == 'pull_request' && matrix.pr == true && needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true') || (github.event_name != 'pull_request' && (matrix.pr != true || needs.detect.outputs.dup != 'true'))) && matrix.image || '' }}
+        image: ${{ (needs.detect.result != 'success' || github.event_name != 'pull_request') && matrix.image || '' }}
         ports: ["6379"]
         # DFLY_* configure Dragonfly (a service container takes no args) and mean
         # nothing to the other images. Two threads for the runner's cores.
@@ -454,18 +579,16 @@ jobs:
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
       RAILS_VERSION: ${{ matrix.rails }}
-      # Per-step gate, not a job-level `if:` (#469) — see the `test` job.
-      # Matrix expression, so the job-level `env:` block below CAN read it
-      # (unlike `job.services.*`, which is only visible in steps).
-      # A non-`pr` leg ignores `dup`: its PR run was a no-op, so main is where it runs.
-      RUN: ${{ needs.guards.result == 'success' && (needs.detect.result != 'success' || (github.event_name == 'pull_request' && matrix.pr == true && needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true') || (github.event_name != 'pull_request' && (matrix.pr != true || needs.detect.outputs.dup != 'true'))) }}
+      WURK_REQUIRE_REDIS_SERVER: "1"
+      # Per-step gate, not a job-level `if:` (#469) — see `test-shards`. `dup` does not
+      # count here: the PR run of these legs was a no-op, so main is where they run.
+      RUN: ${{ needs.detect.result != 'success' || github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
         with:
           persist-credentials: false
-      # Must be a STEP: `job.services.*` is not visible in job-level `env:` —
-      # see the `test` job.
+      # Must be a STEP: `job.services.*` is not visible in job-level `env:`.
       - name: resolve store port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.store.ports['6379'] }}/0" >> "$GITHUB_ENV"
@@ -562,7 +685,7 @@ jobs:
           --health-retries 10
           --health-start-period 1s
     env:
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.python == 'true' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true'))) }}
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.python == 'true' || needs.detect.outputs.code == 'true')) }}
       BUNDLE_GEMFILE: ${{ github.workspace }}/test/dummy/Gemfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -612,7 +735,7 @@ jobs:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
       RAILS_VERSION: "8.1"
       # Per-step gate — see the `test` job (#469).
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.ruby == 'true')) }}
+      RUN: ${{ needs.detect.result != 'success' || needs.detect.outputs.dup != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
@@ -659,7 +782,7 @@ jobs:
       RAILS_VERSION: "8.1"
       WURK_REQUIRE_MIXED_FLEET: "1"
       # Per-step gate — see the `test` job (#469).
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || (needs.detect.outputs.ruby == 'true' && needs.detect.outputs.code == 'true'))) }}
+      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.code == 'true')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'
@@ -692,6 +815,57 @@ jobs:
         # test:integration, not test: the `test` task first builds the dashboard SPA,
         # which this job has no bun for and this file does not need.
         run: bundle exec rake test:integration TEST=test/integration/mixed_fleet_test.rb
+
+  # test/unit/soak_dragonfly_rewind_test.rb runs its own Dragonfly containers, so the
+  # suite skips it everywhere else; until this job existed, nothing ran it. The image is
+  # the one the soak harness names (bench/soak/dragonfly_server.rb), prepared as in
+  # soak.yml. Not a required check.
+  dragonfly-native:
+    name: native Dragonfly (snapshot + memory faults)
+    needs: detect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: ${{ (needs.detect.result != 'success' || github.event_name != 'pull_request') && 'redis:7.4' || '' }}
+        ports: ["6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+          --health-start-period 1s
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
+      RAILS_VERSION: "8.1"
+      WURK_TEST_DRAGONFLY_NATIVE: "1"
+      # Main and the weekly schedule, like the store legs of `compat`.
+      RUN: ${{ needs.detect.result != 'success' || github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+        with:
+          persist-credentials: false
+      - name: resolve redis port
+        if: env.RUN == 'true'
+        run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        if: env.RUN == 'true'
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+          cache-version: rails-${{ env.RAILS_VERSION }}
+      - name: prepare native Dragonfly image
+        if: env.RUN == 'true'
+        run: |
+          image=docker.dragonflydb.io/dragonflydb/dragonfly
+          digest=sha256:243bf004df5e137d9432c35367d7c86e6d2b5bcb6700be4b6397fcb9306b794b
+          docker pull "$image@$digest"
+          docker tag "$image@$digest" "$image:v1.38.0"
+      - name: native Dragonfly tests
+        if: env.RUN == 'true'
+        run: bundle exec rake test:unit TEST=test/unit/soak_dragonfly_rewind_test.rb
 
   # Guard against deleted/truncated spec docs (the authoritative oracles for
   # parity). This is a quick, standalone check that doesn't require Redis or Ruby.
@@ -802,39 +976,69 @@ jobs:
         if: env.RUN == 'true'
         run: pipx run --spec zizmor==1.31.1 zizmor --offline --no-progress --min-severity=high .github/workflows
 
-  # The nightly's own question: did a Ruby move under us? `head` warns early and never
-  # turns the run red. 3.4 is what the release gate and the toolchain run, and no other
+  # The schedule's own question: did something move under us? The legs that `may_fail`
+  # warn early: they show red, with an annotation, and never turn the run red.
+  #   ruby head     the next Ruby
+  #   rails main    the next Rails
+  #   dragonfly 2   not a supported store, only an early look at one
+  # 3.4 may not fail. It is what the release gate and the toolchain run, and no other
   # lane runs the suite on it, so a 3.4-only break would otherwise first show during a
   # release. Schedule only, so it costs no PR anything.
   canary:
-    name: canary (ruby ${{ matrix.ruby }})
+    name: canary (ruby ${{ matrix.ruby }}, rails ${{ matrix.rails }}, ${{ matrix.backend }})
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    continue-on-error: ${{ matrix.ruby == 'head' }}
+    continue-on-error: ${{ matrix.may_fail }}
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["head", "3.4"]
+        include:
+          - ruby: head
+            rails: "8.1"
+            backend: redis
+            image: redis:7.4
+            may_fail: true
+          - ruby: "3.4"
+            rails: "8.1"
+            backend: redis
+            image: redis:7.4
+            may_fail: false
+          - ruby: "4.0"
+            rails: main
+            backend: redis
+            image: redis:7.4
+            may_fail: true
+          - ruby: "4.0"
+            rails: "8.1"
+            backend: dragonfly-2
+            image: ghcr.io/dragonflydb/dragonfly:v2.2.1@sha256:5fb33b152ccf54d304e1914cb6b94e0a18f06a70140762f50ed51a63de49c858
+            store_options: --ulimit memlock=-1
+            may_fail: true
     services:
-      redis:
-        image: redis:7.4
+      store:
+        image: ${{ matrix.image }}
         ports: ["6379"]
+        env:
+          DFLY_proactor_threads: "2"
+          DFLY_maxmemory: 4gb
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 2s
           --health-timeout 2s
           --health-retries 10
           --health-start-period 1s
+          ${{ matrix.store_options }}
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
-      RAILS_VERSION: "8.1"
+      RAILS_VERSION: ${{ matrix.rails }}
+      WURK_REQUIRE_REDIS_SERVER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: resolve redis port
-        run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
+      - name: resolve store port
+        run: echo "REDIS_URL=redis://localhost:${{ job.services.store.ports['6379'] }}/0" >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
         with:
           ruby-version: ${{ matrix.ruby }}
@@ -860,6 +1064,11 @@ jobs:
           bin/rails db:prepare
       - name: rake test
         run: bundle exec rake test
+      - name: say so where people look
+        if: failure() && matrix.may_fail
+        env:
+          LEG: ruby ${{ matrix.ruby }}, rails ${{ matrix.rails }}, ${{ matrix.backend }}
+        run: echo "::warning title=canary ($LEG)::the suite fails here, and this leg may fail. Read its log before that version ships."
 
   # Ruby linting — bin/check already runs it; surfaced here so every PR that
   # touches Ruby paths carries a visible verdict. Paired with the `frontend`
@@ -875,7 +1084,7 @@ jobs:
       BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile
       RAILS_VERSION: "8.1"
       # Per-step gate — see the `test` job (#469).
-      RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.ruby == 'true')) }}
+      RUN: ${{ needs.detect.result != 'success' || needs.detect.outputs.dup != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN == 'true'

@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# The one command to run before opening a PR: the same gates CI runs, in the
-# order that fails fastest.
+# The one command to run before opening a PR: the same gates CI runs.
 #
 #   bin/check              lint + anchors + frontend + full suite + parity  (the PR gate)
 #   bin/check fast         lint + anchors + unit tests                       (the inner loop)
+#   bin/check changed      what the files changed since main can break       (quicker still, no gate)
 #   bin/check full         everything above + ecosystem                      (third-party suites)
 #
 # Anything it runs, CI runs too. CONTRIBUTING.md lists what CI runs that this does
 # not, so a green run is close to the PR's answer, not identical to it.
+# bin/doctor says what this machine is missing.
+#
+# With cores to spare, lint and parity run beside the suite: a line per stage as it ends,
+# and the whole log of each one that failed. On fewer than 4 cores, one after another.
 #
 # Env knobs:
 #   NCPU=<n>   parallel test workers (default half the cores, 1..4; ceiling 14 — test_helper.rb)
 #   SKIP_LINT=1 / SKIP_PARITY=1 / SKIP_FRONTEND=1   drop a stage
+#   CHECK_SERIAL=1   one stage at a time, output as it comes
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,46 +24,86 @@ cd "$(dirname "$0")/.."
 MODE="${1:-}"
 case "$MODE" in
   ''|pr) MODE="pr" ;;
-  fast|full) ;;
+  fast|full|changed) ;;
   -h|--help|help)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set /{/^set /d;p;}' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "bin/check: unknown mode '$MODE' (want: fast | pr | full)" >&2
+    echo "bin/check: unknown mode '$MODE' (want: fast | changed | pr | full)" >&2
     exit 64
     ;;
 esac
 
 start=$(date +%s)
-failed=()
+# One line per stage that did not pass, and in a parallel run each stage's log.
+work="$(mktemp -d)"
+lanes=()
+trap 'rm -rf "$work"' EXIT
+trap 'stop_lanes; exit 130' INT TERM
 
 # Each stage reports its own wall clock: the point of this script is to make the
 # slow stage obvious, so someone can reach for `bin/check fast` on the inner
 # loop instead of paying for the whole gate on every save.
-WURK_TEST_PRECONDITIONS_FILE="$(mktemp)"
-export WURK_TEST_PRECONDITIONS_FILE
-trap 'rm -f "$WURK_TEST_PRECONDITIONS_FILE"' EXIT
-
+#
+# A stage runs in a lane's subshell or in this shell, so what it found goes to files.
 stage() {
-  local name="$1"
+  local name="$1" t0 log refusal rc=0
   shift
-  local t0
   t0=$(date +%s)
-  : > "$WURK_TEST_PRECONDITIONS_FILE"
-  echo
-  echo "==> ${name}"
-  if "$@"; then
-    echo "    ✓ ${name} ($(($(date +%s) - t0))s)"
+  log="$work/$(printf '%s' "$name" | tr -c 'A-Za-z0-9' '-').log"
+  refusal="$log.refused"
+  : > "$refusal"
+  if [ "$PARALLEL" = 1 ]; then
+    WURK_TEST_PRECONDITIONS_FILE="$refusal" "$@" > "$log" 2>&1 || rc=$?
   else
-    echo "    ✗ ${name} ($(($(date +%s) - t0))s)"
-    # test_helper refused before running a test: no verdict, so it can't be a failure.
-    if [ -s "$WURK_TEST_PRECONDITIONS_FILE" ]; then
-      refused="$name"
-    else
-      failed+=("$name")
-    fi
+    echo
+    echo "==> ${name}"
+    WURK_TEST_PRECONDITIONS_FILE="$refusal" "$@" || rc=$?
   fi
+  if [ "$rc" -eq 0 ]; then
+    echo "    ✓ ${name} ($(($(date +%s) - t0))s)"
+    return
+  fi
+  echo "    ✗ ${name} ($(($(date +%s) - t0))s)"
+  # test_helper refused before running a test: no verdict, so it can't be a failure.
+  if [ -s "$refusal" ]; then
+    printf '%s\n' "$name" >> "$work/refused"
+  else
+    printf '%s\n' "$name" >> "$work/failed"
+  fi
+  printf '%s\n' "$log" >> "$work/logs"
+}
+
+# A lane is stages that run one after another; the lanes run side by side when the
+# machine has room. `set -m` gives each its own process group, so a Ctrl-C can end
+# everything a lane started and not only its shell.
+run_lanes() {
+  local lane
+  if [ "$PARALLEL" != 1 ]; then
+    for lane in "$@"; do "$lane"; done
+    return
+  fi
+  echo "bin/check: $# lanes on $cores cores, $NCPU of them for test workers. Logs, while it runs: $work"
+  set -m
+  for lane in "$@"; do
+    "$lane" < /dev/null &
+    lanes+=("$!")
+  done
+  set +m
+  # A stage's own result is on file by now. A lane that ended any other way (killed, out
+  # of memory) recorded nothing, and that silence must not read as green.
+  local at=0
+  for lane in "$@"; do
+    wait "${lanes[$at]}" || printf '%s\n' "$lane died" >> "$work/failed"
+    at=$((at + 1))
+  done
+  lanes=()
+}
+
+stop_lanes() {
+  local group
+  for group in ${lanes[@]+"${lanes[@]}"}; do kill -TERM -- "-$group" 2>/dev/null || true; done
 }
 
 # Bundler is not optional either, and its absence is NOT a verdict on a diff.
@@ -139,7 +184,7 @@ if [ "$redis_restore_xtrace" = 1 ]; then set -x; fi
 # sitting after the rubocop stage would discard a real rubocop failure from
 # `failed[]` and report preconditions-unmet instead of the 1 that stage earned.
 # Same reason the bundler, gems and Redis guards are all up here.
-if [ "$MODE" != fast ] && [ -z "${SKIP_FRONTEND:-}" ]; then
+require_bun() {
   if ! command -v bun >/dev/null 2>&1; then
     echo "bin/check: no bun on PATH — frontend gate cannot execute." >&2
     echo "  install bun:                    curl -fsSL https://bun.sh/install | bash" >&2
@@ -158,15 +203,35 @@ if [ "$MODE" != fast ] && [ -z "${SKIP_FRONTEND:-}" ]; then
   if [ -n "$bun_ci_pin" ] && [ -n "$bun_local" ] && [ "$bun_ci_pin" != "$bun_local" ]; then
     echo "bin/check: note — local bun $bun_local, CI pins $bun_ci_pin (.github/workflows/test.yml)." >&2
   fi
+}
+case "$MODE" in
+  pr|full) if [ -z "${SKIP_FRONTEND:-}" ]; then require_bun; fi ;;
+esac
+
+# How much of the machine the suite takes, by test_helper's own rule, and what is left.
+# Under 4 cores, or with none left for parity and the linters, the lanes take turns:
+# wall-clock tests on a crowded box fail for the host's reasons, not the diff's.
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=1
+if [ -z "${NCPU:-}" ]; then
+  NCPU=$((cores / 2))
+  [ "$NCPU" -ge 1 ] || NCPU=1
+  [ "$NCPU" -le 4 ] || NCPU=4
+fi
+export NCPU
+db_offset="${WURK_TEST_DB_OFFSET:-0}"
+PARALLEL=0
+if [ -z "${CHECK_SERIAL:-}" ] && [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$MODE" != changed ] &&
+   [ "$cores" -ge 4 ] && [ "$((cores - NCPU))" -ge 2 ] && [ "$((db_offset + NCPU + 1))" -le 14 ]; then
+  PARALLEL=1
+  # rubocop and vitest start a process per core unless told otherwise.
+  export PARALLEL_PROCESSOR_COUNT="${PARALLEL_PROCESSOR_COUNT:-$((cores - NCPU - 1))}"
+  export VITEST_MAX_WORKERS="${VITEST_MAX_WORKERS:-$((cores - NCPU - 1))}"
 fi
 
-[ -n "${SKIP_LINT:-}" ] || stage "rubocop" bundle exec rubocop --parallel
-
-# A lib/ edit moves the line ranges the ledger and test/conformance/ pin. One
-# unit test (anchor_repin_test.rb) also checks this, but minutes into the run and
-# among every other failure; as its own stage it is named, and first. Report-only:
-# the fix is `bin/repin-anchors`, run on the tree the PR actually contains.
-stage "ledger anchors" bundle exec bin/repin-anchors --check
+# Subprocess coverage entries are keyed by pid, so a coverage/ left by earlier
+# runs keeps growing; once it reaches hundreds of MB the forked workers miss
+# test_helper's 10s reap deadline. Nothing but a coverage run reads it.
+if [ "$MODE" = pr ] || [ "$MODE" = full ] || [ -n "${COVERAGE:-}" ]; then rm -rf coverage; fi
 
 # Frontend gate mirrors test.yml's `frontend (vitest)` job: bun install +
 # typecheck + oxlint + vitest in frontend/. CI runs each as its own step;
@@ -185,25 +250,70 @@ run_frontend_stage() {
   )
 }
 
-if [ "$MODE" != fast ] && [ -z "${SKIP_FRONTEND:-}" ]; then
-  stage "frontend" run_frontend_stage
-fi
+lint_lane() {
+  if [ -z "${SKIP_LINT:-}" ]; then stage "rubocop" bundle exec rubocop --parallel; fi
+  # A lib/ edit moves the line ranges the ledger and test/conformance/ pin. One
+  # unit test (anchor_repin_test.rb) also checks this, but minutes into the run and
+  # among every other failure; as its own stage it is named, and first. Report-only:
+  # the fix is `bin/repin-anchors`, run on the tree the PR actually contains.
+  stage "ledger anchors" bundle exec bin/repin-anchors --check
+  if [ "$MODE" != fast ] && [ -z "${SKIP_FRONTEND:-}" ]; then stage "frontend" run_frontend_stage; fi
+}
 
-# Subprocess coverage entries are keyed by pid, so a coverage/ left by earlier
-# runs keeps growing; once it reaches hundreds of MB the forked workers miss
-# test_helper's 10s reap deadline. Reset after frontend, before the coverage-enabled suite.
-if [ "$MODE" != fast ] || [ -n "${COVERAGE:-}" ]; then rm -rf coverage; fi
+unit_lane() { stage "unit tests" bundle exec rake test:unit; }
+
+suite_lane() { stage "test suite (unit + integration + engine)" env COVERAGE=1 bundle exec rake test; }
+
+# Beside the suite it takes one worker, on the Redis DB after the suite's own.
+parity_lane() {
+  if [ -n "${SKIP_PARITY:-}" ]; then return; fi
+  if [ "$PARALLEL" = 1 ]; then
+    stage "parity oracles" env NCPU=1 WURK_TEST_DB_OFFSET="$((db_offset + NCPU))" bundle exec rake test:parity
+  else
+    stage "parity oracles" bundle exec rake test:parity
+  fi
+}
+
+# tasks/changed_checks.rb decides; here each of its lines becomes a stage.
+changed_stages() {
+  local plan name line
+  local -a files
+  if ! plan="$(ruby tasks/changed_checks.rb)"; then
+    echo "bin/check: cannot tell what changed (needs git and a main branch to compare with)." >&2
+    exit 75
+  fi
+  if [ -z "$plan" ]; then
+    echo "bin/check: nothing changed since main."
+    return
+  fi
+  if grep -q '^frontend' <<< "$plan"; then require_bun; fi
+  stage "ledger anchors" bundle exec bin/repin-anchors --check
+  while IFS= read -r line; do
+    IFS=$'\t' read -r -a files <<< "$line"
+    name="${files[0]}"
+    files=("${files[@]:1}")
+    case "$name" in
+      rubocop) stage "rubocop" bundle exec rubocop --force-exclusion "${files[@]}" < /dev/null ;;
+      tests) stage "matching tests" bundle exec rake test TEST="$(IFS=,; printf '%s' "${files[*]}")" < /dev/null ;;
+      guards) stage "guards" bundle exec rake test:guards < /dev/null ;;
+      unit) stage "unit tests" bundle exec rake test:unit < /dev/null ;;
+      parity) stage "parity oracles" bundle exec rake test:parity < /dev/null ;;
+      frontend) stage "frontend" run_frontend_stage < /dev/null ;;
+      python) stage "python-client tests" python3 -m unittest discover -s clients/python/tests < /dev/null ;;
+    esac
+  done <<< "$plan"
+  echo
+  echo "bin/check: matched by name, so a miss is possible. The gate is bin/check."
+}
 
 case "$MODE" in
-  fast) stage "unit tests" bundle exec rake test:unit ;;
-  *)    stage "test suite (unit + integration + engine)" env COVERAGE=1 bundle exec rake test ;;
+  fast) run_lanes lint_lane unit_lane ;;
+  changed) changed_stages ;;
+  *) run_lanes lint_lane suite_lane parity_lane ;;
 esac
 
-if [ "$MODE" != fast ] && [ -z "${SKIP_PARITY:-}" ]; then
-  stage "parity oracles" bundle exec rake test:parity
-fi
-
-[ "$MODE" = full ] && stage "ecosystem suites" bundle exec rake test:ecosystem
+# After the lanes, on purpose: it starts servers and four bundles of its own.
+if [ "$MODE" = full ]; then stage "ecosystem suites" bundle exec rake test:ecosystem; fi
 
 # The reference Python client. Two separate questions, and only one of them
 # needs pip: the tests import the client from `clients/python/src` via
@@ -246,16 +356,25 @@ if [ "$MODE" = full ]; then
   fi
 fi
 
+# A parallel run kept quiet until now: show what each stage that did not pass printed.
+if [ "$PARALLEL" = 1 ] && [ -s "$work/logs" ]; then
+  while IFS= read -r log; do
+    echo
+    echo "==> ${log##*/}"
+    cat "$log"
+  done < "$work/logs"
+fi
+
 echo
-if [ ${#failed[@]} -eq 0 ] && [ -n "${refused:-}" ]; then
-  echo "bin/check: '$refused' could not start; see above. That says nothing about this change." >&2
+elapsed=$(($(date +%s) - start))
+if [ -s "$work/failed" ]; then
+  echo "bin/check ✗ failed: $(paste -sd, "$work/failed" | sed 's/,/, /g')  (${elapsed}s)" >&2
+  exit 1
+fi
+
+if [ -s "$work/refused" ]; then
+  echo "bin/check: '$(head -1 "$work/refused")' could not start; see above. That says nothing about this change." >&2
   exit 75
 fi
 
-if [ ${#failed[@]} -eq 0 ]; then
-  echo "bin/check ✓ all green in $(($(date +%s) - start))s"
-  exit 0
-fi
-
-echo "bin/check ✗ failed: ${failed[*]}  ($(($(date +%s) - start))s)" >&2
-exit 1
+echo "bin/check ✓ all green in ${elapsed}s"

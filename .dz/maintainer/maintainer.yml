@@ -142,10 +142,10 @@ pr:
   # WHAT IS BEHIND IT NOW (ruleset 20556704, updated 2026-09-01T05:12Z,
   # read back before this change): a `required_status_checks` rule requiring
   # `test + coverage (latest ruby/rails)`, `lint (rubocop)` and `parity (oracle)`,
-  # since grown to the six listed under `required_checks` below.
+  # since grown to the ones listed under `required_checks` below.
   # HOW THEY STAY HONEST (wurk#469, wurk#541, as of 2026-10-04): none of the
-  # jobs carries a job-level `if:` — GitHub counts a SKIPPED required job as
-  # passing, so a job-level skip was a pass that ran nothing. Each job is always
+  # jobs carries a job-level `if:` that can skip it — GitHub counts a SKIPPED required
+  # job as passing, so a job-level skip was a pass that ran nothing. Each job is always
   # created and always reports; a per-step `RUN` env (event is not a PR, or the
   # PR touched a path the job grades) decides whether its steps do work, and
   # the paths filter covers the docs the doc-claim tests read. The other wedge —
@@ -153,7 +153,7 @@ pr:
   # so left the new head with no required checks at all (wurk#527 sat BLOCKED on
   # it) — is gone with its workflow: dependabot's `bun` ecosystem updates
   # bun.lock in its own commit, which runs CI like any other push. Verify with
-  # `gh pr checks <n>` on a docs-only PR: all six contexts must appear, and
+  # `gh pr checks <n>` on a docs-only PR: every context listed below must appear, and
   # a SKIPPED one means this paragraph has gone stale.
   # `strict_required_status_checks_policy: false`, so `main`
   # moving does not force a rebase on every open PR. Still no classic branch
@@ -183,7 +183,7 @@ pr:
   # GitHub Actions workflow that armed GitHub's native auto-merge on them
   # (dependabot-automerge.yml, wurk#347) was removed 2026-10-11, because a second
   # merger beside the agent is one that skips its review. A major bump is not
-  # held for a human (`escalate.ask_before_acting` below is empty, owner ruling 2026-12-05); the six
+  # held for a human (`escalate.ask_before_acting` below is empty, owner ruling 2026-12-05); the
   # required checks and the agent's review are what gate it.
   auto_merge: true
   # WHOSE pull requests the bot merges and babysits: every author's (owner ruling 2026-10-23: "wurk
@@ -195,7 +195,7 @@ pr:
   # beside the release job's RubyGems OIDC identity. Whether an author is outside is the platform's
   # read of their real repo permission, never `author_association`.
   auto_merge_scope: any
-  # The `main-protection` ruleset's six, named here so the agent knows which red
+  # The `main-protection` ruleset's own, named here so the agent knows which red
   # check is the author's to fix. The ruleset is still the gate; this list is
   # what the stalled-PR sweep and the merge gate read. Re-check against
   # `gh api repos/developerz-ai/wurk/rulesets` when either changes.
@@ -206,6 +206,7 @@ pr:
     - "spec docs (exist + non-empty)"
     - "frontend (vitest)"
     - "actionlint (workflow lint)"
+    - "compat (ruby 3.2.11, rails 8.1, redis)"
   # A pull request whose next move is its author's (a red required check, an
   # unresolved review thread, a change request, a conflict) is pinged, then
   # closed after 60 days, with the reason and the way to reopen. One waiting on

@@ -42,7 +42,7 @@ Three pillars, all must stay true:
 |---|---|
 | Install | `bin/setup` (gems, frontend, dummy app). Tests need Redis ≥ 7 and bun |
 | Private Redis | `eval "$(bin/redis env [name])"`: own server per agent, never :6379 |
-| Pre-PR gate | `bin/check`: rubocop + frontend + suite with coverage + parity. `fast` = rubocop + anchors + unit. `full` = + ecosystem + Python client. `SKIP_LINT=1` / `SKIP_PARITY=1` / `SKIP_FRONTEND=1` drop a stage, `NCPU=<n>` sets workers. **Exit 75 = environment missing (bundler, gems, Redis, bun), not a verdict on the diff** |
+| Pre-PR gate | `bin/check`: rubocop + anchors + frontend + suite with coverage + parity, side by side on 4+ cores. `fast` = rubocop + anchors + unit. `changed` = tests named after the diff, not the gate. `full` = + ecosystem + Python client. `SKIP_LINT=1` / `SKIP_PARITY=1` / `SKIP_FRONTEND=1` drop a stage, `NCPU=<n>` sets workers. `bin/doctor` = what is missing. **Exit 75 = environment missing (bundler, gems, Redis, bun), not a verdict on the diff** |
 | Suite (unit + integration + engine) | `bin/rake test` |
 | Single file | `bin/rake test TEST=test/path/to/file_test.rb` (several: comma-separated) |
 | Single test by name | `bin/rake test TEST=test/foo_test.rb TESTOPTS="--name=/pattern/"` |

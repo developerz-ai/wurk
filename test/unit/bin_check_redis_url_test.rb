@@ -4,6 +4,7 @@ require 'minitest/autorun'
 require 'fileutils'
 require 'open3'
 require 'socket'
+require 'tempfile'
 require 'tmpdir'
 
 # bin/check's Redis guard must look where the suite will connect: REDIS_URL,
@@ -263,7 +264,9 @@ class BinCheckRedisUrlTest < Minitest::Test
     end
   end
 
-  def run_isolated_check(mode, coverage: nil, suite_exit: 0)
+  # The lanes go side by side or one after another by the machine's core count, so the
+  # tests that care pin it: `cores` answers for getconf.
+  def run_isolated_check(mode, coverage: nil, cores: 8, env: {})
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, 'bin'))
       FileUtils.mkdir_p(File.join(dir, 'frontend'))
@@ -274,17 +277,24 @@ class BinCheckRedisUrlTest < Minitest::Test
       server = TCPServer.new('127.0.0.1', 0)
       env = check_env(File.join(dir, 'bin'), "redis://127.0.0.1:#{server.addr[1]}/3").merge(
         'COVERAGE' => coverage, 'CHECK_ROOT' => dir, 'CHECK_LOG' => File.join(dir, 'commands.log'),
-        'SUITE_EXIT' => suite_exit.to_s,
+        'CORES' => cores.to_s, 'NCPU' => nil, 'WURK_TEST_DB_OFFSET' => nil, 'CHECK_SERIAL' => nil,
+        'PARALLEL_PROCESSOR_COUNT' => nil, 'VITEST_MAX_WORKERS' => nil,
         'SKIP_LINT' => nil, 'SKIP_FRONTEND' => nil, 'SKIP_PARITY' => nil
-      )
+      ).merge(env)
+      FileUtils.mkdir_p(File.join(dir, 'tasks'))
+      File.write(File.join(dir, 'tasks/changed_checks.rb'), env['PLANNER'].to_s)
       out, err, status = Open3.capture3(env, File.join(dir, 'bin/check'), *Array(mode))
-      [out, err, status, File.readlines(env.fetch('CHECK_LOG'), chomp: true)]
+      yield env.fetch('CHECK_LOG') if block_given?
+      [out, err, status, File.exist?(env['CHECK_LOG']) ? File.readlines(env['CHECK_LOG'], chomp: true) : []]
     ensure
       server&.close
     end
   end
 
   def write_isolated_stubs(dir)
+    getconf = File.join(dir, 'bin', 'getconf')
+    File.write(getconf, "#!/usr/bin/env bash\necho \"$CORES\"\n")
+    File.chmod(0o755, getconf)
     %w[bundle bun python3].each do |command|
       stub = File.join(dir, 'bin', command)
       File.write(stub, <<~'BASH')
@@ -292,8 +302,22 @@ class BinCheckRedisUrlTest < Minitest::Test
         stale=absent
         [ ! -e "$CHECK_ROOT/coverage/stale" ] || stale=present
         printf '%s|%s|%s\n' "${0##*/} $*" "${COVERAGE-unset}" "$stale" >> "$CHECK_LOG"
-        if [ "${0##*/} $*" = 'bundle exec rake test' ] && [ "${COVERAGE-unset}" = 1 ]; then
-          exit "$SUITE_EXIT"
+        printf '%s|%s|%s\n' "${0##*/} $*" "${NCPU-unset}" "${WURK_TEST_DB_OFFSET-unset}" >> "$CHECK_LOG.workers"
+        if [ "${0##*/} $*" = "${MEET-}" ]; then
+          touch "$CHECK_ROOT/met"
+        elif [ "${0##*/} $*" = 'bundle exec rake test' ] && [ -n "${MEET-}" ]; then
+          for _ in $(seq 300); do [ -e "$CHECK_ROOT/met" ] && exit 0; sleep 0.1; done
+          exit 9
+        fi
+        if [ "${0##*/} $*" = "${FAILING-}" ]; then
+          echo "output of ${0##*/} $*"
+          exit 23
+        fi
+        if [ "${0##*/} $*" = "${KILLED-}" ]; then kill -KILL "$PPID"; fi
+        if [ "${0##*/} $*" = "${INTERRUPTS-}" ]; then
+          echo "$$" > "$PID_FILE"
+          kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+          exec sleep 300
         fi
         exit 0
       BASH
@@ -302,14 +326,14 @@ class BinCheckRedisUrlTest < Minitest::Test
   end
 
   def test_default_pr_and_full_require_fresh_suite_coverage_only
-    [nil, 'pr', 'full'].each do |mode|
-      out, err, status, commands = run_isolated_check(mode)
+    [nil, 'pr', 'full'].product([1, 8]).each do |mode, cores|
+      out, err, status, commands = run_isolated_check(mode, cores: cores)
 
       assert_equal 0, status.exitstatus, "#{mode.inspect}: #{out}\n#{err}"
       assert_includes commands, 'bundle exec rake test|1|absent'
       assert_includes commands, 'bundle exec rake test:parity|unset|absent'
-      assert_includes commands, 'bundle exec rubocop --parallel|unset|present'
-      assert_includes commands, 'bun run test|unset|present'
+      assert_includes commands, 'bundle exec rubocop --parallel|unset|absent'
+      assert_includes commands, 'bun run test|unset|absent'
       other_stages = commands.reject { |line| line.start_with?('bundle exec rake test|') }
 
       assert_equal ['unset'], other_stages.map { |line| line.split('|')[1] }.uniq, commands.inspect
@@ -318,13 +342,105 @@ class BinCheckRedisUrlTest < Minitest::Test
   end
 
   def test_coverage_enabled_suite_failure_fails_the_gate
-    out, err, status, commands = run_isolated_check('pr', suite_exit: 23)
+    [1, 8].each do |cores|
+      out, err, status, commands = run_isolated_check('pr', cores: cores, env: { 'FAILING' => 'bundle exec rake test' })
+
+      assert_equal 1, status.exitstatus, "#{out}\n#{err}"
+      assert_includes commands, 'bundle exec rake test|1|absent'
+      assert_includes out, '✗ test suite (unit + integration + engine)'
+      assert_includes out, 'output of bundle exec rake test'
+      assert_includes err, 'bin/check ✗ failed: test suite (unit + integration + engine)'
+      assert_includes commands, 'bundle exec rake test:parity|unset|absent'
+    end
+  end
+
+  # The suite's stub waits for parity's, which only comes if the two overlap.
+  def test_lanes_overlap_where_there_are_cores_and_not_where_there_are_not
+    meet = { 'MEET' => 'bundle exec rake test:parity' }
+    out, err, status, = run_isolated_check('pr', cores: 4, env: meet)
+
+    assert_equal 0, status.exitstatus, "#{out}\n#{err}"
+
+    [[3, {}], [8, { 'CHECK_SERIAL' => '1' }], [8, { 'NCPU' => '7' }], [16, { 'NCPU' => '14' }]].each do |cores, env|
+      out, err, _status, commands = run_isolated_check('pr', cores: cores, env: env)
+      order = commands.map { |line| line.split('|').first }
+
+      refute_includes out, 'lanes on', "#{cores} cores, #{env}: #{err}"
+      assert_operator order.index('bundle exec rake test'), :<, order.index('bundle exec rake test:parity')
+    end
+  end
+
+  # Two test runs at once must not share a logical DB, and neither may reach DB 15 and up.
+  def test_parity_beside_the_suite_takes_the_database_after_the_suites_own
+    { {} => '1|4', { 'NCPU' => '2', 'WURK_TEST_DB_OFFSET' => '5' } => '1|7' }.each do |env, expected|
+      workers = nil
+      out, err, status, = run_isolated_check('pr', env: env) do |log|
+        workers = File.readlines("#{log}.workers", chomp: true)
+      end
+
+      assert_equal 0, status.exitstatus, "#{out}\n#{err}"
+      assert_includes workers, "bundle exec rake test:parity|#{expected}"
+    end
+  end
+
+  def test_a_lane_that_dies_without_a_verdict_is_a_failure
+    out, err, status, = run_isolated_check('pr', env: { 'KILLED' => 'bundle exec rake test:parity' })
 
     assert_equal 1, status.exitstatus, "#{out}\n#{err}"
-    assert_includes commands, 'bundle exec rake test|1|absent'
-    assert_includes out, '✗ test suite (unit + integration + engine)'
-    assert_includes err, 'bin/check ✗ failed: test suite (unit + integration + engine)'
-    assert_includes commands, 'bundle exec rake test:parity|unset|absent'
+    assert_includes err, 'parity_lane died'
+  end
+
+  # An abandoned suite keeps forking swarms and holding its Redis DBs.
+  def test_an_interrupted_run_takes_its_lanes_with_it
+    Tempfile.create('stage-pid') do |file|
+      env = { 'INTERRUPTS' => 'bundle exec rake test', 'PID_FILE' => file.path }
+      out, err, status, = run_isolated_check('pr', env: env)
+
+      assert_equal 130, status.exitstatus, "#{out}\n#{err}"
+      stage = Integer(File.read(file.path))
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+      sleep 0.05 while alive?(stage) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+      refute alive?(stage), 'the suite outlived the bin/check that started it'
+    end
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
+  end
+
+  # The real planner is tested in changed_checks_test.rb; here, that its lines are run.
+  def test_changed_runs_what_the_planner_names_and_says_it_is_not_the_gate
+    planner = <<~RUBY
+      puts "rubocop\\tlib/a b.rb\\tlib/c.rb", "tests\\ttest/unit/a_test.rb\\ttest/unit/c_test.rb", 'guards', 'parity', 'frontend'
+    RUBY
+    out, err, status, commands = run_isolated_check('changed', env: { 'PLANNER' => planner })
+    names = commands.map { |line| line.split('|').first }
+
+    assert_equal 0, status.exitstatus, "#{out}\n#{err}"
+    assert_includes names, 'bundle exec rubocop --force-exclusion lib/a b.rb lib/c.rb'
+    assert_includes names, 'bundle exec rake test TEST=test/unit/a_test.rb,test/unit/c_test.rb'
+    assert_includes names, 'bundle exec rake test:guards'
+    assert_includes names, 'bundle exec rake test:parity'
+    assert_includes names, 'bun run test'
+    refute_includes names, 'bundle exec rake test'
+    assert_includes out, 'The gate is bin/check'
+  end
+
+  def test_changed_that_cannot_tell_what_changed_is_the_environments_fault
+    _out, err, status, = run_isolated_check('changed', env: { 'PLANNER' => 'abort "no main"' })
+
+    assert_equal 75, status.exitstatus, err
+  end
+
+  def test_an_unknown_mode_is_a_usage_error
+    out, err, status = Open3.capture3(CHECK, 'quick')
+
+    assert_equal 64, status.exitstatus, "#{out}\n#{err}"
+    assert_includes err, 'fast | changed | pr | full'
   end
 
   def test_fast_coverage_remains_opt_in

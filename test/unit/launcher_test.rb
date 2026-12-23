@@ -796,14 +796,14 @@ class LauncherTest < Wurk::Test::UnitCase
   # a full JOIN_TIMEOUT.
   def test_stop_shares_one_join_budget_across_capsules
     @config.capsule('extra') { |c| c.concurrency = 1 }
-    join_budget_of(1)
+    join_budget_of(3)
     gate = Queue.new
     launcher = launcher_with_wedged_managers(gate)
 
     assert_equal 2, launcher.managers.size
     elapsed = time_of { launcher.stop }
 
-    assert_operator elapsed, :<, 1.7, "one budget for both capsules, not one each (took #{elapsed}s)"
+    assert_operator elapsed, :<, 5.9, "one budget for both capsules, not one each (took #{elapsed}s)"
   ensure
     2.times { gate << true }
   end

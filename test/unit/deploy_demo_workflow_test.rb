@@ -153,8 +153,8 @@ class DeployDemoWorkflowTest < Minitest::Test
 
     assert_match(%r{curl [^\n]*https://wurk\.demo\.developerz\.ai/demo/build}, run,
                  'the probe must read the served commit from /demo/build')
-    assert_match(/\["sha"\]/, run, 'the probe must read the `sha` field of /demo/build')
-    refute_match(%r{curl [^\n]*api/meta|\["version"\]}, run, 'the probe must not fall back to the gem version')
+    assert_match(/jq -r '\.sha\b/, run, 'the probe must read the `sha` field of /demo/build')
+    refute_match(%r{curl [^\n]*api/meta|\.version\b}, run, 'the probe must not fall back to the gem version')
     assert_equal '${{ steps.built.outputs.sha }}', step.dig('env', 'EXPECTED_SHA'),
                  'the probe must compare against the commit this run built'
   end
@@ -259,12 +259,15 @@ class DeployDemoWorkflowTest < Minitest::Test
   # probe RETRY — not abort the step, which would fail the run on a
   # transient blip and record no failure status.
   def test_a_non_json_body_does_not_abort_the_probe
-    run = probe_step.fetch('run')
+    parse = probe_step.fetch('run').lines.map(&:strip).find { |line| line.start_with?('seen=') }
+    { '' => '', '<html>rolling</html>' => '', '[]' => '', '"text"' => '', '{"sha":null}' => '', '{"other":1}' => '',
+      '{"sha":"abc123"}' => 'abc123' }.each do |body, seen|
+      script = "#{parse}\nprintf %s \"$seen\""
+      out, err, status = Open3.capture3({ 'body' => body }, 'bash', '-euo', 'pipefail', '-c', script)
 
-    assert_match(/rescue StandardError/, run,
-                 'the parse must tolerate a body that is not JSON')
-    assert_match(/\| *true\)/, run,
-                 'the parse must not abort the step on a parse error')
+      assert_predicate status, :success?, "#{body.inspect}: #{err}"
+      assert_equal seen, out, body.inspect
+    end
   end
 
   # --- the two exits of the probe ------------------------------------------

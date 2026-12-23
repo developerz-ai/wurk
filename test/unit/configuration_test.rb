@@ -58,17 +58,6 @@ class ConfigurationTest < Wurk::Test::UnitCase
     end
   end
 
-  # deep_dup_defaults' Hash branch (configuration.rb:367) dups each inner value
-  # only `if inner.respond_to?(:dup)`. The else side is unreachable: it runs
-  # solely against the frozen DEFAULTS constant, whose only Hash value is
-  # :lifecycle_events (all-Array values, every one of which responds to :dup),
-  # and in Ruby >= 3.2 every object responds to :dup anyway. There is no public
-  # seam to inject a non-dup-able inner value, so the branch can't be exercised
-  # without modifying lib/. Documented here instead of asserting it.
-  def test_deep_dup_defaults_else_branch_is_unreachable
-    skip 'configuration.rb:367 else is dead code: DEFAULTS has no non-dup-able Hash value'
-  end
-
   def test_init_preserves_supplied_error_handlers
     custom = ->(_ex, _ctx, _cfg) {}
     config = Wurk::Configuration.new(error_handlers: [custom])

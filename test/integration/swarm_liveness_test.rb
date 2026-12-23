@@ -5,14 +5,23 @@ require_relative '../test_helper'
 # Real forks, real Redis, real signals: the supervisor replaces a child whose
 # heartbeat stopped moving while its pid stayed alive. NEVER mock Redis here.
 #
-# Each case runs at the smallest timeout Liveness accepts (MIN_TIMEOUT, two
-# beat intervals), so it takes roughly that long plus a check interval.
+# The beat runs ten times faster than production's, so a case takes about ten seconds.
+# The timeout stays ten beats, not the two Liveness insists on: a child that a loaded
+# box stops for a few seconds must not read as dead.
 class SwarmLivenessIntegrationTest < Wurk::Test::UnitCase
   parallelize_me!
 
   SHUTDOWN_TIMEOUT = 1
-  TIMEOUT = Wurk::Swarm::Liveness::MIN_TIMEOUT
+  BEAT = 1
+  TIMEOUT = 10 * BEAT
   POLL_INTERVAL = 0.2
+
+  # Children fork inside #run, so parent and child agree on the pace.
+  def run
+    Wurk::Test.with_constants(Wurk::Launcher, BEAT_PAUSE: BEAT) do
+      Wurk::Test.with_constants(Wurk::Swarm::Liveness, MIN_TIMEOUT: 2 * BEAT, CHECK_INTERVAL: BEAT) { super }
+    end
+  end
 
   # Runs inside the swarm child: kills that child's heartbeat thread and leaves
   # everything else (fetch, signal dispatch) running — a process that is alive

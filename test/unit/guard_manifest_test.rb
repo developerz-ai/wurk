@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'open3'
 require 'tmpdir'
 require 'yaml'
 require_relative '../../tasks/release_helpers'
@@ -46,7 +47,8 @@ class GuardManifestTest < Minitest::Test
   # reads no checked-in doc, so a docs-only PR cannot break it.
   EXEMPT = {
     'test/engine/api_mutations_test.rb' => 'needs the dummy app',
-    'test/unit/release_helpers_test.rb' => 'writes its docs in a tmpdir'
+    'test/unit/release_helpers_test.rb' => 'writes its docs in a tmpdir',
+    'test/unit/changed_checks_test.rb' => 'names paths and opens none of them'
   }.freeze
 
   def test_a_listed_file_that_does_not_exist_is_an_error_not_a_smaller_guard
@@ -61,28 +63,39 @@ class GuardManifestTest < Minitest::Test
     end
   end
 
-  # What separates a docs-only change from a code one is the gap between the two filters.
-  def test_the_only_paths_treated_as_docs_are_docs
-    assert_equal %w[*.md .claude/** .dz/** .github/*.md docs/**], (filters.fetch('ruby') - filters.fetch('code')).sort
-    assert_empty filters.fetch('code') - filters.fetch('ruby'), 'the code filter must stay inside `ruby`'
+  # The paths that only the guards read. A PR of nothing else runs them and not the suite.
+  DOCS = %w[*.md .claude/** .devin/** .dz/** .editorconfig .github/*.md .github/ISSUE_TEMPLATE/** .github/dependabot.yml
+            .yardopts LICENSE clients/** docs/** examples/**].freeze
+
+  # Every tracked file is code or docs, one of the two, and never neither. PR #952 changed
+  # only .mcp.json, which no filter named: it skipped the required checks and merged green
+  # with a host the public-tree guard rejects on main.
+  def test_every_tracked_file_is_code_or_docs
+    out, status = Open3.capture2('git', 'ls-files', '-z', chdir: ROOT)
+
+    assert_predicate status, :success?
+    files = out.split("\0")
+    code, docs = [filters.fetch('code'), DOCS].map do |globs|
+      globs = globs.map { |glob| glob.sub(%r{/\*\*\z}, '/**/*') }
+      files.select { |path| globs.any? { |glob| File.fnmatch?(glob, path, MATCH) } }
+    end
+
+    assert_empty files - code - docs,
+                 'add these to the `code` filter in test.yml, or to DOCS here if only guards read them'
+    assert_empty code & docs, 'these are both, and `code` wins: narrow one of the lists'
   end
 
-  # PR #952 changed only .mcp.json. Neither detect filter named it, so the PR skipped the
-  # required checks and merged green with a host the public-tree guard rejects on main.
-  # .mcp.json is not tracked today; it stays listed so re-adding it cannot skip the checks.
-  ROOT_AGENT_CONFIG = %w[.coderabbit.yml .mcp.json .ui-debugger-mcp.json].freeze
+  # What picomatch does in the paths-filter action: `**` crosses directories, `*` does not,
+  # and both see dotfiles. Ruby's trailing `**` does not cross, hence the rewrite above.
+  MATCH = File::FNM_PATHNAME | File::FNM_DOTMATCH
 
-  def test_root_agent_config_cannot_skip_the_required_checks
-    ROOT_AGENT_CONFIG.each do |path|
-      %w[ruby code].each do |name|
-        assert_includes filters.fetch(name), path,
-                        "#{path} must be in the `#{name}` detect filter or a change to it can merge unchecked"
-      end
-    end
+  # Not tracked today; listed so that adding one back cannot skip the suite.
+  def test_untracked_agent_config_would_count_as_code
+    assert_empty %w[.mcp.json .ui-debugger-mcp.json] - filters.fetch('code')
   end
 
   # The required check must carry a verdict on a docs-only PR, or a guard failure there
-  # could merge.
+  # could merge. Together the two switches leave no PR with neither.
   def test_the_required_job_runs_the_guards_on_a_docs_only_change
     test_job = workflow.dig('jobs', 'test')
     step = test_job.fetch('steps').find { |candidate| candidate['name'].to_s.start_with?('guard manifest') }
@@ -90,6 +103,8 @@ class GuardManifestTest < Minitest::Test
     assert_equal "env.GUARDS_ONLY == 'true'", step.fetch('if')
     assert_includes step.fetch('run'), 'rake test:guards'
     refute_includes Array(test_job['needs']), 'guards', 'the required job must not depend on a job that can fail first'
+    assert_includes test_job.dig('env', 'RUN'), "needs.detect.outputs.code == 'true'"
+    assert_includes test_job.dig('env', 'GUARDS_ONLY'), "needs.detect.outputs.code != 'true'"
   end
 
   # A shared group replaces a queued run whatever cancel-in-progress says, which left
@@ -110,7 +125,7 @@ class GuardManifestTest < Minitest::Test
     suite_step = 'rake test (with coverage gate)'
 
     assert_includes dup_step.fetch('run'), suite_step
-    assert(workflow.dig('jobs', 'test', 'steps').any? { |step| step['name'] == suite_step })
+    assert(workflow.dig('jobs', 'test-shards', 'steps').any? { |step| step['name'] == suite_step })
   end
 
   # A skipped check satisfies the ruleset, so a failed `detect` must not skip anything.
@@ -121,16 +136,41 @@ class GuardManifestTest < Minitest::Test
 
       refute_empty gated
       gated.each do |job_name, job|
-        assert_equal '${{ !cancelled() }}', job['if'], "#{name}/#{job_name}"
+        assert_includes ['${{ !cancelled() }}', '${{ always() }}'], job['if'], "#{name}/#{job_name}"
         assert_includes job.dig('env', 'RUN'), "needs.detect.result != 'success' ||", "#{name}/#{job_name}"
       end
     end
   end
 
-  def test_the_compat_legs_wait_for_the_guards
-    compat = workflow.dig('jobs', 'compat')
+  # What gives the verdict on sharded jobs, by the name the ruleset requires.
+  VERDICTS = { 'test' => ['test-shards', 'test + coverage (latest ruby/rails)'],
+               'compat-floor' => ['compat-floor-shards', 'compat (ruby 3.2.11, rails 8.1, redis)'] }.freeze
 
-    assert_includes compat.fetch('needs'), 'guards'
-    assert_includes compat.dig('env', 'RUN'), "needs.guards.result == 'success'"
+  # Green only if every shard is. The job runs whatever became of them, since a required
+  # job that is itself skipped counts as passing, and its first step has no condition.
+  def test_a_required_check_over_shards_fails_unless_every_shard_succeeded
+    VERDICTS.each do |job_name, (shards, check)|
+      job = workflow.dig('jobs', job_name)
+      first = job.fetch('steps').first
+
+      assert_equal [check, '${{ always() }}'], job.values_at('name', 'if')
+      assert_includes Array(job.fetch('needs')), shards
+      assert_equal "${{ needs.#{shards}.result }}", job.dig('env', 'SHARDS')
+      refute first.key?('if'), job_name
+      green = ['success', 'failure', 'cancelled', 'skipped', ''].select { |result| verdict(first, result) }
+
+      assert_equal ['success'], green, "#{job_name}: an empty result is a job that never was"
+    end
   end
+
+  # Nothing may stand between a green PR and its verdict but the work itself.
+  def test_nothing_waits_for_the_guards
+    waiting = workflow.fetch('jobs').select { |_, job| Array(job['needs']).include?('guards') }
+
+    assert_empty waiting.keys
+  end
+
+  private
+
+  def verdict(step, result) = system({ 'SHARDS' => result }, 'bash', '-c', step.fetch('run'), out: File::NULL)
 end

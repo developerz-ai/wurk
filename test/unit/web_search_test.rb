@@ -311,15 +311,6 @@ class WebSearchTest < Wurk::Test::UnitCase
     )
   end
 
-  # Line 100 `else` (sorted_set_for returning nil) is unreachable through
-  # the public API: `each_hit` only routes non-'queues' kinds to
-  # search_sorted_set, and @kinds is filtered to KINDS in the constructor,
-  # so `kind` is always one of retry/scheduled/dead. No way to drive nil
-  # without reaching into private internals.
-  def test_sorted_set_for_else_unreachable
-    skip 'sorted_set_for else is unreachable: kinds are filtered to KINDS'
-  end
-
   private
 
   # Delegating pool that counts checkouts (one per `Wurk.redis` block) and

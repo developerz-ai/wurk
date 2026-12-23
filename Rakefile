@@ -4,6 +4,7 @@ require 'bundler/gem_tasks'
 require 'rake/testtask'
 require_relative 'lib/wurk/version'
 require_relative 'tasks/release_helpers'
+require_relative 'test/support/test_shards'
 
 GEM_ROOT = File.expand_path(__dir__)
 DEMO_DIR = File.join(GEM_ROOT, 'demo')
@@ -41,11 +42,8 @@ end
 Rake::TestTask.new(:test) do |t|
   t.libs << 'test'
   t.libs << 'lib'
-  t.test_files = FileList[
-    'test/unit/**/*_test.rb',
-    'test/integration/**/*_test.rb',
-    'test/engine/**/*_test.rb'
-  ]
+  # Everything, or one CI runner's share of it: WURK_TEST_SHARD=2/3.
+  t.test_files = Wurk::Test::TestShards.pick(Wurk::Test::TestShards.all)
   t.verbose = false
   t.warning = false
 end
@@ -96,6 +94,11 @@ namespace :test do
   task :coverage do
     ENV['COVERAGE'] = '1'
     Rake::Task['test'].invoke
+  end
+
+  desc 'The same gate over a suite that ran in parts (WURK_COVERAGE_PART): merges coverage/parts/*'
+  task :coverage_gate do
+    ruby 'test/support/coverage_gate.rb'
   end
 end
 

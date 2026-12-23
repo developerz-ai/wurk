@@ -33,7 +33,7 @@ end
 class MaxmemoryDrainTest < Wurk::Test::UnitCase
   def setup
     super
-    skip 'needs a redis-server binary' unless system('command -v redis-server > /dev/null 2>&1')
+    require_redis_server!
 
     @dir = Dir.mktmpdir('wurk-oom')
     @port = free_port

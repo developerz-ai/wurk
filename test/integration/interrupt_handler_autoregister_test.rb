@@ -104,16 +104,22 @@ class InterruptHandlerAutoregisterTest < Wurk::Test::UnitCase
     begin
       assert wait_for_fetch,
              'swarm child never fetched the job — fork/boot/BLMOVE timed out (boot clock, not interrupt wiring)'
-      assert wait_for_key(@done_key),
+      assert wait_for_key(@done_key) { refute_retry_scheduled },
              'job never completed — interrupt should re-push to the queue head and resume'
-      assert_equal 0, @observer.call('ZCARD', 'retry').to_i,
-                   'interruption must exit via JobRetry::Skip, not schedule a retry'
+      refute_retry_scheduled
     ensure
       stop_supervisor(parent_pid)
     end
   end
 
   private
+
+  # Looked at on every poll: a retry leaves the set again when it is promoted, so a look
+  # at the end sees nothing, and the job has completed by the wrong road.
+  def refute_retry_scheduled
+    assert_equal 0, @observer.call('ZCARD', 'retry').to_i,
+                 'interruption must exit via JobRetry::Skip, not schedule a retry'
+  end
 
   def push_job
     config = build_config
@@ -142,7 +148,11 @@ class InterruptHandlerAutoregisterTest < Wurk::Test::UnitCase
     ::Process.fork do
       $stdout.reopen(IO::NULL)
       $stderr.reopen(IO::NULL)
-      config = build_config
+      # The process-wide configuration, because the chain the gem registers itself on is
+      # what is under test. A bare Configuration.new has no server middleware.
+      config = Wurk.configuration
+      config.redis = { url: Wurk::Test.redis_url }
+      config[:timeout] = SHUTDOWN_TIMEOUT
       topology = Wurk::Topology.flat(count: count, queues: [@queue_name], concurrency: 1)
       swarm = Wurk::Swarm.new(topology: topology, config: config, shutdown_timeout: SHUTDOWN_TIMEOUT)
       swarm.boot(install_signals: true)
@@ -156,6 +166,7 @@ class InterruptHandlerAutoregisterTest < Wurk::Test::UnitCase
     while monotonic_now < deadline
       return true if @observer.call('GET', key)
 
+      yield
       sleep POLL_INTERVAL
     end
     false

@@ -17,6 +17,9 @@ module Wurk
   module Test
     class EngineCase < ::ActionDispatch::IntegrationTest
       include ::Rack::Test::Methods
+      # Wipes the worker's DB after every test, as for UnitCase. Without it a key an engine
+      # test left behind (`stat:deaths`) failed whichever class the worker ran next.
+      include RedisNamespace
 
       def app
         ::Rails.application

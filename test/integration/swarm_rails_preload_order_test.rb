@@ -16,18 +16,37 @@ require 'tmpdir'
 #   - a gem needs Rails loaded at require time, which is what the normal
 #     application.rb order (framework, then Bundler.require) gives it.
 class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
+  include Wurk::Test::ProgressWait
+
   ROOT = File.expand_path('../..', __dir__)
   WURKSWARM = File.join(ROOT, 'exe', 'wurkswarm')
-  BOOT_TIMEOUT = 30
+
+  # A booting Rails app on a crowded box is slow, not stuck: the wait goes on while the
+  # swarm logs, or uses CPU at all, up to a limit no healthy boot comes near.
+  POLL_TIMEOUT = 30
+  POLL_INTERVAL = 0.05
+  BOOT_LIMIT = 300
+
+  # `bundle install` for the same two gems is seconds of every test, so one directory
+  # with the result is kept while this class runs, and each test starts from a copy.
+  def self.bundle_template(&)
+    @bundle_template ||= Dir.mktmpdir('wurk-preload-bundle').tap(&)
+  end
+
+  def self.run_suite(...)
+    super
+  ensure
+    FileUtils.rm_rf(@bundle_template) if @bundle_template
+    @bundle_template = nil
+  end
 
   def setup
     super
+    template = self.class.bundle_template { |dir| prepare_bundle(dir) }
     @dir = Dir.mktmpdir('wurk-preload-order')
+    FileUtils.cp_r("#{template}/.", @dir)
     @events = File.join(@dir, 'events.log')
     File.write(@events, '')
-    write_gem('preload_me', 'module PreloadMe; def self.ready = true; end')
-    write_gem('needs_rails', 'NeedsRailsName = ActiveModel::Name')
-    write_gemfile
   end
 
   def teardown
@@ -122,10 +141,10 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
   DOT = ['-e', 'production', '-r', '.'].freeze
   ENVIRONMENT_RB = ['-e', 'production', '-r', 'config/environment.rb'].freeze
 
-  def bundle_env
+  def bundle_env(dir = @dir)
     path = Bundler.settings[:path]
-    { 'BUNDLE_GEMFILE' => File.join(@dir, 'Gemfile'), 'BUNDLE_PATH' => path && File.expand_path(path, ROOT),
-      'BUNDLE_APP_CONFIG' => File.join(@dir, '.bundle'), 'RUBYOPT' => nil, 'COVERAGE' => nil }
+    { 'BUNDLE_GEMFILE' => File.join(dir, 'Gemfile'), 'BUNDLE_PATH' => path && File.expand_path(path, ROOT),
+      'BUNDLE_APP_CONFIG' => File.join(dir, '.bundle'), 'RUBYOPT' => nil, 'COVERAGE' => nil }
   end
 
   def binstub_env
@@ -186,8 +205,7 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
     slow_retry = "sleep 30 if File.read(ENV.fetch('EVENTS')).scan('application.rb').size > 1\nPreloadMe.ready"
     write_app(before_class: slow_retry, gem_group: :preload)
     pid = spawn_swarm(LAUNCHES.fetch('bundle_exec').call(self) + DOT)
-    deadline = now + BOOT_TIMEOUT
-    sleep 0.01 until count('application.rb') == 2 || now > deadline
+    wait_while_booting(pid) { count('application.rb') == 2 }
     ::Process.kill('TERM', pid)
     _, status = Timeout.timeout(20) { ::Process.wait2(pid) }
 
@@ -196,8 +214,6 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
   end
 
   private
-
-  def now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
 
   def prepare_binstub
     output = IO.popen([bundle_env, 'bundle', 'binstubs', 'wurk', { chdir: @dir, err: %i[child out] }], &:read)
@@ -214,12 +230,16 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
   end
 
   def wait_for(event, pid)
-    deadline = now + BOOT_TIMEOUT
-    until count(event).positive?
+    arrived = wait_while_booting(pid) do
       flunk "swarm exited before #{event}:\n#{File.read(@log)}" if ::Process.wait(pid, ::Process::WNOHANG)
-      flunk "no #{event} in time:\n#{File.read(@log)}" if now > deadline
-      sleep 0.05
+      count(event).positive?
     end
+    flunk "no #{event}, and the swarm stopped moving:\n#{File.read(@log)}" unless arrived
+  end
+
+  def wait_while_booting(pid, &)
+    moving = -> { [File.size(@events), File.size(@log), cpu_ticks(pid)] }
+    wait_while_progressing(progress: moving, limit: BOOT_LIMIT, &)
   end
 
   def enqueue_job
@@ -233,8 +253,14 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
 
   def pids_seen = File.readlines(@events, chomp: true).filter_map { |line| line[/\Apid=(\d+)/, 1]&.to_i }
 
-  def write_gem(name, body)
-    dir = File.join(@dir, 'gems', name)
+  def prepare_bundle(dir)
+    write_gem(dir, 'preload_me', 'module PreloadMe; def self.ready = true; end')
+    write_gem(dir, 'needs_rails', 'NeedsRailsName = ActiveModel::Name')
+    write_gemfile(dir)
+  end
+
+  def write_gem(bundle_dir, name, body)
+    dir = File.join(bundle_dir, 'gems', name)
     FileUtils.mkdir_p(File.join(dir, 'lib'))
     File.write(File.join(dir, "#{name}.gemspec"), <<~RUBY)
       Gem::Specification.new do |s|
@@ -251,14 +277,14 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
     RUBY
   end
 
-  def write_gemfile
-    File.write(File.join(@dir, 'Gemfile'), <<~RUBY)
+  def write_gemfile(dir)
+    File.write(File.join(dir, 'Gemfile'), <<~RUBY)
       eval_gemfile #{File.join(ROOT, 'Gemfile').inspect}
       group(:preload) { gem 'preload_me', path: 'gems/preload_me' }
       group(:needs_rails) { gem 'needs_rails', path: 'gems/needs_rails' }
     RUBY
-    FileUtils.cp(File.join(ROOT, 'Gemfile.lock'), File.join(@dir, 'Gemfile.lock'))
-    install = [bundle_env, 'bundle', 'install', '--local', '--quiet', { chdir: @dir, err: %i[child out] }]
+    FileUtils.cp(File.join(ROOT, 'Gemfile.lock'), File.join(dir, 'Gemfile.lock'))
+    install = [bundle_env(dir), 'bundle', 'install', '--local', '--quiet', { chdir: dir, err: %i[child out] }]
     output = IO.popen(install, &:read)
 
     assert_predicate ::Process.last_status, :success?, output
@@ -309,16 +335,10 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
   def swarm_command = [RbConfig.ruby, '-rbundler/setup', WURKSWARM, '-r', @dir]
 
   def assert_boots(preload: 'preload')
-    log = File.join(@dir, 'swarm.log')
-    pid = @swarm_pid = ::Process.spawn(swarm_env(preload), *swarm_command, chdir: @dir, out: log, err: %i[child out],
+    @log = File.join(@dir, 'swarm.log')
+    pid = @swarm_pid = ::Process.spawn(swarm_env(preload), *swarm_command, chdir: @dir, out: @log, err: %i[child out],
                                                                            pgroup: true)
-    deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + BOOT_TIMEOUT
-    until count('startup').positive?
-      exited = ::Process.wait(pid, ::Process::WNOHANG)
-      flunk "swarm exited:\n#{File.read(log)}" if exited
-      flunk "swarm never started:\n#{File.read(log)}" if ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) > deadline
-      Thread.pass
-    end
+    wait_for('startup', pid)
     pid_stopped = stop(pid)
 
     assert pid_stopped, 'swarm did not drain on TERM'

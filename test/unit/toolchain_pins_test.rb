@@ -281,10 +281,10 @@ class ToolchainPinsTest < Minitest::Test
   end
 
   # The patterns that decide whether a pull request runs this suite at all.
-  def ruby_filter_patterns
+  def suite_filter_patterns
     detect = YAML.load_file(File.join(ROOT, '.github', 'workflows', 'test.yml')).dig('jobs', 'detect', 'steps')
     filters = detect.find { |step| step['id'] == 'filter' }.dig('with', 'filters')
-    YAML.safe_load(filters).fetch('ruby')
+    YAML.safe_load(filters).fetch('code')
   end
 
   # Every file a pin — or the declared node floor — is read from,
@@ -295,16 +295,18 @@ class ToolchainPinsTest < Minitest::Test
     (%w[Dockerfile mise.toml docs/deployment.md frontend/package.json] + workflows).uniq
   end
 
-  # The agreement checks above only gate a PR that runs them. A pin site
-  # missing from test.yml's `ruby` paths-filter lets a PR that moves that one
-  # pin (dependabot's docker bump edits only the Dockerfile) skip the suite and
-  # report green with the pins disagreeing.
+  # The agreement checks above only gate a PR that runs them. test/guards.txt lists this
+  # file, so any PR does; a pin site outside docs/ also has to count as code in test.yml's
+  # paths-filter, because moving that pin changes what every other job runs on.
   def test_a_change_to_any_pin_site_runs_this_suite
-    patterns = ruby_filter_patterns
-    unwatched = pin_sites.reject { |path| patterns.any? { |glob| File.fnmatch?(glob, path, File::FNM_PATHNAME) } }
+    patterns = suite_filter_patterns
+    unwatched = (pin_sites - ['docs/deployment.md']).reject do |path|
+      patterns.any? { |glob| File.fnmatch?(glob, path, File::FNM_PATHNAME) }
+    end
 
-    assert_empty unwatched, "test.yml's `ruby` paths-filter must list every pin site; a PR touching only " \
-                            "#{unwatched.join(', ')} would skip the test that checks the pins agree"
+    assert_empty unwatched, "test.yml's `code` paths-filter must list every pin site outside docs/; a PR touching " \
+                            "only #{unwatched.join(', ')} would not run the suite"
+    assert_includes File.readlines(File.join(ROOT, 'test/guards.txt'), chomp: true), 'test/unit/toolchain_pins_test.rb'
   end
 
   private

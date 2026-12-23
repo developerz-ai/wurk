@@ -231,15 +231,6 @@ class BatchStatusTest < Wurk::Test::UnitCase
     drainer&.join
   end
 
-  # The reload! else side (`raw.is_a?(Hash) ? raw : raw.each_slice(2).to_h`)
-  # only fires when HGETALL returns a flat array instead of a Hash — i.e.
-  # under RESP2. redis-client speaks RESP3 against Redis >= 7 here, so
-  # HGETALL always returns a Hash and the array branch is unreachable
-  # without mocking Redis (forbidden) or downgrading the wire protocol.
-  def test_reload_array_branch_unreachable_under_resp3
-    skip 'HGETALL returns a Hash under RESP3; array branch needs RESP2 (no Redis mocking allowed)'
-  end
-
   private
 
   def seed_batch(fields = {})
