@@ -187,7 +187,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
@@ -205,7 +205,7 @@ jobs:
       # `webidl.util.markAsUncloneable`, and all 17 vitest workers failed to
       # boot. Floor comes from jsdom's `engines.node`; mirrored in
       # frontend/package.json so a local `bun install` warns on a mismatch.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.RUN == 'true'
         with:
           node-version: "24"
@@ -310,7 +310,7 @@ jobs:
         if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true' || env.GUARDS_ONLY == 'true'
         with:
           ruby-version: "4.0"
@@ -382,7 +382,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -437,7 +437,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "3.2.11"
@@ -449,7 +449,7 @@ jobs:
           bun-version: "1.5.0"
       # Pinned alongside Bun for the same reason as the `test` job: vitest and
       # Vite's toolchain execute against Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.RUN == 'true'
         with:
           node-version: "24"
@@ -601,7 +601,7 @@ jobs:
       - name: resolve store port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.store.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: ${{ matrix.ruby }}
@@ -613,7 +613,7 @@ jobs:
           bun-version: "1.5.0"
       # Pinned alongside Bun for the same reason as the `test` job: vitest and
       # Vite's toolchain execute against Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.RUN == 'true'
         with:
           node-version: "24"
@@ -719,7 +719,7 @@ jobs:
       - name: resolve redis url
         if: env.RUN == 'true'
         run: echo "WURK_E2E_REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/3" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -756,7 +756,7 @@ jobs:
         if: env.RUN == 'true'
         with:
           bun-version: "1.5.0"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.RUN == 'true'
         with:
           node-version: "24"
@@ -807,7 +807,7 @@ jobs:
       - name: resolve redis url
         if: env.RUN == 'true'
         run: echo "WURK_E2E_REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/3" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -858,7 +858,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -905,7 +905,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -963,7 +963,7 @@ jobs:
       - name: resolve redis port
         if: env.RUN == 'true'
         run: echo "REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -1152,7 +1152,7 @@ jobs:
           persist-credentials: false
       - name: resolve store port
         run: echo "REDIS_URL=redis://localhost:${{ job.services.store.ports['6379'] }}/0" >> "$GITHUB_ENV"
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -1160,7 +1160,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: install redis-server binary
@@ -1203,7 +1203,7 @@ jobs:
         if: env.RUN == 'true'
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: env.RUN == 'true'
         with:
           ruby-version: "4.0"
@@ -1251,7 +1251,7 @@ jobs:
           bun-version: "1.5.0"
       # See the `test` job for why Node is pinned alongside Bun. This is the
       # job that actually runs vitest, so it is the one the pin exists for.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.RUN == 'true'
         with:
           node-version: "24"
