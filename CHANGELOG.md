@@ -4,6 +4,10 @@ All notable changes to Wurk are recorded here. Format: [Keep a Changelog](https:
 
 Each release's notes live in their own file under [`docs/changelog/`](docs/changelog/); this page is the index, newest first. Not released yet: [`docs/changelog/unreleased.md`](docs/changelog/unreleased.md) ([diff since the last release][Unreleased]). A pull request with a user-visible change adds its line there.
 
+## [1.26.0] - 2026-12-23
+
+Jobs that could be lost, stuck, run twice or miscounted are fixed across the client, scheduler, batches, limiters and shutdown, and the dashboard groups failures by error, spreads retries over time and shows whether a queue drains. [Release notes](docs/changelog/1.26.0.md).
+
 ## [1.25.2] - 2026-12-23
 
 Dashboard links work again when the dashboard is mounted under a path such as `/wurk`; in 1.25.0 and 1.25.1 they led to a 404 of the host app. [Release notes](docs/changelog/1.25.2.md).
@@ -220,7 +224,8 @@ Releases publish to RubyGems through GitHub Actions OIDC trusted publishing, and
 
 First public (pre-1.0) release. [Release notes](docs/changelog/0.0.1.md).
 
-[Unreleased]: https://github.com/developerz-ai/wurk/compare/v1.25.2...HEAD
+[Unreleased]: https://github.com/developerz-ai/wurk/compare/v1.26.0...HEAD
+[1.26.0]: https://github.com/developerz-ai/wurk/compare/v1.25.2...v1.26.0
 [1.25.2]: https://github.com/developerz-ai/wurk/compare/v1.25.1...v1.25.2
 [1.25.1]: https://github.com/developerz-ai/wurk/compare/v1.25.0...v1.25.1
 [1.25.0]: https://github.com/developerz-ai/wurk/compare/v1.24.0...v1.25.0
