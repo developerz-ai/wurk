@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'pathname'
 require_relative 'suite_weights'
 
 module Wurk
@@ -24,12 +25,22 @@ module Wurk
       def self.split(files, total)
         shares = Array.new(total) { [] }
         loads = Array.new(total, 0)
-        files.sort_by { |file| [-SuiteWeights.of(file), file] }.each do |file|
+        groups = files.sort.group_by { |file| base_of(file) }.values
+        groups.sort_by { |group| [-weight_of(group), group.first] }.each do |group|
           lightest = loads.index(loads.min)
-          shares[lightest] << file
-          loads[lightest] += SuiteWeights.of(file)
+          shares[lightest].concat(group)
+          loads[lightest] += weight_of(group)
         end
         shares.map(&:sort)
+      end
+
+      def self.weight_of(group) = group.sum { |file| SuiteWeights.of(file) }
+
+      # A test file that loads another one runs that one's tests too, so both belong to
+      # the same runner. This is the file at the end of the chain.
+      def self.base_of(file)
+        loaded = File.read(File.join(SuiteWeights::ROOT, file))[/^require_relative '(.*_test)'$/, 1]
+        loaded ? base_of(Pathname(file).dirname.join("#{loaded}.rb").cleanpath.to_s) : file
       end
 
       # A shard that ran nothing, or the wrong share, would look like a green one.

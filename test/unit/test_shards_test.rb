@@ -38,6 +38,21 @@ class TestShardsTest < Wurk::Test::UnitCase
     (1..8).each { |total| assert_equal SHARDS.all, SHARDS.split(SHARDS.all, total).flatten.sort }
   end
 
+  # Loading a test file runs its tests, so a pair on two shards would run them twice.
+  def test_a_file_that_loads_another_test_file_shares_its_shard
+    pairs = SHARDS.all.filter_map do |file|
+      loaded = File.read(File.join(WEIGHTS::ROOT, file))[/^require_relative '(.*_test)'$/, 1]
+      [file, File.expand_path("#{loaded}.rb", File.join('/', File.dirname(file))).delete_prefix('/')] if loaded
+    end
+
+    refute_empty pairs
+    (2..8).each do |total|
+      shards = SHARDS.split(SHARDS.all, total)
+
+      pairs.each { |pair| assert(shards.any? { |files| (pair - files).empty? }, "#{pair.inspect} split over #{total}") }
+    end
+  end
+
   def test_the_split_does_not_depend_on_the_order_of_the_list
     assert_equal SHARDS.split(SHARDS.all, 3), SHARDS.split(SHARDS.all.shuffle, 3)
   end
