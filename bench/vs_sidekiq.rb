@@ -319,7 +319,7 @@ def preamble(versions)
   puts "wurk #{versions[:wurk]} vs sidekiq #{versions[:sidekiq]} — ruby #{RUBY_VERSION} " \
        "(#{RUBY_PLATFORM}), #{cores} cores"
   puts "#{JOBS} jobs/run · #{PROCESSES} process(es) x #{CONCURRENCY} threads · " \
-       "#{RUNS} runs (median) · #{REDIS_URL}"
+       "#{RUNS} runs (median) · #{printable_redis_url(REDIS_URL)}"
   puts "shapes: #{SHAPES.join(', ')} (cpu=#{ENV.fetch('WURK_BENCH_VS_CPU_ITERS', '20000')} iters, " \
        "io=#{ENV.fetch('WURK_BENCH_VS_IO_SECONDS', '0.005')}s sleep)"
 end

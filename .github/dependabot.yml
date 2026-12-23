@@ -94,6 +94,12 @@ updates:
     open-pull-requests-limit: 3
     cooldown:
       default-days: 14
+    # The types follow the Node versions the client runs on (`engines`: 22 and later).
+    # Newer ones would let it use what those do not have.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
     groups:
       minor-and-patch:
         update-types:

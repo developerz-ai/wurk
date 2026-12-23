@@ -10,7 +10,7 @@
 -- leave the job where it was, and a refused counter only leaves it short.
 -- SET EX is INCR + EXPIRE in one write, so the counter never lacks its TTL.
 --
--- A kill sets the counter's expiry to the millisecond its caller drew, which is
+-- A kill sets the counter's expiry to the moment its caller drew, which is
 -- how that caller recognises its own kill after a lost reply. A `dead: false` job
 -- is discarded: no dead-set entry, so the counter is all a kill leaves behind and
 -- goes first. Refused (Redis at maxmemory), it leaves the job on the private list.

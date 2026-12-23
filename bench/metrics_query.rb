@@ -41,6 +41,8 @@ QUEUES  = Integer(ENV.fetch('WURK_BENCH_METRICS_QUEUES', '500'))
 # 1,440,000], flush [1, 400]. A9 slices top-jobs (peak memory, allocations);
 # Redis still hands back every class's fields.
 BUDGETS = {
+  # 30 trips for the closed buckets, a day each, and one for the last 80 minutes'
+  # (DashboardSeries::OPEN_SECONDS). A second call reads only that last one.
   'top-jobs 720h' => [31, 4320, 4320 * 200 * 3],
   'queue history 1m/24h, one queue' => [1, 1440, 1440 * 2],
   # The first trip is one EXPIRE: it finds a dead connection before any count is sent.

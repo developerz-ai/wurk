@@ -288,7 +288,7 @@ is the drop-in alias and is checked second (native wins).
 | `RUBY_DISABLE_WARMUP` | `CLI#run`, `#run_swarm` | `=1` skips `Process.warmup` |
 | `DYNO` | `Component#hostname`, `Logger`, `Fetcher::Reliable`, `Leader` | Heroku: used as the hostname in the process identity and switches the log formatter to the timestamp-less variant |
 | `WEB_CONCURRENCY` | `RailsBoot#puma_worker_count` | Read only to detect Puma cluster mode when Puma's parsed config is unavailable |
-| `TZ` | `Cron` | Only decides a log line: a process whose zone is not UTC says so when its periodic loops set none. Loops run on UTC either way ([timezones](periodic-jobs.md#timezones)) |
+| `TZ` | `Cron` | Only decides a log line: a process whose zone is not UTC says so when periodic loops set none. Those loops run on UTC whatever `TZ` says ([timezones](periodic-jobs.md#timezones)) |
 | `SECRET_KEY_BASE_DUMMY` | `RailsBoot#building?` | Presence marks a build/precompile step; the swarm never forks there |
 
 There is **no `WURK_CONCURRENCY`**. Threads per process are

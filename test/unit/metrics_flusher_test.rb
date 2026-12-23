@@ -82,6 +82,16 @@ class MetricsFlusherTest < Wurk::Test::UnitCase
     refute_predicate @acc, :empty?
   end
 
+  # Not a Redis error: every connection was in use.
+  def test_tick_survives_a_starved_pool_and_keeps_the_window
+    @acc.add(BrokenPool.new(ConnectionPool::TimeoutError), @klass, @at.to_i / 60, 1, true)
+
+    build_flusher.tick
+
+    assert_equal [['redis down', 'metrics-flush']], @reported
+    refute_predicate @acc, :empty?
+  end
+
   # K1: the flush thread itself outlives repeated Redis failures — the failed
   # window stays merged back and every tick tries again.
   def test_flush_thread_survives_a_redis_error
@@ -120,10 +130,8 @@ class MetricsFlusherTest < Wurk::Test::UnitCase
     assert_equal '1', processed
   end
 
-  class BrokenPool
-    def with(&)
-      raise RedisClient::CannotConnectError, 'redis down'
-    end
+  BrokenPool = Struct.new(:error) do
+    def with(&) = raise(error || RedisClient::CannotConnectError, 'redis down')
   end
 
   private

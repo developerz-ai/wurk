@@ -73,8 +73,10 @@ export function useJobSetList<E>(set: JobSetName, initialFilter = '') {
 
   // `?view=errors`: the set grouped by error instead of job by job.
   const byError = () => params.view === 'errors';
-  const setByError = (on: boolean) =>
-    on ? setParams({ view: 'errors', substr: undefined, group: undefined, page: undefined }) : setParams({ view: undefined });
+  const setByError = (on: boolean) => {
+    setFrom(0);
+    setParams(on ? { view: 'errors', substr: undefined, group: undefined, page: undefined } : { view: undefined });
+  };
 
   const filtered = () => filter() !== '' || group() !== '';
 

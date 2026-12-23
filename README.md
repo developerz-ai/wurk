@@ -207,7 +207,7 @@ Wurk is maintained by the [developerz.ai](https://developerz.ai) maintainer agen
 | an issue | Triaged. A bug report needs steps, expected, actual and version; the agent asks for what is missing and closes the issue after 60 days without an answer |
 | a pull request | Reviewed by CodeRabbit and the agent, and merged once the required checks are green and nothing is left open in the review. When the next move is yours, the agent pings you, then closes it after 60 days |
 | a change the project will not take: breaking the Sidekiq contract, a paid tier, an outside change to CI or release automation | Declined, with the rule quoted |
-| a security report or a license question | A human decides |
+| a security report, a license question or a breaking change to Wurk's own API | A human decides |
 
 Dependency updates go through the same checks and review. Every Monday the agent judges whether gem users would get something from a release; if so it opens the version bump, and merging that publishes the gem ([RELEASE.md](https://github.com/developerz-ai/wurk/blob/main/RELEASE.md)). The policy it runs on is committed: [`.dz/maintainer/maintainer.yml`](https://github.com/developerz-ai/wurk/blob/main/.dz/maintainer/maintainer.yml).
 

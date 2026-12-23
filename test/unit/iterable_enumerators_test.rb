@@ -16,6 +16,8 @@ class IterableEnumeratorsTest < Wurk::Test::UnitCase
   Record = Struct.new(:id)
 
   class FakeRelation
+    def all = self
+
     def initialize(ids)
       @ids = ids
     end

@@ -204,6 +204,14 @@ require_bun() {
     echo "bin/check: note — local bun $bun_local, CI pins $bun_ci_pin (.github/workflows/test.yml)." >&2
   fi
 }
+# The TypeScript client's tests run on both runtimes.
+require_node() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "bin/check: no node on PATH — clients/typescript is tested on node too." >&2
+    echo "  the version CI runs is in mise.toml" >&2
+    exit 75
+  fi
+}
 case "$MODE" in
   pr|full) if [ -z "${SKIP_FRONTEND:-}" ]; then require_bun; fi ;;
 esac
@@ -299,6 +307,7 @@ changed_stages() {
     return
   fi
   if grep -qE '^(frontend|typescript)' <<< "$plan"; then require_bun; fi
+  if grep -q '^typescript' <<< "$plan"; then require_node; fi
   stage "ledger anchors" bundle exec bin/repin-anchors --check
   while IFS= read -r line; do
     IFS=$'\t' read -r -a files <<< "$line"

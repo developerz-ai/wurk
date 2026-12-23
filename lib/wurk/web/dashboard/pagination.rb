@@ -43,6 +43,7 @@ module Wurk
 
       def substr(params)
         text = params[:substr].to_s
+        raise BadParam, 'substr is not valid UTF-8' unless text.valid_encoding?
         return text if text.size <= MAX_SUBSTR
 
         raise BadParam, "substr is too long (max #{MAX_SUBSTR} characters)"

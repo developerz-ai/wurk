@@ -10,6 +10,14 @@ require_relative '../../bench/support'
 class BenchSupportTest < Wurk::Test::UnitCase
   parallelize_me!
 
+  # A slash belongs percent-encoded in a password, and this prints the URLs that failed.
+  def test_a_printed_url_carries_no_credentials
+    { 'redis://:s3cret@h:6379/12' => 'redis://h:6379/12', 'rediss://user:s3/c@ret@h/1' => 'rediss://h/1',
+      'redis://h:6379/12' => 'redis://h:6379/12' }.each do |url, printed|
+      assert_equal printed, printable_redis_url(url)
+    end
+  end
+
   def test_uses_the_per_bench_default_database
     with_env('REDIS_URL' => 'redis://localhost:6379/0', 'WURK_BENCH_DB' => nil) do
       assert_equal 'redis://localhost:6379/10', bench_redis_url('10')

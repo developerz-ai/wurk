@@ -28,9 +28,11 @@ module Wurk
       DEFAULT_LIMIT = 100
       MAX_LIMIT = 500
       KINDS = %w[queues retry scheduled dead].freeze
-      # A page is a round trip, and a miss reads the whole budget.
-      QUEUE_PAGE = ScanBudget::PAGE
-      ZSCAN_PAGE = ScanBudget::PAGE
+      # A page is a round trip, and a miss reads the whole budget. Smaller than the
+      # budget's own page: search reads every store in one request, and large jobs after
+      # thousands of small ones overshoot its bytes by up to a page.
+      QUEUE_PAGE = 200
+      ZSCAN_PAGE = 200
       # A queue LIST has no SCAN, so a keystroke must never full-walk a
       # multi-million-entry queue. Bound each queue's scan and the whole
       # request's scan; `truncated?` flips when we stop early so the API can
@@ -42,7 +44,7 @@ module Wurk
 
       def initialize(substring, kinds: KINDS, limit: DEFAULT_LIMIT)
         @substring = substring.to_s
-        @needle = @substring.downcase
+        @needle = @substring.scrub.downcase
         @kinds = (Array(kinds).map(&:to_s) & KINDS)
         @kinds = KINDS.dup if @kinds.empty?
         @limit = limit.to_i.clamp(1, MAX_LIMIT)
@@ -115,7 +117,7 @@ module Wurk
         while start < stop_at
           return @truncated = true if @budget.spent?
 
-          slice = queue_slice(key, start, @budget.page(stop_at - start))
+          slice = queue_slice(key, start, @budget.page([stop_at - start, QUEUE_PAGE].min))
           break if slice.empty?
 
           slice.each(&)
@@ -148,7 +150,8 @@ module Wurk
         seen = {}
         cursor = '0'
         loop do
-          cursor, page = Wurk.redis(idempotent: true) { |c| c.call('ZSCAN', set.name, cursor, 'COUNT', @budget.page) }
+          count = @budget.page(ZSCAN_PAGE)
+          cursor, page = Wurk.redis(idempotent: true) { |c| c.call('ZSCAN', set.name, cursor, 'COUNT', count) }
           emit_sorted_hits(kind, set, page, seen, &block)
           break if cursor == '0'
           next unless @budget.spent?
@@ -174,18 +177,20 @@ module Wurk
       end
 
       # The job the block builds from `payload`, when it is a hit. Of a job
-      # whose arguments the dashboard hides, only what it shows counts: finding
-      # one by a hidden value would confirm the guess, and a payload has copies
-      # of its arguments in other fields (`lock_args`, a digest, `cattr`).
+      # whose arguments the dashboard hides, only what it shows counts, the mask
+      # included: finding one by a hidden value would confirm the guess, and a
+      # payload has copies of its arguments in other fields (`lock_args`, a
+      # digest, `cattr`).
       def match(payload)
-        return unless holds?(payload)
+        held = holds?(payload)
+        return unless held || hides_args?(payload, payload.include?('"encrypt"'))
 
         record = yield
-        record if !hides_args?(payload, record) || shown?(record)
+        record if hides_args?(payload, record['encrypt']) ? shown?(record) : held
       end
 
-      def hides_args?(payload, record)
-        Redact.hook || record['encrypt'] || payload.include?(Encryption::ENVELOPE_MARKER)
+      def hides_args?(payload, encrypt)
+        Redact.hook || encrypt || payload.include?(Encryption::ENVELOPE_MARKER)
       end
 
       def shown?(record)

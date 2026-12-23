@@ -37,7 +37,7 @@ Infrastructure this basic should be free software. A Rails app shouldn't need a 
 What has made that hard is maintenance: someone has to be paid to do it. Sidekiq funds a decade of *human* maintenance through its paid tiers, which is an honest trade. Wurk makes a different one: it is maintained **by AI**. Every author's issues and pull requests, the team's own included, and dependency updates are handled end to end by the developerz.ai maintainer agent, which also judges each Monday whether a release is due. The implementation, parity suite, docs and benchmarks are written and kept current by AI agents working with the team, which designs the features. A fix, a doc update, or a version bump is no longer somebody's week, which is what makes it practical to:
 
 - ship the entire Pro + Enterprise surface with no tier, no flag gate, and no license check;
-- keep parity honest mechanically rather than by hand: an independently written oracle suite, pinned to a documented Sidekiq revision, plus the upstream suites of four ecosystem gems;
+- keep parity honest mechanically rather than by hand: an independently written oracle suite, pinned to a documented Sidekiq revision, plus the upstream suites of six ecosystem gems;
 - keep adding surface Sidekiq doesn't have;
 - publish the measured comparison against stock Sidekiq [as measured](../benchmarks.md), including the unflattering numbers. It is a published measurement, not a per-release CI run.
 
@@ -46,7 +46,7 @@ DHH makes the broader version of this argument in [Let the agents democratize op
 What makes it work in practice is that the agents run inside machinery built to check them:
 
 - The parity suite is a merge-blocking check.
-- The four gems' upstream suites run against Wurk on pushes to `main`, weekly, and on pull requests that change their harness. They report; they do not gate a merge.
+- The six gems' upstream suites run against Wurk on pushes to `main`, weekly, and on pull requests that change their harness. They report; they do not gate a merge.
 - The `rake bench` regression check flags deltas past a noise-adjusted threshold as an advisory comment on the pull request.
 - The release lane derives its own tag from `Wurk::VERSION`, so the two can't drift apart, and publishes the gem before it cuts the tag ([RELEASE.md](../../RELEASE.md)).
 

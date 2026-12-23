@@ -86,8 +86,9 @@ did not come from Wurk (a proxy's error page, a redirect, a wrong base URL) has 
 ### Two JavaScript limits
 
 - **Integers above 2^53** lose precision before they reach the client. Send such ids as strings.
-- **`undefined`, `NaN` and `Infinity` in `args`** would become `null` in JSON. The client
-  throws a `TypeError` instead of enqueuing a job with a missing argument.
+- **`NaN`, `Infinity` and an `undefined` array entry** in `args` would become `null` in JSON.
+  The client throws a `TypeError` instead of enqueuing a job with a missing argument. An object
+  property that is `undefined` is left out, as `JSON.stringify` always does.
 
 ## Development
 

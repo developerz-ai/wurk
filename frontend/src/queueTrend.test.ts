@@ -29,8 +29,9 @@ describe('queueTrends', () => {
   });
 
   it('counts a real zero while another queue has jobs', () => {
-    const history = [series('q', [30, 20, 10, 0]), series('other', [7, 7, 7, 7])];
-    expect(trend(history, 'q', 5)).toEqual({ state: 'draining', perMinute: 10, emptyIn: 30 });
+    // Steady without its zero.
+    const history = [series('q', [30, 30, 30, 0]), series('other', [7, 7, 7, 7])];
+    expect(trend(history, 'q', 5)).toEqual({ state: 'draining', perMinute: 9, emptyIn: 33 });
   });
 
   it('says nothing with fewer than three samples, for an empty queue, or for one with no history', () => {

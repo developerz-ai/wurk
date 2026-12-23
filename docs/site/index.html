@@ -585,9 +585,9 @@ bin/rails runner 'GreetJob.perform_async("world")'</pre>
           What makes that hard is maintenance: someone has to be paid to do it. Sidekiq funds a
           decade of <i>human</i> maintenance through its paid tiers, which is an honest trade. Wurk
           makes a different one — it is <b>100% AI-managed</b>: issues, pull requests and dependency
-          updates are handled end to end by a maintainer agent, which asks a human only for
-          security reports and license questions, and judges each Monday whether a release is due.
-          New features are built by humans and AI together. A fix, a doc
+          updates are handled end to end by a maintainer agent. A human decides on security
+          reports, license questions and breaking changes, and the agent judges each Monday
+          whether a release is due. New features are built by humans and AI together. A fix, a doc
           update, or a version bump no longer costs somebody a week, which is what makes it practical
           to ship the whole Pro + Enterprise surface for free, to verify parity mechanically before
           every merge (independently written oracles for documented Sidekiq behavior) and against

@@ -18,7 +18,8 @@ module Wurk
       def run
         loops = active_loops
         native = !::Gem.loaded_specs.key?('sidekiq-cron')
-        @report.section('schedules', { 'loops' => loops.size, 'sidekiq_cron_entries' => @keyspace.cron_entries.size,
+        @report.section('schedules', { 'loops' => loops.size,
+                                       'sidekiq_cron_entries' => @keyspace.counts['cron_entries'],
                                        'sidekiq_cron_read_by' => native ? 'wurk' : 'the sidekiq-cron gem' })
         unknown_zones(loops)
         without_zone(loops)
@@ -27,11 +28,14 @@ module Wurk
 
       private
 
-      # `[lid, class, schedule, tz]` of every loop that is not paused.
+      # `[lid, class, schedule, tz]` of every loop that is not paused. One that was
+      # unregistered since the SMEMBERS has no fields left.
       def active_loops
         lids = @reader.call('SMEMBERS', Cron::PERIODIC_KEY)
         rows = @reader.pipeline(lids.map { |lid| ['HMGET', "#{Cron::LOOP_PREFIX}#{lid}", *LOOP_FIELDS] })
-        lids.zip(rows).filter_map { |lid, (klass, schedule, tz, paused)| [lid, klass, schedule, tz] if paused != '1' }
+        lids.zip(rows).filter_map do |lid, (klass, schedule, tz, paused)|
+          [lid, klass, schedule, tz] if klass && paused != '1'
+        end
       end
 
       # `[name, cron]` of every entry that is not disabled.

@@ -300,16 +300,17 @@ class WebSearchTest < Wurk::Test::UnitCase
     Thread.current[:wurk_capsule] = nil
   end
 
-  # 326 round trips for one keystroke before, at 50 and 200 a page.
-  def test_a_miss_reads_large_pages
+  # A few small pages, then full ones. Pages of 1,000 would save round trips, but one of
+  # them can meet jobs of any size.
+  def test_a_miss_reads_pages_of_two_hundred
     seed_queue(5_000)
     seed_zset('retry', 5_000)
     counter = RoundTripCounter.new(Wurk.redis_pool)
     Thread.current[:wurk_capsule] = counter
     Wurk::Web::Search.new("absent-#{@ns}", kinds: %w[queues retry]).to_a
 
-    assert_operator counter.calls_against(Wurk::Keys.queue(@queue)).size, :<=, 9
-    assert_operator counter.calls_against('retry').size, :<=, 12
+    assert_operator counter.calls_against(Wurk::Keys.queue(@queue)).size, :<=, 30
+    assert_operator counter.calls_against('retry').size, :<=, 30
   ensure
     Thread.current[:wurk_capsule] = nil
   end

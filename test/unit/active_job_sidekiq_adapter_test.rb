@@ -69,7 +69,9 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
   ADAPTER_PROBE = <<~RUBY
     require 'wurk'
     require 'active_job'
-    ActiveJob::QueueAdapters.send(:remove_const, :SidekiqAdapter) if ENV['RAILS_82']
+    if ENV['RAILS_82'] && ActiveJob::QueueAdapters.const_defined?(:SidekiqAdapter, false)
+      ActiveJob::QueueAdapters.send(:remove_const, :SidekiqAdapter)
+    end
     module ActivateSidekiq
       def gem(name, *)
         return super unless name == 'sidekiq'

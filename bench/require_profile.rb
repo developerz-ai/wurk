@@ -380,7 +380,8 @@ module RequireProfile
       RedisClient.config(url: redis_url, connect_timeout: 2).new_client.tap { |conn| conn.call('PING') }.close
       nil
     rescue RedisClient::ConnectionError => e
-      "no Redis at #{redis_url} (#{e.message}): start a private one with `eval \"$(bin/redis env)\"`, or set REDIS_URL."
+      "no Redis at #{printable_redis_url(redis_url)} (#{e.message}): " \
+      'start a private one with `eval "$(bin/redis env)"`, or set REDIS_URL.'
     end
 
     def profile(opts, dir)

@@ -14,7 +14,11 @@ class ApiFiltersTest < Wurk::Test::EngineCase
     super
     header 'Sec-Fetch-Site', 'same-origin'
     @pool = ::Wurk::RedisPool.new(size: 2, url: ::Wurk::Test.redis_url, middlewares: [AlgoBench::Tally])
-    @pool.with { |c| ::Wurk::Test.flush!(c) }
+    @pool.with do |conn|
+      ::Wurk::Test.flush!(conn)
+      # A script's first call on a server costs two more round trips than the rest.
+      ::Wurk::Lua::Loader.load_missing(conn)
+    end
   end
 
   def teardown
@@ -149,6 +153,19 @@ class ApiFiltersTest < Wurk::Test::EngineCase
     get "/wurk/api/retries?substr=#{long.chop}"
 
     assert_equal 200, last_response.status
+  end
+
+  def test_a_filter_that_is_not_utf8_is_refused_by_both_mounts
+    seed_set('retry', 1)
+    standalone = ::Wurk::Web.config.rack_app(::Wurk::Web.send(:standalone_app))
+    %w[retries scheduled dead queues/filters-q search batches flows limiters metrics].each do |path|
+      get "/wurk/api/#{path}?substr=%FF"
+
+      assert_equal 400, last_response.status, path
+      status, _, body = standalone.call(::Rack::MockRequest.env_for("/api/#{path}?substr=%FF"))
+
+      assert_equal [400, 'substr is not valid UTF-8'], [status, ::JSON.parse(body.each.to_a.join)['error']], path
+    end
   end
 
   # What a client can put in a payload that a page cannot show.

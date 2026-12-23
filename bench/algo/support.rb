@@ -80,7 +80,9 @@ module AlgoBench
   # keeps REDIS_URL's DB 0 and counts nothing.
   def check_pool!(pool)
     db = URI.parse(pool.url).path.delete_prefix('/')
-    raise "bench pool #{pool.url} is not on a numbered DB above 0" unless db.match?(/\A[1-9][0-9]*\z/)
+    unless db.match?(/\A[1-9][0-9]*\z/)
+      raise "bench pool #{printable_redis_url(pool.url)} is not on a numbered DB above 0"
+    end
 
     pool.with { |c| c.call('ECHO', 'tally') } # dials first, so only the ECHO is in the window
     seen = count { pool.with { |c| c.call('ECHO', 'tally') } }

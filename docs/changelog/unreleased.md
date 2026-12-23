@@ -45,7 +45,7 @@
 - A manual retry that client middleware halts is logged and no longer leaves its batch waiting, and a dead job retried inside `batch.jobs` is no longer lost when the block raises.
 - An odd `backtrace`, `retry_for` or `retry_queue` no longer costs a failing job its retries. An unknown `unique_until` uses `:success` and logs one warning per class.
 
-- An interrupted iterable job no longer skips rows of a relation with `order: :desc` or with an order of its own.
+- An interrupted iterable job no longer skips rows of a relation with `order: :desc` or with an order of its own, nor of a loaded one on Rails 7.1.
 
 ### Periodic jobs
 

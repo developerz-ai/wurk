@@ -93,8 +93,9 @@ happened.
 
 `#jobs` holds what the block pushes in memory and writes it when the block ends,
 1000 jobs per round trip. A block that raises pushes nothing it was still
-holding. `autoflush` writes during the block instead, so a very large one does
-not sit in memory, at the cost of that all-or-nothing behaviour:
+holding. Set `autoflush` to a number to write that many jobs at a time during the
+block instead, so a very large one does not sit in memory, at the cost of that
+all-or-nothing behaviour:
 
 ```ruby
 batch = Sidekiq::Batch.new

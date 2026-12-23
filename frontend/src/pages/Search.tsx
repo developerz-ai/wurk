@@ -58,9 +58,12 @@ const AT_LABEL: Record<HitKind, string> = {
 };
 
 function entryUrl(hit: SearchHit): string | null {
-  if (hit.kind === 'queue' || hit.score === undefined) return null;
+  if (hit.kind === 'queue' || hit.score == null) return null;
   return `${basePath()}/api/${SET_OF[hit.kind]}/${encodeURIComponent(entryKey({ score: hit.score, jid: hit.jid }))}`;
 }
+
+// None for a set entry without its score: there is nothing to address it by.
+const actionsFor = (hit: SearchHit) => (hit.kind === 'queue' || entryUrl(hit) ? ACTIONS[hit.kind] : undefined);
 
 interface SearchResponse {
   substr: string;
@@ -300,7 +303,7 @@ export default function Search() {
                   entry={selected()}
                   detailUrl={selected() ? entryUrl(selected()!) : null}
                   atLabel={selected() ? AT_LABEL[selected()!.kind] : undefined}
-                  actions={selected() && !readOnly() ? ACTIONS[selected()!.kind] : undefined}
+                  actions={selected() && !readOnly() ? actionsFor(selected()!) : undefined}
                   pending={act.isPending}
                   onAction={(cmd) => act.mutate({ hit: selected()!, cmd })}
                   onClose={() => setSelected(null)}

@@ -243,7 +243,8 @@ function problemFrom(response: Response, json: unknown, text: string): Problem {
   return { type: "unknown", title: "Not a Wurk API response", status: response.status, detail };
 }
 
+/** Wurk sends whole seconds. A proxy may send an HTTP date instead. */
 function retryAfter(response: Response): number | undefined {
-  const header = response.headers.get("retry-after");
-  return header === null ? undefined : Number(header);
+  const header = response.headers.get("retry-after") ?? "";
+  return /^\d+$/.test(header) ? Number(header) : undefined;
 }

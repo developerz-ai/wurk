@@ -360,8 +360,8 @@ key is optional:
 }
 ```
 
-The type of each key is in [`openapi.yaml`](api/openapi.yaml) under `JobOptions`. As from
-Ruby, most of them are not checked: a value of another type is stored as it came, and the
+The type of each key is in [`openapi.yaml`](api/openapi.yaml), under `JobRequest` and
+`BulkRequest`, which share `JobOptions`. As from Ruby, most of them are not checked: a value of another type is stored as it came, and the
 worker decides what it means. What cannot be stored or scheduled is
 `400 invalid_request`: text that is not UTF-8, a number too large for JSON such as `1e400`, a
 `batch_size` that is not a number and, with unique jobs on, a `unique_for` below one
