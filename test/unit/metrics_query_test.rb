@@ -421,6 +421,41 @@ class MetricsQueryTest < Wurk::Test::UnitCase
     assert_equal [], Wurk::Metrics::Query.queue_history('1m', 300, queues: [], now: @now)
   end
 
+  # A day of its own per test: the total covers every queue in the bucket, so
+  # another test's gauges at `@now` would count.
+  def depths(now, window = 180) = Wurk::Metrics::Query.queue_depths('1m', window, now: now).map { |p| p[:size] }
+
+  def test_queue_depths_add_up_every_queue_past_the_series_cap
+    now = Time.utc(2025, 3, 1, 12, 0, 30)
+    names = Array.new(Wurk::Metrics::Query::MAX_QUEUE_SERIES + 5) { |i| "Qd#{i}#{@suffix}" }
+    write_qm('1m', now, names.to_h { |name| ["#{name}|sz", 2] }.merge("#{names.first}|lt" => 9.5))
+
+    assert_equal [0, 0, 60], depths(now)
+    assert_equal (now.to_i / 60) * 60, Wurk::Metrics::Query.queue_depths('1m', 60, now: now).last[:at]
+  end
+
+  def test_queue_depths_reread_a_bucket_that_can_still_change
+    now = Time.utc(2025, 3, 2, 12, 0, 30)
+    write_qm('1m', now, "Qo#{@suffix}|sz" => 4)
+
+    assert_equal [0, 0, 4], depths(now)
+    write_qm('1m', now, "Qo#{@suffix}|sz" => 9)
+
+    assert_equal [0, 0, 9], depths(now)
+    assert_equal [0, 9, 0], depths(now + 60)
+  end
+
+  def test_queue_depths_read_a_finished_bucket_once
+    now = Time.utc(2025, 3, 3, 12, 0, 30)
+    write_qm('1m', now - 3600, "Qf#{@suffix}|sz" => 4)
+
+    assert_equal 4, depths(now, 7200).sum
+    write_qm('1m', now - 3600, "Qf#{@suffix}|sz" => 5)
+
+    assert_equal 4, depths(now, 7200).sum
+    assert_equal 4, depths(now + 300, 7200).sum
+  end
+
   def test_queue_history_rejects_unknown_bucket
     assert_raises(ArgumentError) { Wurk::Metrics::Query.queue_history('2m', 300, queues: ['x'], now: @now) }
   end

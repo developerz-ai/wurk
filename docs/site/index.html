@@ -341,7 +341,7 @@ gem <span class="add">"wurk"</span></pre>
           <div class="pillar">
             <span class="ic"><i class="fa-solid fa-plug" aria-hidden="true"></i></span>
             <h3>100% drop-in</h3>
-            <p>Same Redis schema, job JSON, and DSL. Third-party Sidekiq gems work unchanged.</p>
+            <p>Same Redis schema, job JSON, and DSL. sidekiq-cron, sidekiq-unique-jobs, sidekiq-failures, sidekiq-scheduler, sidekiq-status and sentry-sidekiq run their own test suites against Wurk in CI, through its shim gem.</p>
           </div>
           <div class="pillar">
             <span class="ic"><i class="fa-solid fa-gift" aria-hidden="true"></i></span>
@@ -390,7 +390,7 @@ gem <span class="add">"wurk"</span></pre>
             <span class="edge-light" aria-hidden="true"></span>
             <span class="feature__ic"><i class="fa-solid fa-stopwatch" aria-hidden="true"></i></span>
             <h3>Cron that fires exactly once</h3>
-            <p>Leader-elected periodic jobs mean every schedule tick runs once across your whole fleet — no duplicate sends, no missed ticks, no extra moving parts.</p>
+            <p>Leader-elected periodic jobs mean every schedule tick runs once across your whole fleet — no duplicate sends, no extra moving parts.</p>
             <span class="feature__tier"><s>Sidekiq Enterprise</s> · <span class="free">free</span></span>
           </div>
           <div class="feature feature--ent">
@@ -433,7 +433,7 @@ gem <span class="add">"wurk"</span></pre>
             <span class="edge-light" aria-hidden="true"></span>
             <span class="feature__ic"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span>
             <h3>HTTP producer + observe API</h3>
-            <p>A bearer-token-scoped JSON API to enqueue, bulk-enqueue, and inspect queues, jobs, and the swarm. Enabled when an API token is configured: engine-nested at <code>&lt;mount&gt;/api/v1</code> (inheriting the engine's middleware), standalone at <code>/v1</code> via <code>run Wurk::API</code>, or separately mounted, e.g. <code>/wurk-api/v1</code> via <code>mount Wurk::API =&gt; '/wurk-api'</code>. Separate mounts do not inherit the engine's middleware. The <code>wurk api</code> CLI is a client of this API.</p>
+            <p>A bearer-token-scoped JSON API to enqueue, bulk-enqueue, and inspect queues, jobs, and the swarm. Enabled when an API token is configured: engine-nested at <code>&lt;mount&gt;/api/v1</code> (inheriting the engine's middleware), standalone at <code>/v1</code> via <code>run Wurk::API</code>, or separately mounted, e.g. <code>/wurk-api/v1</code> via <code>mount Wurk::API =&gt; '/wurk-api'</code>. Separate mounts do not inherit the engine's middleware. <code>wurk api</code> serves it as its own process, with no Rails and no jobs running.</p>
             <span class="feature__tier"><i class="fa-solid fa-star extra" aria-hidden="true"></i> Wurk-only</span>
           </div>
           <div class="feature feature--extra">
@@ -505,6 +505,7 @@ gem <span class="add">"wurk"</span></pre>
         <div class="two">
           <div>
             <h3>Add the gem</h3>
+            <p style="color:var(--muted)">Ruby 3.2 or newer, and a running Redis 7.0 or newer.</p>
             <div class="codeblock">
               <button class="copy-btn" type="button" data-copy='gem "wurk"' aria-label="Copy to clipboard">
                 <i class="fa-regular fa-copy" aria-hidden="true"></i> Copy
@@ -526,7 +527,32 @@ bundle install</pre>
 mount Wurk::Engine =&gt; <span class="add">"/wurk"</span></pre>
             </div>
           </div>
+          <div>
+            <h3>Write a job</h3>
+            <div class="codeblock">
+<pre tabindex="0"><span class="cmt"># app/jobs/greet_job.rb</span>
+class GreetJob
+  include Sidekiq::Job
+
+  def perform(name)
+    logger.info "Hello, #{name}!"
+  end
+end</pre>
+            </div>
+          </div>
+          <div>
+            <h3>Run it</h3>
+            <div class="codeblock">
+<pre tabindex="0"><span class="cmt"># web server and workers together</span>
+bin/rails server
+
+<span class="cmt"># in a second terminal</span>
+bin/rails runner 'GreetJob.perform_async("world")'</pre>
+            </div>
+          </div>
         </div>
+        <p style="color:var(--muted);margin-top:14px">In production, run the workers as their own process:
+          <a href="https://github.com/developerz-ai/wurk/blob/main/docs/running.md">Starting the worker</a>.</p>
       </section>
 
       <section id="migrate" class="reveal">
@@ -560,12 +586,12 @@ mount Wurk::Engine =&gt; <span class="add">"/wurk"</span></pre>
           decade of <i>human</i> maintenance through its paid tiers, which is an honest trade. Wurk
           makes a different one — it is <b>100% AI-managed</b>: issues, pull requests and dependency
           updates are handled end to end by a maintainer agent, which asks a human only for
-          security reports, license questions and breaking changes, and new features and releases
-          are shipped by humans and AI together. A fix, a doc
+          security reports and license questions, and judges each Monday whether a release is due.
+          New features are built by humans and AI together. A fix, a doc
           update, or a version bump no longer costs somebody a week, which is what makes it practical
-          to ship the whole Pro + Enterprise surface for free, to verify parity mechanically on every
-          push (independently written oracles for documented Sidekiq behavior,
-          third-party gems' upstream suites run against Wurk), and to keep adding surface
+          to ship the whole Pro + Enterprise surface for free, to verify parity mechanically before
+          every merge (independently written oracles for documented Sidekiq behavior) and against
+          third-party gems' upstream suites on <code>main</code>, and to keep adding surface
           Sidekiq doesn't have. It also means the claims stay measured:
           <a href="https://github.com/developerz-ai/wurk/blob/main/docs/benchmarks.md">the latest published paired comparison</a>
           against stock Sidekiq is dated 2026-08-07, including the unflattering results.

@@ -177,10 +177,16 @@ Sidekiq uses, so the data is wire-compatible both directions.
 The loop is:
 
 1. `perform` resets in-process state, then `HGETALL it-<jid>`.
-2. If `ex > 0`, `on_resume` fires; otherwise `on_start`. `ex` is then incremented.
-3. `build_enumerator(*args, cursor: <loaded cursor or nil>)`.
-4. For each yielded pair: check cancellation → run `around_iteration { each_iteration(item, *args) }` → store the new cursor in memory → flush to Redis if `STATE_FLUSH_INTERVAL` has elapsed since the last flush.
-5. On normal completion: final flush, `on_complete`, then `DEL it-<jid>`.
+2. `ex` is incremented, then `build_enumerator(*args, cursor: <loaded cursor or nil>)`. A `nil` enumerator means there is nothing to do: the job ends there, with an info line in the log and no callback.
+3. `on_start` fires on the first run (`ex == 1`), `on_resume` on every later one.
+4. For each yielded pair: check cancellation, the shutdown flag and `max_iteration_runtime` → store the new cursor in memory → flush to Redis if `STATE_FLUSH_INTERVAL` has elapsed since the last flush → run `around_iteration { each_iteration(item, *args) }`.
+5. On normal completion: final flush, `on_stop`, `on_complete`, then `DEL it-<jid>`.
+
+`throw :abort` from an iteration ends the run early **as completed**: step 5
+follows, and the job is not resumed. `throw :abort, false` ends it as
+interrupted: the job goes to the back of its queue and starts again at the same
+item when its turn comes.
+Throwing any other value fails the job.
 
 Two consequences worth internalizing:
 
@@ -208,11 +214,30 @@ Redis writes.
 | Still inside one long iteration at the deadline | `Wurk::Shutdown` (a subclass of `Interrupt`) raised into the thread | the unit of work is bulk-requeued; resumes from the **last periodic checkpoint** |
 | `SIGKILL` | nothing | the payload is still in the process's private list and is reclaimed on next boot; resumes from the last checkpoint |
 | `Wurk::Job::Interrupted` raised by your code | `rescue Interrupted` in `perform` | same as `TERM` |
+| `max_iteration_runtime` used up, or `throw :abort, false` | the limit is checked between items | same as `TERM`, except that the re-push goes **behind** the jobs already waiting |
 
 The loop polls the processor's shutdown flag at the top of every iteration, so
 a graceful stop checkpoints and re-pushes exactly where it left off. Only a
 single iteration that outlives `shutdown_timeout` falls back to the hard-kill
 path, where the last periodic checkpoint is what survives.
+
+### Limiting how long one run holds a thread
+
+`config[:max_iteration_runtime]` (seconds, default `nil`: no limit) interrupts a
+run once it has been going that long, so a job with millions of items does not
+keep the jobs behind it waiting. It goes to the back of its queue and continues
+from the item it had reached when its turn comes. When the process is stopping
+at the same moment, the shutdown wins and the job is put at the front.
+
+```ruby
+Sidekiq.configure_server do |config|
+  config[:max_iteration_runtime] = 600
+end
+```
+
+The clock starts when `perform` does, and it is read between items: it never
+cuts one short. Every run gets through at least one item, so a slow
+`build_enumerator` cannot keep a job at the same place for ever.
 
 ### Interrupting cooperatively
 
@@ -232,8 +257,8 @@ end
 
 That raise is caught by `Wurk::Middleware::InterruptHandler`, which is
 **prepended to the top of the server chain automatically** when Wurk loads. It
-re-pushes the unchanged job JSON with `LPUSH queue:<queue>` — head of queue, so
-it is the next thing fetched — and then raises `Wurk::JobRetry::Skip` so the
+re-pushes the unchanged job JSON with `RPUSH queue:<queue>` — the end the fetcher
+pops from, so it is the next thing fetched — and then raises `Wurk::JobRetry::Skip` so the
 retry layer books it as a clean exit rather than a failure. The payload is not
 modified; the cursor rides in Redis, not in the job args.
 
@@ -259,8 +284,9 @@ From outside, given a jid:
 Wurk::Client.new.cancel!(jid)   # => epoch-seconds timestamp
 ```
 
-Both write `cancelled` into `it-<jid>` and drop the TTL to `CANCELLATION_PERIOD`
-(3 days). `cancel!` from inside the job also sets an in-process flag so the
+Both write `cancelled` into `it-<jid>`. From outside, the mark lasts `STATE_TTL`
+(30 days), so that a job scheduled weeks ahead still finds it. From inside the job,
+the TTL drops to `CANCELLATION_PERIOD` (3 days), and `cancel!` also sets an in-process flag so the
 **next** iteration trips immediately; other processes observe the flag on their
 next poll, which is rate-limited to once per `STATE_FLUSH_INTERVAL` to keep the
 hot loop cheap. So worst-case latency for an external cancel is ~5 seconds plus
@@ -279,23 +305,23 @@ All five are no-op instance methods you override. Exact names and firing order:
 
 | Callback | Fires |
 |---|---|
-| `on_start` | once per jid, before the first iteration, when `ex == 0` |
-| `on_resume` | instead of `on_start`, when loaded state has `ex > 0` |
+| `on_start` | on the first run, after `build_enumerator` and before the first iteration |
+| `on_resume` | instead of `on_start`, on every later run |
 | `around_iteration` | wraps every `each_iteration` call; must `yield` |
-| `on_cancel` | on interruption, only when the job was cancelled |
-| `on_stop` | on **every** interruption, after `on_cancel` |
-| `on_complete` | after the final flush, before the state HASH is deleted |
+| `on_cancel` | when the job was cancelled |
+| `on_stop` | whenever a run ends without an error: completed, cancelled or interrupted |
+| `on_complete` | after `on_stop`, when the job will not be resumed; the state HASH is deleted next |
 
-Ordering on the two terminal paths:
+Ordering at the end of a run:
 
 ```
-completion:    … → flush(final) → on_complete → DEL it-<jid>
+completion:    … → flush(final) → on_stop → on_complete → DEL it-<jid>
 interruption:  … → flush(final) → on_stop → re-raise
 cancellation:  … → on_cancel → on_stop → on_complete → DEL it-<jid>
 ```
 
-`on_stop` fires for a cancellation too — it is "the loop stopped early", not
-"the loop stopped without being cancelled". A cancelled run is treated as
+`on_stop` is "this run is over", so it is the place to release what `on_start`
+and `on_resume` opened. An iteration that raises skips it. A cancelled run is treated as
 *completed* (matching upstream Sidekiq 8.1), so it fires `on_complete` as well
 and deletes its state; an interrupted run does not.
 
@@ -422,9 +448,9 @@ the gem swap and vice versa.
   iteration that takes ten minutes checkpoints once, at its end.
 - **A cancelled job terminates instead of re-cycling.** Cancellation returns
   rather than raising `Interrupted`, so `InterruptHandler` never re-pushes it,
-  and the `it-<jid>` state — `cancelled` field included — is deleted. The
-  3-day `CANCELLATION_PERIOD` TTL now only bounds a cancel marker set for a job
-  that has not started yet.
+  and the `it-<jid>` state — `cancelled` field included — is deleted. A
+  marker set from outside for a job that has not started yet expires after
+  `STATE_TTL` (30 days).
 - **Define `include Wurk::IterableJob` before any `perform`.** The
   `method_added` guard is installed by the include and cannot see methods
   defined above it.

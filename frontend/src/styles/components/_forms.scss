@@ -39,3 +39,13 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 to-rem(3) var(--accent-ring);
 }
+
+.filter-box {
+  display: flex;
+  margin-bottom: to-rem(16);
+
+  .input {
+    flex: 1;
+    max-width: to-rem(360);
+  }
+}

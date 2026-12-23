@@ -6,6 +6,8 @@ require 'time'
 require_relative 'component'
 require_relative 'client'
 require_relative 'timer_loop'
+require_relative 'cron/schedule_search'
+require_relative 'cron/missed_ticks'
 
 module Wurk
   # Sidekiq Enterprise periodic jobs. Pure leader-driven cron — only the
@@ -18,8 +20,9 @@ module Wurk
   #
   # Layout:
   #   * `Cron::Parser` — crontab → wall-clock match + `next_fire_at`. Walks
-  #     forward minute-by-minute in the loop's TZ; DST gaps are skipped
-  #     naturally because the wall-clock components advance past them.
+  #     real time forward in the loop's TZ, skipping the months, days and hours
+  #     that cannot match; DST gaps are skipped naturally because the wall-clock
+  #     components advance past them.
   #   * `Cron::Loop` — one registered job. Identity = SHA1(schedule+klass+opts)
   #     so a re-registration of the same loop is idempotent.
   #   * `Cron::Manager` — registration DSL. `mgr.register(cron, klass, **opts)`
@@ -46,6 +49,8 @@ module Wurk
     DEFAULT_TICK_SECONDS = 60
     MISSED_TICK_THRESHOLD = 90
     SKIPPED_COUNT_CAP = 1_000
+    # `TZ` values that are UTC under another name.
+    UTC_NAMES = %w[UTC UTC0 Etc/UTC Etc/UCT Etc/Universal Etc/Zulu UCT Universal Zulu GMT Etc/GMT].freeze
 
     # Handed to the error handlers when a due loop names a class this process
     # cannot load, so the occurrence was skipped.
@@ -54,6 +59,8 @@ module Wurk
     # 5-field crontab + `@aliases`. No seconds field, no DOW name aliases
     # (sidekiq-ent §2.2 uses numeric DOW only).
     class Parser
+      include ScheduleSearch
+
       FIELDS = [
         [0, 59],
         [0, 23],
@@ -61,6 +68,12 @@ module Wurk
         [1, 12],
         [0, 7]
       ].freeze
+      FIELD_NAMES = %w[minute hour day-of-month month day-of-week].freeze
+      DAY_OF_MONTH = 2
+      DAY_OF_WEEK = 4
+      # Decimal digits only. `Integer("09")` reads a leading zero as octal and
+      # raises, `Integer("010")` is 8, and it takes `0x5` and `1_0` too.
+      NUMBER = /\A\d+\z/
 
       ALIASES = {
         '@hourly' => '0 * * * *',
@@ -73,6 +86,9 @@ module Wurk
       }.freeze
 
       MAX_LOOKAHEAD_MINUTES = 366 * 24 * 60 * 4
+
+      # What a fall-back repeats: an hour, half an hour on Lord Howe, two at Troll.
+      FOLDS = [3600, 1800, 7200].freeze
 
       # Distinct schedules a process keeps parsed. A loop is rebuilt from its
       # hash on every tick, and a fleet has far fewer schedules than loops.
@@ -98,9 +114,9 @@ module Wurk
       def initialize(expression)
         parts = normalize_expression(expression)
         @expression = parts.join(' ')
-        @fields = parts.each_with_index.map { |part, i| parse_field(part, *FIELDS[i]) }
-        @dom_restricted = parts[2] != '*'
-        @dow_restricted = parts[4] != '*'
+        @fields = parts.each_with_index.map { |part, i| parse_field(part, i) }
+        @dom_restricted = parts[DAY_OF_MONTH] != '*'
+        @dow_restricted = parts[DAY_OF_WEEK] != '*'
       end
 
       # Smallest UTC epoch strictly greater than `from_epoch` whose wall-clock
@@ -108,13 +124,13 @@ module Wurk
       # ~4 years (a malformed loop like Feb 29 in a non-leap span).
       def next_fire_at(from_epoch, tz = nil)
         t = ((from_epoch.to_i / 60) + 1) * 60
-        MAX_LOOKAHEAD_MINUTES.times do
-          wc = wall_clock(t, tz)
-          return t if match_components?(wc)
-
-          t += 60
+        give_up_at = t + (MAX_LOOKAHEAD_MINUTES * 60)
+        clock = wall_clock(t, tz)
+        until match_components?(clock)
+          t, clock = advance(t, clock, tz)
+          return nil if t >= give_up_at
         end
-        nil
+        t
       end
 
       # Sidekiq Ent `Sidekiq::CronParser#next`: the next fire Time strictly
@@ -138,29 +154,45 @@ module Wurk
         wall_clock(epoch, tz)
       end
 
+      # The second of two instants a fall-back gives the same clock reading: that
+      # reading already happened, a fold ago.
+      def repeated?(epoch, tz = nil)
+        return false if tz.nil?
+
+        clock = wall_clock(epoch, tz)
+        FOLDS.any? { |fold| wall_clock(epoch - fold, tz) == clock }
+      end
+
+      # Whether any minute of the hour this clock reading is in can match.
+      def open_hour?(components)
+        @fields[1].include?(components[1]) && open_day?(components)
+      end
+
       private
 
       def match_components?(components)
-        min, hour, dom, mon, dow = components
-        return false unless @fields[0].include?(min)
-        return false unless @fields[1].include?(hour)
-        return false unless @fields[3].include?(mon)
+        @fields[0].include?(components[0]) && open_hour?(components)
+      end
 
-        match_day?(dom, dow)
+      def open_day?(components)
+        @fields[3].include?(components[3]) && match_day?(components)
       end
 
       # Cron quirk (§2.6): if both dom and dow are restricted, OR them so
       # `0 0 13 * 5` matches "Friday the 13th". If only one is set, that
       # one must match. Both wild → always match the day half.
-      def match_day?(dom, dow)
-        dom_ok = @fields[2].include?(dom)
-        dow_ok = @fields[4].include?(dow)
+      def match_day?(components)
+        dom_ok = match_month_day?(components)
+        dow_ok = match_weekday?(components)
         return dom_ok || dow_ok if @dom_restricted && @dow_restricted
         return dom_ok if @dom_restricted
         return dow_ok if @dow_restricted
 
         true
       end
+
+      def match_month_day?(components) = @fields[DAY_OF_MONTH].include?(components[2])
+      def match_weekday?(components) = @fields[DAY_OF_WEEK].include?(components[4])
 
       def normalize_expression(expression)
         raise ArgumentError, 'cron expression must be a String' unless expression.is_a?(String)
@@ -172,27 +204,29 @@ module Wurk
         raise ArgumentError, "cron expression must have 5 fields (got #{parts.size}): #{expression.inspect}"
       end
 
-      def parse_field(part, min, max)
-        raw = part == '*' ? (min..max).to_a : part.split(',').flat_map { |c| parse_chunk(c, min, max) }
-        normalized = raw.map { |v| max == 7 && v == 7 ? 0 : v }
-        Set.new(normalized)
+      def parse_field(part, index)
+        min, max = FIELDS[index]
+        values = part == '*' ? (min..max).to_a : part.split(',').flat_map { |c| parse_chunk(c, index) }
+        Set.new(values.map { |v| index == DAY_OF_WEEK && v == 7 ? 0 : v })
+      rescue ArgumentError => e
+        raise ArgumentError, "bad #{FIELD_NAMES[index]} field #{part.inspect} in cron expression " \
+                             "#{@expression.inspect}: #{e.message}"
       end
 
-      def parse_chunk(chunk, min, max)
+      def parse_chunk(chunk, index)
+        min, max = FIELDS[index]
         if chunk.include?('/')
           parse_step(chunk, min, max)
         elsif chunk.include?('-')
           parse_range(chunk, min, max)
         else
-          v = Integer(chunk)
-          validate_value!(v, min, max)
-          [v]
+          [parse_value(chunk, min, max)]
         end
       end
 
       def parse_step(chunk, min, max)
         base, step = chunk.split('/', 2)
-        step_i = Integer(step)
+        step_i = parse_number(step)
         raise ArgumentError, "cron step must be >= 1 (got #{step_i})" if step_i < 1
 
         base_values = step_base_values(base, min, max)
@@ -207,39 +241,45 @@ module Wurk
         return (min..max).to_a if base == '*'
         return parse_range(base, min, max) if base.include?('-')
 
-        v = Integer(base)
-        validate_value!(v, min, max)
-        (v..max).to_a
+        (parse_value(base, min, max)..max).to_a
       end
 
       def parse_range(chunk, min, max)
-        a, b = chunk.split('-', 2).map { |x| Integer(x) }
+        a, b = chunk.split('-', 2).map { |x| parse_value(x, min, max) }
         raise ArgumentError, "cron range start > end (#{a} > #{b})" if a > b
 
-        validate_value!(a, min, max)
-        validate_value!(b, min, max)
         (a..b).to_a
       end
 
-      def validate_value!(v, min, max)
-        return if v.between?(min, max)
+      def parse_value(text, min, max)
+        value = parse_number(text)
+        return value if value.between?(min, max)
 
-        raise ArgumentError, "cron value #{v} out of range #{min}..#{max}"
+        raise ArgumentError, "cron value #{value} out of range #{min}..#{max}"
+      end
+
+      def parse_number(text)
+        raise ArgumentError, "#{text.inspect} is not a number" unless NUMBER.match?(text)
+
+        text.to_i
       end
 
       # epoch → [min, hour, dom, mon, dow] in `tz`. Accepts:
       #   * nil          → UTC
       #   * AS::TimeZone → responds to #at
       #   * TZInfo::Tz   → responds to #utc_to_local
-      #   * IANA String  → resolved via TZInfo (cached; UTC fallback + warning)
+      #   * String       → an IANA or Rails name, resolved via TZInfo (cached; UTC
+      #                    fallback + warning). A Loop resolves its own first, so
+      #                    that its warning can name it.
       def wall_clock(epoch, tz)
         t = case tz
             when nil then ::Time.at(epoch).utc
             else local_time(epoch, tz)
             end
-        dow = t.wday
-        [t.min, t.hour, t.day, t.mon, dow]
+        clock_reading(t)
       end
+
+      def clock_reading(time) = [time.min, time.hour, time.day, time.mon, time.wday]
 
       def local_time(epoch, tz)
         return tz.at(epoch) if tz.respond_to?(:at) && !tz.is_a?(String)
@@ -249,7 +289,7 @@ module Wurk
         zone ? zone.utc_to_local(::Time.at(epoch).utc) : ::Time.at(epoch).utc
       end
 
-      # IANA String → TZInfo::Timezone, memoized process-wide. Never mutates
+      # Zone name → TZInfo::Timezone, memoized process-wide. Never mutates
       # ENV['TZ']: ENV is process-global, so the old tzset(3) override leaked
       # the cron loop's zone into every other thread — processors running user
       # perform code observed the wrong timezone mid-evaluation (#210). It was
@@ -257,34 +297,57 @@ module Wurk
       # the flip wasn't honored consistently anyway.
       #
       # tzinfo is a soft dependency (always present under Rails via
-      # activesupport). A missing gem or unknown identifier caches `false` so
-      # the warning logs once, not once per evaluated minute, and the loop
-      # degrades to UTC instead of crashing the poller.
+      # activesupport). A missing gem or unknown name caches the reason instead of
+      # a zone, and the schedule degrades to UTC instead of crashing the poller.
       @tz_cache = {}
       @tz_cache_mutex = ::Mutex.new
+      @tz_warned = ::Set.new
 
       class << self
+        # The zone, or nil after one warning per name.
         def resolve_zone(name)
-          cached = @tz_cache[name]
-          return cached || nil unless cached.nil?
+          zone = find_zone(name)
+          return zone if zone
 
-          @tz_cache_mutex.synchronize do
-            @tz_cache.fetch(name) { @tz_cache[name] = load_zone(name) } || nil
-          end
+          first = @tz_cache_mutex.synchronize { @tz_warned.add?(name) }
+          Wurk.logger&.warn("[cron] #{zone_error(name)} — evaluating as UTC") if first
+          nil
+        end
+
+        # The zone, or nil and nothing logged: #zone_error says why.
+        def find_zone(name)
+          found = lookup_zone(name)
+          found unless found.is_a?(::String)
+        end
+
+        def zone_error(name)
+          found = lookup_zone(name)
+          found if found.is_a?(::String)
         end
 
         private
 
+        def lookup_zone(name)
+          @tz_cache[name] || @tz_cache_mutex.synchronize { @tz_cache[name] ||= load_zone(name) }
+        end
+
+        # A String says why there is no zone.
         def load_zone(name)
           require 'tzinfo' unless defined?(::TZInfo)
-          ::TZInfo::Timezone.get(name)
+          rails_zone(name) || ::TZInfo::Timezone.get(name)
         rescue ::LoadError
-          Wurk.logger&.warn("[cron] tzinfo gem unavailable — evaluating timezone #{name.inspect} as UTC. " \
-                            'Add `gem "tzinfo"` for timezone-aware cron.')
-          false
+          "timezone #{name.inspect} needs the tzinfo gem (add `gem \"tzinfo\"`)"
         rescue ::StandardError => e
-          Wurk.logger&.warn("[cron] unknown timezone #{name.inspect} (#{e.class}: #{e.message}) — evaluating as UTC")
-          false
+          "unknown timezone #{name.inspect} (#{e.class}: #{e.message})"
+        end
+
+        # One of Rails' own names ("Eastern Time (US & Canada)"). A name both have
+        # ("UTC", which Rails maps to "Etc/UTC") is left to tzinfo.
+        def rails_zone(name)
+          return unless defined?(::ActiveSupport::TimeZone) && !::TZInfo::Timezone.all_identifiers.include?(name)
+
+          iana = ::ActiveSupport::TimeZone::MAPPING[name]
+          ::TZInfo::Timezone.get(iana) if iana
         end
       end
     end
@@ -310,6 +373,12 @@ module Wurk
         @lid = lid || Cron.lid(schedule, klass, @options)
         @paused = paused.nil? ? [true, '1', 1].include?(@options['paused']) : paused
         @fire_marks = nil
+        @zone = tz.is_a?(::String) ? Parser.find_zone(tz) : tz
+      end
+
+      # Why this loop runs on UTC although it names a zone; nil when it does not.
+      def zone_error
+        Parser.zone_error(@tz) if @tz.is_a?(::String)
       end
 
       # The raw `lf` / `nf` strings of the hash this loop was read from, so a
@@ -402,25 +471,21 @@ module Wurk
       end
 
       def next_fire_at(from_epoch = ::Time.now.to_i)
-        parser.next_fire_at(from_epoch, @tz)
+        parser.next_fire_at(from_epoch, @zone)
       end
 
-      # Next scheduled fire after firing at `fired_slot`. `advance_from` (the
-      # poller passes `now`) is the search origin so missed ticks are not
-      # backfilled. The DST guard: on a fall-back the clock rolls back, so the
-      # same wall-clock minute recurs at a later UTC instant. That equality
-      # alone isn't enough to skip — it would also drop a legitimate hourly run
-      # whose repeated hour is real. So we only suppress the duplicate for a
-      # FIXED daily slot; an hourly schedule (wildcard hour) keeps both fold
-      # hours. A sub-hourly schedule (e.g. `*/30`) lands on a different minute,
-      # so the equality never even triggers. Spec: no DST double-fire without
-      # skipping legitimate hourly runs (sidekiq-ent.md §2.6).
-      def next_fire_after(fired_slot, advance_from = fired_slot)
-        nxt = next_fire_at(advance_from)
-        return nxt if nxt.nil? || local_components(nxt) != local_components(fired_slot)
-        return nxt if hourly? # repeated fall-back hour is a genuine second run
+      # The next scheduled fire after `epoch`. The poller passes `now`, not the
+      # slot it fired, so missed ticks are not backfilled. A fall-back rolls the
+      # clock back, so its hour comes round twice: a schedule for fixed hours has
+      # had its fires by then and skips the repeat, while an hourly one (wildcard
+      # hour) keeps both, because both are genuine runs. Spec: no DST double-fire
+      # without skipping legitimate hourly runs (sidekiq-ent.md §2.6).
+      def next_fire_after(epoch)
+        following = next_fire_at(epoch)
+        return following if hourly?
 
-        next_fire_at(nxt) # fixed daily slot: drop the fold duplicate
+        following = next_fire_at(following) while following && parser.repeated?(following, @zone)
+        following
       end
 
       # For the poller's missed-tick line: the occurrences from `expected` (one
@@ -440,7 +505,7 @@ module Wurk
       end
 
       def local_components(epoch)
-        parser.local_components(epoch, @tz)
+        parser.local_components(epoch, @zone)
       end
 
       # True when the schedule fires every hour (hour field is `*` / all 24).
@@ -450,12 +515,17 @@ module Wurk
         parser.fields[1].size == 24
       end
 
+      # What Redis stores, so always the IANA name: another process may have no
+      # ActiveSupport to read a Rails name with.
       def tz_name
         return nil if @tz.nil?
-        return @tz.name if @tz.respond_to?(:name)
-        return @tz.identifier if @tz.respond_to?(:identifier)
+        return @zone ? @zone.identifier : @tz if @tz.is_a?(::String)
 
-        @tz.to_s
+        zone = @tz.respond_to?(:tzinfo) ? @tz.tzinfo : @tz
+        return zone.name if zone.respond_to?(:name)
+        return zone.identifier if zone.respond_to?(:identifier)
+
+        zone.to_s
       end
 
       def self.from_redis(lid, hash)
@@ -498,6 +568,7 @@ module Wurk
         @deferred = deferred
         @authoritative = false
         @pruned_klasses = {}
+        @announced = ::Set.new
       end
 
       # How late a slot may fire, in seconds, instead of being skipped, for every
@@ -532,10 +603,24 @@ module Wurk
         return self unless @deferred
 
         @deferred = false
+        announce_zones
         Cron.persist_all(@loops)
         prune_superseded(@loops.map(&:klass).uniq)
         prune_unregistered if @authoritative
         self
+      end
+
+      # Says once which zone the loops run in when that may not be what was meant:
+      # a name nothing knows, or none at all in a process that has its own. A swarm
+      # parent says it before forking, so its children inherit it as said.
+      def announce_zones
+        @loops.each { |lp| Cron.warn_unknown_zone(lp, @announced) }
+        plain = @loops.count { |lp| lp.tz.nil? }
+        zone = Cron.process_zone
+        return unless plain.positive? && zone && @announced.add?(:utc_default)
+
+        Wurk.logger&.info("[cron] #{plain} periodic loop(s) have no timezone and run on UTC, not on this process's " \
+                          "TZ=#{zone}; `mgr.tz =` or `tz:` sets one")
       end
 
       # Registers a sidekiq-cron shaped schedule: `{ name => { cron:, class:,
@@ -570,12 +655,13 @@ module Wurk
       private
 
       def persist(loop_obj)
+        Cron.warn_unknown_zone(loop_obj, @announced)
         Cron.persist(loop_obj)
         prune_superseded([loop_obj.klass])
       end
 
       def prune_unregistered
-        keep = @loops.map(&:lid)
+        keep = @loops.to_set(&:lid)
         LoopSet.new(@config).each { |existing| Cron.unregister(existing.lid) unless keep.include?(existing.lid) }
       end
 
@@ -711,12 +797,23 @@ module Wurk
 
     # Once-per-minute tick driver, plus one tick the moment this process wins the
     # lock: at a tick's phase, a leader that lives under a minute would never tick.
+    # Ticks follow the wall clock, a few seconds past each minute, so a job due at
+    # hh:mm fires then and not at whatever second the process happened to boot.
     # Only the cluster leader iterates the LoopSet and enqueues; non-leaders return
     # early. A slot that wall-clock has passed by more than `MISSED_TICK_THRESHOLD`
     # seconds is skipped with a warning, never backfilled, and the occurrence due
     # now, if any, fires in its place.
     class Poller
       include Component
+      include MissedTicks
+
+      # Each process ticks at its own offset past the minute, or a fleet would check
+      # the leader lock in one instant. The floor keeps a wait that returns a hair
+      # early on the right side of the minute.
+      TICK_OFFSET = (0.05..5.0)
+
+      # How long "never matches" is believed before the search is made again.
+      NEVER_RECHECK = 86_400
 
       def initialize(config)
         @config = config
@@ -724,13 +821,15 @@ module Wurk
         @thread = nil
         # Operators never need to touch this; integration tests shrink it so a
         # due loop fires within the test window instead of waiting a full minute.
-        @tick_interval = config[:cron_tick_interval] || DEFAULT_TICK_SECONDS
+        @tick_interval = Cron.tick_interval(config)
+        @tick_offset = rand(TICK_OFFSET) * @tick_interval / DEFAULT_TICK_SECONDS
         @done = false
         @woken = false
         @mutex = ::Mutex.new
         @sleeper = ::ConditionVariable.new
         @on_leader = method(:wake_for_leadership)
         @unknown_reported = ::Set.new
+        @zones_reported = ::Set.new
         @derived = {}
       end
 
@@ -776,6 +875,7 @@ module Wurk
         seen = ::Set.new
         LoopSet.new(@config).each do |lp|
           seen << derived_key(lp)
+          Cron.warn_unknown_zone(lp, @zones_reported)
           enqueue_if_due(lp, lp.fire_marks)
         rescue StandardError => e
           handle_exception(e, { context: 'cron-poller', lid: lp.lid, klass: lp.klass })
@@ -808,10 +908,10 @@ module Wurk
         return if slot.nil?
 
         firing = slot_to_fire(loop_obj, slot, now)
-        future = loop_obj.next_fire_after(firing || slot, now)
-        return unless claim_fire?(loop_obj, mark, now, future)
+        return unless claim_fire?(loop_obj, mark, now, loop_obj.next_fire_after(now))
 
-        skip_missed(loop_obj, slot, now, firing) unless firing == slot
+        missed = first_missed(loop_obj, slot, now, firing)
+        skip_missed(loop_obj, missed, now, firing) if missed
         return if firing.nil?
 
         fire_claimed(loop_obj, now)
@@ -840,9 +940,18 @@ module Wurk
 
       def wait_for_tick
         @mutex.synchronize do
-          @sleeper.wait(@mutex, @tick_interval) unless @done || @woken
+          @sleeper.wait(@mutex, seconds_to_next_tick) unless @done || @woken
           @woken = false
         end
+      end
+
+      # To the next time the wall clock is this process's offset past a multiple of
+      # the interval, which after a slow tick may be only seconds away. Waiting out a
+      # whole interval from the end of each tick let the phase creep, and an
+      # every-minute loop lost the minute it crept over.
+      def seconds_to_next_tick
+        seconds = (@tick_offset - ::Time.now.to_f) % @tick_interval
+        seconds.zero? ? @tick_interval : seconds
       end
 
       def done?
@@ -862,21 +971,6 @@ module Wurk
         @config[:lifecycle_events].fetch(:leader)
       end
 
-      def slot_to_fire(loop_obj, slot, now)
-        now - slot > missed_threshold ? latest_due(loop_obj, now) : slot
-      end
-
-      # The newest occurrence still inside the window a late slot may fire in.
-      def latest_due(loop_obj, now)
-        latest = nil
-        occurrence = loop_obj.next_fire_at(now - missed_threshold - 1)
-        while occurrence && occurrence <= now
-          latest = occurrence
-          occurrence = loop_obj.next_fire_at(occurrence)
-        end
-        latest
-      end
-
       # The slot this tick would fire and the token that claims it, or nil when
       # the loop has no resolvable occurrence or none is due yet. The token is
       # the stored `nf` when there is one, otherwise the slot we derived — see
@@ -890,38 +984,20 @@ module Wurk
       end
 
       # A loop with no `nf` (never fired, or an exhausted schedule) derives its
-      # next occurrence by walking Parser#next_fire_at minute by minute: a year
-      # of minutes for a yearly loop, on every tick. The answer for one origin
-      # still holds for any later origin it is past, so it is kept per loop
-      # until the origin overtakes it. Nothing is written: the stored hash stays
-      # what a first fire leaves.
+      # next occurrence with a search, which for a yearly loop crosses a year. The
+      # answer for one origin still holds for any later origin it is past, so it
+      # is kept per loop until the origin overtakes it, and "never" for a day.
+      # Nothing is written: the stored hash stays what a first fire leaves.
       def derived_next_fire(loop_obj, from)
         key = derived_key(loop_obj)
         origin, found = @derived[key]
-        return found if origin && from >= origin && (found ? found > from : from == origin)
+        return found if origin && from >= origin && (found ? found > from : from - origin < NEVER_RECHECK)
 
         loop_obj.next_fire_at(from).tap { |epoch| @derived[key] = [from, epoch] }
       end
 
       def derived_key(loop_obj)
         [loop_obj.lid, loop_obj.schedule, loop_obj.tz_name]
-      end
-
-      # Never tighter than a tick and a half: a raised tick interval must not
-      # turn every on-time fire into a "missed" one.
-      def missed_threshold
-        [@config[:cron_grace] || MISSED_TICK_THRESHOLD, @tick_interval * 1.5].max
-      end
-
-      # One line however many occurrences the marks just advanced past, so it
-      # carries the count: an every-minute loop three minutes late drops three.
-      def skip_missed(loop_obj, expected, now, firing = nil)
-        logger.warn(
-          "[cron] missed tick lid=#{loop_obj.lid} klass=#{loop_obj.klass} " \
-          "expected_at=#{expected} now=#{now} drift=#{now - expected}s " \
-          "skipped=#{loop_obj.skipped_fires(expected, now, firing)} — skipped, not backfilled"
-        )
-        nil
       end
 
       def fire_claimed(loop_obj, now)
@@ -942,6 +1018,7 @@ module Wurk
       def skip_unknown_class(loop_obj)
         message = "[cron] class #{loop_obj.klass} is not defined in this process lid=#{loop_obj.lid} — " \
                   'occurrence skipped; Wurk::Cron.unregister(lid) retires the loop'
+        Metrics::Cron.outcome('unknown_class', scheduler: Metrics::Cron::PERIODIC)
         logger.warn(message)
         return unless @unknown_reported.add?(loop_obj.lid)
 
@@ -979,6 +1056,15 @@ module Wurk
       end
 
       def enqueue!(loop_obj)
+        jid = push(loop_obj)
+        Metrics::Cron.outcome(jid ? 'accepted' : 'refused', scheduler: Metrics::Cron::PERIODIC)
+        jid
+      rescue StandardError
+        Metrics::Cron.error('push', scheduler: Metrics::Cron::PERIODIC)
+        raise
+      end
+
+      def push(loop_obj)
         aj = active_job_class(loop_obj.worker_class)
         return enqueue_active_job(aj, loop_obj) if aj
 
@@ -1073,6 +1159,34 @@ module Wurk
         persist(loop_obj)
       end
 
+      # Seconds between ticks. Checked where the poller is built and before a swarm
+      # forks: 0 would end the poller's thread in a process that goes on looking
+      # healthy.
+      def tick_interval(config)
+        value = config[:cron_tick_interval] || DEFAULT_TICK_SECONDS
+        seconds = value
+        seconds = Integer(value, exception: false) || Float(value, exception: false) unless value.is_a?(::Numeric)
+        return seconds if seconds&.to_f&.finite? && seconds.positive?
+
+        raise ArgumentError, "cron_tick_interval must be a number of seconds above 0 (got #{value.inspect})"
+      end
+
+      # What `TZ` sets this process to, nil when that is nothing or UTC.
+      def process_zone
+        zone = ENV['TZ'].to_s.delete_prefix(':')
+        zone unless zone.empty? || UTC_NAMES.include?(zone)
+      end
+
+      # An unknown zone does not stop a loop, it moves it: say so once per `said`,
+      # with everything needed to fix it.
+      def warn_unknown_zone(loop_obj, said)
+        error = loop_obj.zone_error
+        return unless error && said.add?([loop_obj.lid, loop_obj.tz])
+
+        Wurk.logger&.warn("[cron] #{loop_obj.klass} (#{loop_obj.schedule.inspect}, lid=#{loop_obj.lid}): #{error}. " \
+                          'It runs on UTC until its tz is an IANA or Rails timezone name')
+      end
+
       # `paused` is written with HSETNX, not HSET: a code-declared `paused:`
       # option is only the *initial* value at first registration, after which
       # the field belongs to the runtime (Web UI pause/unpause). Writing it
@@ -1124,7 +1238,7 @@ module Wurk
       # One SMEMBERS and one pipelined HGET per candidate, however many classes:
       # a boot registering C classes used to read every foreign loop C times.
       def prune_superseded(klass, keep_lids)
-        klasses = Array(klass)
+        klasses = Array(klass).to_set
         keep = Array(keep_lids)
         stale = Wurk.redis { |c| superseded_lids(c, klasses, keep) }
         stale.each { |lid| unregister(lid) }
@@ -1173,10 +1287,8 @@ module Wurk
       # leader child on its first tick. Opens no socket. `erb` and `yaml` need
       # no warming: Manager#load_file runs in the parent, at configuration.
       def prefork(manager)
-        manager&.loops&.each do |lp|
-          name = lp.tz_name
-          Parser.resolve_zone(name) if lp.tz.is_a?(String) && !name.empty?
-        end
+        manager&.loops&.each { |lp| Parser.find_zone(lp.tz_name) if lp.tz.is_a?(String) }
+        manager&.announce_zones
         nil
       end
 

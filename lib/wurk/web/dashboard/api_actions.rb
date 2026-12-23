@@ -2,6 +2,9 @@
 
 require_relative 'serializers'
 require_relative 'pagination'
+require_relative 'error_groups'
+require_relative 'job_filter'
+require_relative 'job_scan'
 
 module Wurk
   class Web
@@ -33,6 +36,13 @@ module Wurk
         MAX_HISTORY_DAYS = 180
         # Far past any real set; bounds a `?cursor=` before it reaches LRANGE.
         MAX_CURSOR = 1 << 40
+        # Entries one sweep request acts on, the cap the bulk `keys[]` action
+        # already has.
+        SWEEP_LIMIT = 1_000
+        # The longest time retries can be spread over: a day.
+        MAX_SPREAD_MINUTES = 1_440
+        # The share of its window a request that carries a spread on must have.
+        SPREAD_LEAST_LEFT = 0.1
 
         # Per-set action whitelists. Maps the SPA's action name to the
         # SortedEntry/JobSet method. Anything not listed 400s — keeps the bulk/
@@ -69,12 +79,9 @@ module Wurk
         # top, as Sidekiq Web's queue page does (free §25.4).
         def queue
           q = ::Wurk::Queue.new(params[:name].to_s)
-          page = ::Wurk::Api::Pagination.window(params)
-          gauges, jobs = queue_page(q, page, params[:direction].to_s == 'asc')
-          render json: {
-            name: q.name, size: gauges.size, latency: gauges.latency, paused: gauges.paused?,
-            **::Wurk::Api::Pagination.meta(page), jobs: jobs
-          }
+          gauges, paging, jobs = queue_page(q, params[:direction].to_s == 'asc')
+          render json: { name: q.name, size: gauges.size, latency: gauges.latency, paused: gauges.paused?, **paging,
+                         jobs: jobs.map { |record| ::Wurk::Api::Serializers.job_record(record) } }
         end
 
         # Empties one queue (UNLINK list + drop from the `queues` set).
@@ -122,8 +129,16 @@ module Wurk
         def retry_job    = single_entry_action(::Wurk::RetrySet.new, RETRY_ACTIONS, params[:cmd])
         def retries_bulk = bulk_entry_action(::Wurk::RetrySet.new, RETRY_ACTIONS)
 
+        def retry_groups = render_error_groups(::Wurk::RetrySet.new)
+
+        def retries_group
+          set = ::Wurk::RetrySet.new
+          params[:cmd].to_s == 'spread' ? spread_matching(set) : sweep_matching(set, RETRY_ACTIONS)
+        end
+
         def retries_all
           set = ::Wurk::RetrySet.new
+          return spread_matching(set) if params[:cmd].to_s == 'spread'
           return sweep_matching(set, RETRY_ACTIONS) if filtered_sweep?
 
           count = case params[:cmd].to_s
@@ -153,6 +168,9 @@ module Wurk
         # --- Dead set mutations --------------------------------------------------
         def dead_job  = single_entry_action(::Wurk::DeadSet.new, DEAD_ACTIONS, params[:cmd])
         def dead_bulk = bulk_entry_action(::Wurk::DeadSet.new, DEAD_ACTIONS)
+
+        def dead_groups = render_error_groups(::Wurk::DeadSet.new)
+        def dead_group  = sweep_matching(::Wurk::DeadSet.new, DEAD_ACTIONS)
 
         def dead_all
           set = ::Wurk::DeadSet.new
@@ -234,7 +252,7 @@ module Wurk
         def limiters
           page = ::Wurk::Api::Pagination.window(params)
           total, rows = ::Wurk::Web::Enterprise::Limits.page(
-            filter: params[:substr], offset: ::Wurk::Api::Pagination.offset(page), count: page[:count]
+            filter: page[:substr], offset: ::Wurk::Api::Pagination.offset(page), count: page[:count]
           )
           render json: { total: total, **::Wurk::Api::Pagination.meta(page),
                          limiters: rows.map { |name, meta| ::Wurk::Api::Serializers.limiter_row(name, meta) } }
@@ -272,7 +290,8 @@ module Wurk
         # matches the served period.
         def metrics
           minutes, hours = metrics_window_raw(params)
-          rows = ::Wurk::Web::Enterprise::Historical.top(minutes: minutes, hours: hours, class_filter: params[:substr])
+          prefix = ::Wurk::Api::Pagination.substr(params)
+          rows = ::Wurk::Web::Enterprise::Historical.top(minutes: minutes, hours: hours, class_filter: prefix)
           payload = { minutes: hours ? hours * 60 : minutes,
                       top_jobs: rows.map { |(klass, totals)| ::Wurk::Api::Serializers.metric_row(klass, totals) } }
           # hours is echoed only when the request used it, so a minutes request
@@ -319,23 +338,28 @@ module Wurk
         # Per-queue size/latency gauge time-series for the Metrics/Historical tab.
         # `:bucket` is 1m/5m/1h; `?window=24h` (s/m/h/d) is clamped to the bucket's
         # retention (`?days=N` as on #history); optional `?queue=<name>` narrows
-        # to one queue. Each queue's `points` are chart-ready.
+        # to one queue, `?queues[]=` to several (Metrics::Query::MAX_QUEUE_SERIES
+        # at most). Each queue's `points` are chart-ready. Without a queue named,
+        # `totals` is the depth of every queue together, past that cap too.
         def queue_history # rubocop:disable Metrics/AbcSize
           window = history_window(params)
-          queues = params[:queue].to_s.empty? ? nil : [params[:queue].to_s]
+          named = [*params[:queues], params[:queue]].map(&:to_s).reject(&:empty?)
+          queues = named unless named.empty?
           series = ::Wurk::Web::Enterprise::Historical.queue_history(params[:bucket].to_s, window: window,
                                                                                            queues: queues)
-          render json: {
+          body = {
             bucket: params[:bucket].to_s,
             window: window,
             queues: series.map { |row| ::Wurk::Api::Serializers.queue_history_series(row) }
           }
+          body[:totals] = ::Wurk::Web::Enterprise::Historical.queue_depths(body[:bucket], window: window) unless queues
+          render json: body
         rescue ::ArgumentError => e
           render json: { error: e.message }, status: :bad_request
         end
 
         def search
-          substr = params[:substr].to_s
+          substr = ::Wurk::Api::Pagination.substr(params)
           return render(json: { substr: substr, total: 0, hits: [], truncated: false }) if substr.empty?
 
           search = ::Wurk::Web::Search.new(substr, kinds: parse_search_kinds(params), limit: parse_search_limit(params))
@@ -403,7 +427,8 @@ module Wurk
           entries = entries_for(set, [params[:key]])
           return render(json: { error: 'unknown job' }, status: :not_found) if entries.empty?
 
-          render_applied(entries.size, apply_each(entries, method))
+          count, failures = apply(set, method, entries)
+          render_applied(count, failures)
         end
 
         # Bulk variant: `keys[]` + a single `cmd` applied to every resolved entry.
@@ -419,31 +444,39 @@ module Wurk
           # so this cap — not the page size — is the bound.
           return render(json: { error: 'too many keys (max 1000)' }, status: :bad_request) if keys.size > 1000
 
-          entries = entries_for(set, keys)
-          render_applied(entries.size, apply_each(entries, method))
+          count, failures = apply(set, method, entries_for(set, keys))
+          render_applied(count, failures)
         end
 
+        # [how many entries `method` was applied to, the failures].
+        #
         # One entry the client rejects (a payload failing validation, a raising
         # middleware) must not 500 the request with every later entry unapplied.
-        # SortedEntry has already put a failed entry back in its set, so the
-        # failure is reported per key and the loop moves on. A Redis error is not
+        # JobSet#bulk has already put a failed entry back in its set, so the
+        # failure is reported per key and the rest is done. A Redis error is not
         # per-entry — it propagates to the 503 handler instead of failing every
         # remaining key one by one.
-        def apply_each(entries, method)
-          entries.each_with_object([]) do |entry, failures|
-            entry.public_send(method)
-          rescue *::Wurk::Configuration::REDIS_ERROR_CLASSES
-            raise
-          rescue StandardError => e
-            ::Wurk.configuration.handle_exception(e, context: "Wurk::ApiController##{method}", jid: entry.jid)
-            failures << { key: entry.id, error: "#{e.class}: #{e.message}" }
+        def apply(set, method, entries)
+          failures = []
+          count = set.bulk(method, entries) do |failed, error|
+            raise error if ::Wurk::Configuration::REDIS_ERROR_CLASSES.any? { |klass| error.is_a?(klass) }
+
+            failed.each do |entry|
+              ::Wurk.configuration.handle_exception(error, context: "Wurk::ApiController##{method}", jid: entry.jid)
+              failures << { key: entry.id, error: refusal(error) }
+            end
           end
+          [count, failures]
         end
 
+        # A validation error quotes the arguments it refuses.
+        def refusal(error) = ::Wurk::Redact.hook ? error.class.to_s : "#{error.class}: #{error.message}"
+
         # 422 when any entry failed, so the SPA's error toast fires; `count` is
-        # what was applied either way.
-        def render_applied(total, failures, extra = {})
-          body = { ok: failures.empty?, count: total - failures.size, **extra }
+        # what was applied either way, short of the jobs another process got to
+        # first.
+        def render_applied(count, failures, extra = {})
+          body = { ok: failures.empty?, count: count, **extra }
           return render(json: body) if failures.empty?
 
           render json: body.merge(failed: failures), status: 422
@@ -487,33 +520,99 @@ module Wurk
           [total, summaries.map(&symbolize)]
         end
 
-        def filtered_sweep? = !params[:substr].to_s.empty?
+        def filtered_sweep? = !params[:substr].to_s.empty? || !params[:group].to_s.empty?
 
-        # `<set>/all/:cmd?substr=`: applies `cmd` to the entries the same filtered
-        # listing shows, newest first, at most SWEEP_LIMIT of them within the
-        # filter's scan budget per request. The answer carries `done` (the walk
-        # reached the end of the set) and `cursor`, the raw offset to send back as
-        # `?cursor=` to carry on: the rows examined minus those this request moved
-        # out of the set. Entries added or removed meanwhile above that offset
-        # shift it, so a resumed sweep can re-examine or skip a few rows.
+        # `<set>/all/:cmd?substr=` and `<set>/groups/:group/:cmd`: applies `cmd`
+        # to the entries the same narrowed listing shows, newest first, at most
+        # SWEEP_LIMIT of them within the scan budget per request. The answer
+        # carries `done` (the walk reached the end of the set) and `cursor`, the
+        # raw offset to send back as `?cursor=` to carry on: the rows examined
+        # minus those this request moved out of the set. Entries added or removed
+        # meanwhile above that offset shift it, so a resumed sweep can re-examine
+        # or skip a few rows.
         def sweep_matching(set, actions)
           method = actions[params[:cmd].to_s]
           return render(json: { error: 'unknown action' }, status: :bad_request) unless method
+          return refuse_group if malformed_group?
 
-          entries, scanned_to, done = matching_entries(set)
-          failures = apply_each(entries, method)
-          cursor = scanned_to - (entries.size - failures.size)
-          render_applied(entries.size, failures, matched: entries.size, done: done, cursor: cursor)
+          scan = JobScan.over_set(set, scan_cursor)
+          entries = first_matches(scan)
+          count, failures = apply(set, method, entries)
+          render_applied(count, failures, swept(scan, entries.size, failures.size))
         end
 
-        # [the matches from `?cursor=`, the raw offset the walk stopped at, done].
-        def matching_entries(set)
-          from = ::Wurk::Api::Pagination.clamp_int(params[:cursor], 0, MAX_CURSOR, 0)
-          rows = ::Wurk::Api::Pagination.walk(from) { |offset, count| set.snapshot(offset, count).last }
-          entries, examined, done = ::Wurk::Api::Pagination.matching(rows, params[:substr].to_s) do |entry|
-            ::Wurk::Api::Serializers.sorted_entry(entry)
-          end
-          [entries, from + examined, done]
+        # At most SWEEP_LIMIT of the entries this request is narrowed to.
+        def first_matches(scan)
+          entries = []
+          scan.each_match(job_filter) { |entry| break if (entries << entry).size >= SWEEP_LIMIT }
+          entries
+        end
+
+        # Where a sweep stands. The entries it matched are out of the rows it
+        # has walked past, save those it had to put back.
+        def swept(scan, matched, kept = 0)
+          { matched: matched, done: scan.done?, cursor: scan.from + scan.scanned - matched + kept }
+        end
+
+        # `retries/all/spread` and `retries/groups/:group/spread`: retries due
+        # after the next `?minutes=` are moved to times spread evenly over them,
+        # so a backlog does not land on whatever just recovered all at once. A
+        # sweep like #sweep_matching, over a set read latest first: it is done at
+        # the first entry due by `until`, whose own time stands, and where the
+        # moved entries land behind it. `until` is answered for the client to
+        # send back, or every request would open a window of its own.
+        def spread_matching(set)
+          return refuse_group if malformed_group?
+
+          window = spread_window
+          scan = JobScan.over_set(set, scan_cursor, above: window.end)
+          jobs = first_matches(scan)
+          moved = set.spread(jobs.map(&:value), window)
+          render json: { ok: true, count: moved, **swept(scan, jobs.size), until: window.end }
+        end
+
+        # From now to `?until=`, which cannot reach past `?minutes=` from now.
+        # Refused when hardly any of it is left: what is still to be moved would
+        # all fall due at once, the very thing a spread is for.
+        def spread_window
+          now = ::Time.now.to_f
+          seconds = spread_minutes * 60
+          ends = ::Wurk::Api::Pagination.clamp_float(params[:until], now, now + seconds, now + seconds)
+          return now..ends if ends - now >= seconds * SPREAD_LEAST_LEFT
+
+          raise ::Wurk::Api::Pagination::BadParam, 'the time to spread these retries over has run out: start again'
+        end
+
+        def spread_minutes
+          minutes = ::Wurk::Api::Pagination.clamp_int(params[:minutes], 0, MAX_SPREAD_MINUTES + 1, 0)
+          return minutes if minutes.between?(1, MAX_SPREAD_MINUTES)
+
+          raise ::Wurk::Api::Pagination::BadParam, 'bad minutes'
+        end
+
+        def scan_cursor = ::Wurk::Api::Pagination.clamp_int(params[:cursor], 0, MAX_CURSOR, 0)
+
+        # What narrows this request's jobs, nil when nothing does.
+        def job_filter
+          substr = ::Wurk::Api::Pagination.substr(params)
+          text = JobFilter::Substring.new(substr) unless substr.empty?
+          params[:group].to_s.empty? ? text : JobFilter::Group.new(params[:group].to_s, within: text)
+        end
+
+        # Refused, never ignored: without its group an action would reach more
+        # than was asked for.
+        def malformed_group? = !params[:group].to_s.empty? && !params[:group].to_s.match?(JobFilter::Group::ID)
+
+        def refuse_group = render(json: { error: 'bad group' }, status: :bad_request)
+
+        # The errors behind a set, from the stretch of it `?cursor=` starts.
+        # Counts cover that stretch only; #scan_meta's `next_cursor` says so.
+        def render_error_groups(set)
+          scan = JobScan.over_set(set, scan_cursor)
+          tally = ErrorGroups::Tally.new
+          scan.each_match(nil) { |entry| tally.add(entry) }
+          render json: { total: scan.total, cursor: scan.from, scanned: scan.scanned, next_cursor: scan.next_offset,
+                         folded: tally.folded, groups: tally.to_a }
         end
 
         # UNLINKs the whole set, returning the count removed (read before clearing
@@ -531,20 +630,36 @@ module Wurk
         # while wrongly enqueueing jobs scheduled *after* the operator clicked.
         # Entries removed concurrently no-op their apply.
         def drain_set(set, method)
-          entries = set.to_a
-          render_applied(entries.size, apply_each(entries, method))
+          count, failures = apply(set, method, set.to_a)
+          render_applied(count, failures)
         end
 
         def render_sorted_set(set)
+          return refuse_group if malformed_group?
+
           page = ::Wurk::Api::Pagination.window(params)
-          total, entries = page_rows(set, page) { |entry| ::Wurk::Api::Serializers.sorted_entry(entry) }
-          render json: { total: total, **::Wurk::Api::Pagination.meta(page), entries: entries }
+          total, paging, entries = sorted_set_page(set, page, job_filter)
+          render json: { total: total, **paging,
+                         entries: entries.map { |entry| ::Wurk::Api::Serializers.sorted_entry(entry) } }
         end
 
-        # [total, rows] of one listing page. Unfiltered, the page is read straight
-        # off Redis at its offset (the set's #snapshot), so page 999 costs what
-        # page 0 does; a filter counts matching rows, so it walks the set through
-        # the same #snapshot, bounded by FILTER_SCAN_LIMIT.
+        # [size, paging fields, entries] of one page. Unfiltered, it is read
+        # straight off Redis at its offset, so page 999 costs what page 0 does; a
+        # filter counts matches, so it scans the set up to its budget.
+        def sorted_set_page(set, page, filter)
+          offset = ::Wurk::Api::Pagination.offset(page)
+          unless filter
+            total, entries = set.snapshot(offset, page[:count])
+            return [total, ::Wurk::Api::Pagination.meta(page), entries]
+          end
+
+          scan = JobScan.over_set(set, scan_cursor)
+          matched, entries = scan.page(filter, offset, page[:count])
+          [scan.total, ::Wurk::Api::Pagination.scan_meta(page, scan, matched), entries]
+        end
+
+        # [total, rows] of one batch or flow page: the set's #snapshot at its
+        # offset, or a walk of it under a filter.
         def page_rows(set, page, &)
           if page[:substr].empty?
             total, members = set.snapshot(::Wurk::Api::Pagination.offset(page), page[:count])
@@ -555,16 +670,20 @@ module Wurk
           [set.size, ::Wurk::Api::Pagination.slice(rows, page, &)]
         end
 
-        # The gauges (anything answering size/latency/paused?) and the page's rows.
-        def queue_page(queue, page, oldest_first)
-          serialize = ->(rec) { ::Wurk::Api::Serializers.job_record(rec) }
-          unless page[:substr].empty?
-            rows = ::Wurk::Api::Pagination.walk { |offset, count| queue_records(queue, offset, count, oldest_first).last }
-            return [queue, ::Wurk::Api::Pagination.slice(rows, page, &serialize)]
+        # [the gauges (anything answering size/latency/paused?), paging fields,
+        # the page's records].
+        def queue_page(queue, oldest_first)
+          page = ::Wurk::Api::Pagination.window(params)
+          offset = ::Wurk::Api::Pagination.offset(page)
+          filter = job_filter
+          unless filter
+            snapshot, records = queue_records(queue, offset, page[:count], oldest_first)
+            return [snapshot, ::Wurk::Api::Pagination.meta(page), records]
           end
 
-          snapshot, records = queue_records(queue, ::Wurk::Api::Pagination.offset(page), page[:count], oldest_first)
-          [snapshot, records.map(&serialize)]
+          scan = JobScan.over_queue(scan_cursor) { |at, count| queue_records(queue, at, count, oldest_first) }
+          matched, records = scan.page(filter, offset, page[:count])
+          [queue, ::Wurk::Api::Pagination.scan_meta(page, scan, matched), records]
         end
 
         # [snapshot, its records in listing order]. Oldest first reads the same

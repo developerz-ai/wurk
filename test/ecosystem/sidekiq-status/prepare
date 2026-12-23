@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# FLUSHALL reaches every DB of the server; the harness owns DB 15 alone.
+grep -rl flushall spec | xargs sed -i 's/flushall/flushdb/g'
+
+# The suite POSTs without Sec-Fetch-Site, which the Sidekiq 8 CSRF model Wurk matches denies.
+sed -i "s/^    env 'rack.session', {}/&\n    header 'Sec-Fetch-Site', 'same-origin'/" spec/lib/sidekiq-status/web_spec.rb
+grep -q Sec-Fetch-Site spec/lib/sidekiq-status/web_spec.rb
+
+# `start_server` gives its jobs 0.2s to be picked up before it sends TERM. Wurk takes
+# longer than that from fork to first job, so `.stop!` found its job never started, and
+# an expiry example read the client's TTL instead of the worker's. It waits for the
+# queues to drain first, for at most 30s.
+sed -i 's/^  sleep 0\.2$/  300.times { Sidekiq::Queue.all.sum(\&:size).zero? ? break : sleep(0.1) }\n&/' spec/spec_helper.rb
+grep -q 'Sidekiq::Queue.all.sum' spec/spec_helper.rb
+
+# The "Remove" example waits for `queued` and `working`, then deletes the status. The
+# worker's `complete`, a moment later, could write it back. It waits for that one too,
+# as its own comment ("Create a completed job first") asks.
+sed -i -z 's/capture_status_updates(2) do\n      StubJob\.perform_async/capture_status_updates(3) do\n      StubJob.perform_async/' \
+  spec/lib/sidekiq-status/web_spec.rb
+grep -A1 'capture_status_updates(3)' spec/lib/sidekiq-status/web_spec.rb | grep -q StubJob

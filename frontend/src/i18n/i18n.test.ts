@@ -324,6 +324,21 @@ describe('setLocale()', () => {
     expect(root.dir).toBe('rtl');
   });
 
+  // `session[:locale]` is Sidekiq's key and a common one in host apps, so it is
+  // often set by something other than this menu. A pick made here is newer.
+  it('takes effect over the session locale it was picked against', () => {
+    window.__WURK_SESSION_LOCALE__ = 'ja';
+    setLocale('de');
+    expect(detectLocale()).toBe('de');
+  });
+
+  it('yields to a session locale set after the pick', () => {
+    window.__WURK_SESSION_LOCALE__ = 'ja';
+    setLocale('de');
+    window.__WURK_SESSION_LOCALE__ = 'fr';
+    expect(detectLocale()).toBe('fr');
+  });
+
   it('rejects a malformed tag instead of persisting it', () => {
     setLocale('not a locale');
     expect(localStorage.getItem('wurk.locale')).toBeNull();

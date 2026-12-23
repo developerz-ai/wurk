@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import Search from './Search';
-import { renderPage } from '../test-page';
+import { renderPage, requests, stubFetch } from '../test-page';
 import { t } from '../i18n';
 
 const NOW = Date.now() / 1000;
@@ -65,6 +65,57 @@ describe('Search', () => {
     // Kind badges: both the retry and the queue hit are surfaced.
     expect(screen.getByText(t('search.kind.retry'))).toBeInTheDocument();
     expect(screen.getByText(t('search.kind.queue'))).toBeInTheDocument();
+  });
+
+  describe('acting on a hit', () => {
+    const saved = { showModal: HTMLDialogElement.prototype.showModal, close: HTMLDialogElement.prototype.close };
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn();
+      HTMLDialogElement.prototype.close = vi.fn();
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+    });
+    afterEach(() => {
+      Object.assign(HTMLDialogElement.prototype, saved);
+      vi.restoreAllMocks();
+    });
+
+    const open = async (hit: unknown, options = {}) => {
+      const fetchMock = stubFetch(
+        (url) => (url.pathname.endsWith('/api/search') ? { substr: 'Boom', total: 1, hits: [hit], truncated: false } : { ok: true }),
+        options,
+      );
+      renderPage('/search?q=Boom', '/search', Search);
+      const row = (await screen.findByText('BoomJob')).closest('tr')!;
+      expect(row).toHaveAttribute('tabindex', '0');
+      fireEvent.keyDown(row, { key: 'Enter' });
+      await screen.findByText(t('job.args'));
+      return fetchMock;
+    };
+    const posts = (fetchMock: ReturnType<typeof stubFetch>) =>
+      requests(fetchMock).filter(({ method }) => method === 'POST').map(({ url, init }) => [decodeURIComponent(url.pathname), JSON.parse(String(init!.body))]);
+
+    it('opens a retry and retries it in place', async () => {
+      const fetchMock = await open(RETRY_HIT);
+
+      fireEvent.click(screen.getByRole('button', { name: t('actions.retry'), hidden: true }));
+
+      await waitFor(() => expect(posts(fetchMock)).toEqual([[`/wurk/api/retries/${RETRY_HIT.score}|jid-boom-1`, { cmd: 'retry' }]]));
+    });
+
+    it('can only delete a job still waiting in a queue', async () => {
+      const fetchMock = await open(QUEUE_HIT);
+      expect(screen.queryByRole('button', { name: t('actions.retry'), hidden: true })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: t('actions.delete'), hidden: true }));
+
+      await waitFor(() => expect(posts(fetchMock)).toEqual([['/wurk/api/queues/default/delete', { jid: 'jid-boom-2' }]]));
+    });
+
+    it('offers no action in read-only mode', async () => {
+      await open(RETRY_HIT, { readOnly: true });
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: t('actions.delete'), hidden: true })).toBeNull());
+    });
   });
 
   it('shows the truncated banner when the scan stopped early', async () => {

@@ -107,6 +107,66 @@
   promise: >-
     - `batch_size` — default 1000 (or 100 if scheduled)
   oracles: [ClientPushParityTest#test_push_bulk_slices_by_batch_size]
+- id: client.bulk-options
+  area: client
+  behavior: push_bulk reads its own options under Symbol or String keys, treats a nil one as absent, and never writes them into a job.
+  source: docs/target/sidekiq-free.md#L562
+  promise: >-
+    `batch_size` — default 1000 (or 100 if scheduled)
+  oracles:
+    - ClientInputsParityTest#test_push_bulk_takes_batch_size_as_a_symbol
+    - ClientInputsParityTest#test_push_bulk_takes_one_at_as_a_symbol
+    - ClientInputsParityTest#test_push_bulk_takes_an_at_per_job_as_a_symbol
+    - ClientInputsParityTest#test_push_bulk_takes_spread_interval_as_a_symbol
+    - ClientInputsParityTest#test_push_bulk_reads_a_nil_String_batch_size_as_absent
+- id: client.bulk-middleware-halt
+  area: client
+  behavior: Middleware that answers false or nil for one row of a bulk halts that row only and leaves a nil in its place.
+  source: docs/target/sidekiq-free.md#L565
+  promise: >-
+    returns array of jids (may contain nils for middleware-halted entries)
+  oracles: [ClientInputsParityTest#test_middleware_answering_false_halts_only_its_own_job]
+- id: client.via
+  area: client
+  behavior: Client.via sends the block's pushes to the pool it is given, ahead of a pool the job class declares, and nests.
+  source: docs/target/sidekiq-free.md#L527
+  promise: >-
+    self.via(pool) { ... }            # thread-local pool override
+  oracles:
+    - ClientInputsParityTest#test_via_outranks_the_pool_a_job_class_declares
+    - ClientInputsParityTest#test_via_outranks_the_pool_a_job_class_declares_for_a_bulk
+    - ClientInputsParityTest#test_via_nests
+- id: client.cancel-timestamp
+  area: client
+  behavior: Client#cancel! answers when the job was cancelled, also when it is called again.
+  source: docs/target/sidekiq-free.md#L518
+  promise: >-
+    mark IterableJob cancelled; returns timestamp
+  oracles: [ClientInputsParityTest#test_cancelling_twice_keeps_the_first_timestamp]
+- id: job.iterable-lifecycle
+  area: worker
+  behavior: An iterable job calls on_start or on_resume once its enumerator is built, on_stop whenever a run ends, on_cancel when cancelled and on_complete when it will not resume.
+  source: docs/target/sidekiq-free.md#L474
+  promise: >-
+    def on_start ; on_resume ; on_stop ; on_cancel ; on_complete
+  oracles:
+    - IterableLifecycleParityTest#test_a_completed_run_stops_then_completes
+    - IterableLifecycleParityTest#test_the_enumerator_is_built_before_the_start_hook
+    - IterableLifecycleParityTest#test_a_resumed_run_builds_from_the_cursor_then_resumes
+    - IterableLifecycleParityTest#test_a_cancelled_run_cancels_stops_and_completes_without_iterating
+    - IterableLifecycleParityTest#test_an_enumerator_of_nil_finishes_the_job_without_running_a_hook
+    - IterableLifecycleParityTest#test_throwing_abort_ends_the_iteration_and_completes_the_job
+- id: job.iterable-runtime-limit
+  area: worker
+  behavior: max_iteration_runtime, off by default, interrupts a run between items and puts the job behind the ones already queued.
+  source: docs/target/sidekiq-free.md#L269
+  promise: >-
+    max_iteration_runtime: nil,
+  oracles:
+    - IterableLifecycleParityTest#test_a_run_past_the_limit_is_interrupted_with_its_place_saved
+    - IterableLifecycleParityTest#test_a_job_over_the_limit_finishes_across_several_runs
+    - IterableLifecycleParityTest#test_a_job_over_the_limit_lets_the_queue_go_first
+    - IterableLifecycleParityTest#test_without_a_limit_a_slow_job_runs_through
 - id: worker.enqueue-helpers
   area: worker
   behavior: Client enqueue helpers enqueue worker arguments.
@@ -124,7 +184,7 @@
 - id: worker.active-job
   area: worker
   behavior: ActiveJob payloads use the Sidekiq wrapper class.
-  source: docs/target/sidekiq-free.md#L1563-L1571
+  source: docs/target/sidekiq-free.md#L1564-L1572
   promise: >-
     - `class` = `"Sidekiq::ActiveJob::Wrapper"` (pre-8 payloads carry `"ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper"`; readers accept both)
   oracles: [ClientPushParityTest#test_active_job_payload_uses_the_sidekiq_wrapper_class]
@@ -316,7 +376,7 @@
     A Pro-shaped string marker on b-<bid>-success has the same Redis type as
     Wurk's "already fired" marker but the opposite meaning, so the :success
     callback is lost silently while the :complete callback still fires.
-  source: docs/idea/parity-divergences.md#L872-L899
+  source: docs/idea/parity-divergences.md#L890-L917
   promise: >-
     The loss is event-specific: the `EXISTS` gate reads `b-<bid>-<event>` per
     event, so a Pro-shaped string on `b-<bid>-success` makes the gate return
@@ -444,7 +504,7 @@
 - id: limiter.cap-divergence
   area: limiters
   behavior: Wurk sends reschedule-cap exhaustion directly to dead rather than ordinary retries.
-  source: docs/idea/parity-divergences.md#L112-L117
+  source: docs/idea/parity-divergences.md#L115-L120
   promise: >-
     once the cap is hit, the job goes straight
     to the dead set tagged `rate_limited` instead of re-raising into the normal
@@ -488,7 +548,7 @@
 - id: fetch.deferred-ack
   area: reliable-fetch
   behavior: Successful acknowledgements are removed on the next fetch.
-  source: docs/idea/parity-divergences.md#L411-L415
+  source: docs/idea/parity-divergences.md#L429-L433
   promise: >-
     the `LREM
     <private list> 1 <job JSON>` that retires it is held in the fetcher and sent in
@@ -497,7 +557,7 @@
 - id: fetch.terminate-ack
   area: reliable-fetch
   behavior: Termination flushes deferred acknowledgements.
-  source: docs/idea/parity-divergences.md#L411-L419
+  source: docs/idea/parity-divergences.md#L429-L437
   promise: >-
     Any pending ACK is flushed — as its own round
     trip — before the fetcher blocks in `BLMOVE`, before the all-paused/no-queues
@@ -505,66 +565,78 @@
     `bulk_requeue` at shutdown.
   oracles: [ReliableFetchParityTest#test_acknowledged_job_is_gone_after_terminate]
 # Free §31 gotchas: scope each claim to the existing assertions, including divergences.
+- id: processor.skip-outcome
+  area: worker
+  behavior: >-
+    A run that ends in JobRetry::Skip is acknowledged and counted as processed, and is neither counted nor logged
+    as failed. The spec states the ack; the counter and log rule is Sidekiq 8.1.8's (#7103).
+  source: docs/target/sidekiq-free.md#L823
+  promise: >-
+    `uow.acknowledge` on success (or `Skip`/`Handled`)
+  oracles:
+    - JobSkipParityTest#test_a_skipped_job_is_acknowledged
+    - JobSkipParityTest#test_a_skipped_job_counts_as_processed_and_not_as_failed
+    - JobSkipParityTest#test_a_skipped_job_logs_its_start_and_no_fail
 - id: gotcha.fetch-fifo
   area: reliable-fetch
   behavior: Immediate jobs are fetched oldest first from the public queue tail; Wurk uses reliable fetch rather than OSS BRPOP.
-  source: docs/target/sidekiq-free.md#L1596
+  source: docs/target/sidekiq-free.md#L1597
   promise: >-
     **Immediate jobs** go to `queue:<name>` (LPUSH, BRPOP fetch — so FIFO from tail).
   oracles: [ReliableFetchParityTest#test_fetch_is_fifo]
 - id: gotcha.reliable-ack-divergence
   area: reliable-fetch
   behavior: Unlike OSS no-op acknowledgement, Wurk's reliable-only fetch removes acknowledged jobs after the next fetch or termination flush.
-  source: docs/target/sidekiq-free.md#L1602
+  source: docs/target/sidekiq-free.md#L1603
   promise: >-
     **`UnitOfWork#acknowledge`** is a no-op in OSS (reliable fetch is Pro-only).
   oracles: [ReliableFetchParityTest#test_acknowledged_job_is_gone_after_the_next_fetch, ReliableFetchParityTest#test_acknowledged_job_is_gone_after_terminate]
 - id: gotcha.shutdown-bulk-requeue
   area: reliable-fetch
   behavior: Shutdown bulk_requeue returns in-progress jobs to their own public queues exactly once at the fetch end, excluding acknowledged jobs after flushing Wurk's deferred ACKs.
-  source: docs/target/sidekiq-free.md#L1603
+  source: docs/target/sidekiq-free.md#L1604
   promise: >-
     **`bulk_requeue` on hard shutdown** uses `RPUSH` (head of queue, FIFO preserved).
   oracles: [ReliableFetchParityTest#test_bulk_requeue_returns_every_in_progress_job_once, ReliableFetchParityTest#test_bulk_requeue_puts_jobs_at_the_fetch_end, ReliableFetchParityTest#test_bulk_requeue_never_resurrects_an_acknowledged_job]
 - id: gotcha.dead-trim-on-kill
   area: dead-set
   behavior: DeadSet kill trims by default but explicit trim false bypasses trimming; separate trim oracles establish age and rank removal semantics.
-  source: docs/target/sidekiq-free.md#L1600
+  source: docs/target/sidekiq-free.md#L1601
   promise: >-
     **Dead set trim** happens on every kill: `ZREMRANGEBYSCORE dead -inf (now - dead_timeout)` + `ZREMRANGEBYRANK dead 0 -dead_max_jobs`.
   oracles: [DataApiParityTest#test_dead_set_kill_trims_unless_told_not_to, DataApiParityTest#test_dead_set_trim_by_age, DataApiParityTest#test_dead_set_trim_by_max_jobs_matches_zremrangebyrank_0_minus_max]
 - id: gotcha.stats-heartbeat-busy-count
   area: data-api
   behavior: Stats workers_size reads the sum of process heartbeat busy fields, not the number of processes.
-  source: docs/target/sidekiq-free.md#L1605
+  source: docs/target/sidekiq-free.md#L1606
   promise: >-
     **`workers` count** = sum of `busy` HASH field across processes
   oracles: [DataApiParityTest#test_stats_reads_counters_set_sizes_and_slow_aggregates]
 - id: gotcha.work-set-heartbeat-busy-count
   area: data-api
   behavior: WorkSet size reads the sum of process heartbeat busy fields rather than the work-hash entry count.
-  source: docs/target/sidekiq-free.md#L1605
+  source: docs/target/sidekiq-free.md#L1606
   promise: >-
     **`workers` count** = sum of `busy` HASH field across processes
   oracles: [DataApiParityTest#test_work_set_size_sums_busy_and_find_work]
 - id: gotcha.queue-pause-divergence
   area: data-api
   behavior: Unlike OSS always-false paused?, Wurk supports Pro pausing; pause and unpause update the paused set and paused? reflects membership.
-  source: docs/target/sidekiq-free.md#L1606
+  source: docs/target/sidekiq-free.md#L1607
   promise: >-
     **`paused` set** is read but never written in OSS — `Queue#paused?` always returns `false`.
   oracles: [DataApiParityTest#test_queue_pause_and_unpause_use_the_paused_set]
 - id: gotcha.heartbeat-work-hash-refresh
   area: heartbeat
   behavior: Each heartbeat clears the identity work hash with UNLINK and repopulates it with current work.
-  source: docs/target/sidekiq-free.md#L1608
+  source: docs/target/sidekiq-free.md#L1609
   promise: >-
     **Heartbeat clears `<identity>:work`** on each beat: `UNLINK` + repopulate.
   oracles: [DataApiParityTest#test_heartbeat_refreshes_the_work_hash]
 - id: gotcha.process-cleanup
   area: data-api
   behavior: ProcessSet cleanup prunes identities without heartbeat info and rate-limits subsequent cleanup using process_cleanup with a TTL of at most 60 seconds.
-  source: docs/target/sidekiq-free.md#L1609
+  source: docs/target/sidekiq-free.md#L1610
   promise: >-
     **Process cleanup** in `ProcessSet#cleanup`: rate-limited via `SET process_cleanup "1" NX EX 60`. Prunes identities whose `info` field is gone (TTL expired).
   oracles: [DataApiParityTest#test_process_set_cleanup_prunes_dead_identities_once_a_minute]
@@ -622,7 +694,7 @@
 - id: crypto.decrypt-failure
   area: encryption
   behavior: A decrypt failure dead-sets the job tagged with Wurk::Encryption::DecryptionError and never retries it.
-  source: docs/idea/parity-divergences.md#L1236-L1238
+  source: docs/idea/parity-divergences.md#L1291-L1293
   promise: >-
     a decrypt failure (unknown key version, a key resolver that returns nil or
     raises, a corrupt envelope) raises `Wurk::Encryption::DecryptionError`,
@@ -667,7 +739,7 @@
 - id: web.api-bearer
   area: machine-api
   behavior: Bearer tokens are compared in constant time against every configured token.
-  source: docs/api-http.md#L148-L150
+  source: docs/api-http.md#L150-L152
   promise: >-
     time against every registered token — no early exit on a match — so timing
     can't leak which token, or how much of one, a caller guessed right.
@@ -675,28 +747,28 @@
 - id: web.api-missing-token
   area: machine-api
   behavior: Missing credentials return 401 with a Bearer challenge.
-  source: docs/api-http.md#L168
+  source: docs/api-http.md#L170
   promise: >-
     - **No token presented** → `401`, `WWW-Authenticate: Bearer realm="wurk"`.
   oracles: [WebApiParityTest#test_a_missing_bearer_token_is_challenged]
 - id: web.api-scope
   area: machine-api
   behavior: Valid credentials with insufficient scope return 403, not 404.
-  source: docs/api-http.md#L170
+  source: docs/api-http.md#L172
   promise: >-
     - **Valid token, wrong scope** → `403` (`insufficient_scope`), `WWW-Authenticate` names the scope required
   oracles: [WebApiParityTest#test_a_token_without_the_required_scope_is_refused]
 - id: web.api-admin
   area: machine-api
   behavior: Admin scope implies enqueue and read permissions plus destructive routes.
-  source: docs/api-http.md#L158
+  source: docs/api-http.md#L160
   promise: >-
     | `admin` | everything — implies `enqueue` and `read`, plus the destructive routes (`DELETE /jobs/:jid`, queue pause/unpause, process quiet/stop) |
   oracles: [WebApiParityTest#test_the_admin_scope_implies_enqueue_and_read]
 - id: web.api-prefix
   area: machine-api
   behavior: Discovery URLs derive from the request mount prefix rather than a hardcoded path.
-  source: docs/api-http.md#L53-L56
+  source: docs/api-http.md#L55-L58
   promise: >-
     prefix — every URL it emits (including the discovery document's `url` field)
     is derived from `SCRIPT_NAME`.
@@ -704,7 +776,7 @@
 - id: web.api-idempotency-divergence
   area: machine-api
   behavior: An unknown write outcome retains the pending idempotency key until TTL to avoid duplicate enqueue.
-  source: docs/idea/parity-divergences.md#L782-L784
+  source: docs/idea/parity-divergences.md#L800-L802
   promise: >-
     an unknown outcome (lost reply) keeps the key pending until its TTL (1h default), so a client retry gets 409 "in progress" rather than a second enqueue.
   oracles: [WebApiParityTest#test_a_lost_reply_keeps_the_idempotency_key_pending_until_its_ttl]
@@ -958,21 +1030,21 @@
 - id: module.server-flag
   area: module
   behavior: server? reports whether this process is running workers, false in a client process and true in a worker.
-  source: docs/idea/parity-divergences.md#L1868-L1876
+  source: docs/idea/parity-divergences.md#L1922-L1930
   promise: >-
     `Sidekiq.server?` reports whether this process is running workers. It is false in a client process and true in a worker process.
   oracles: [ModuleApiParityTest#test_server_flag]
 - id: module.pro-flag
   area: module
   behavior: Sidekiq.pro? returns false even though the Sidekiq::Pro namespace exists.
-  source: docs/target/sidekiq-free.md#L1631
+  source: docs/target/sidekiq-free.md#L1632
   promise: >-
     `Sidekiq.pro?` / `Sidekiq.ent?` are the gates — Wurk should return `false` from both.
   oracles: [ModuleApiParityTest#test_pro_flag]
 - id: module.ent-flag
   area: module
   behavior: Sidekiq.ent? returns false even though the Sidekiq::Enterprise namespace exists.
-  source: docs/target/sidekiq-free.md#L1631
+  source: docs/target/sidekiq-free.md#L1632
   promise: >-
     `Sidekiq.pro?` / `Sidekiq.ent?` are the gates — Wurk should return `false` from both.
   oracles: [ModuleApiParityTest#test_ent_flag]
@@ -1633,56 +1705,56 @@
 - id: logger.inheritance
   area: logging
   behavior: Sidekiq::Logger inherits from Ruby Logger.
-  source: docs/target/sidekiq-free.md#L1576
+  source: docs/target/sidekiq-free.md#L1577
   promise: >-
     `Sidekiq::Logger` — `Logger` subclass.
   oracles: [LoggerParityTest#test_inheritance]
 - id: logger.default-level
   area: logging
   behavior: Sidekiq::Logger defaults to INFO level.
-  source: docs/target/sidekiq-free.md#L1576
+  source: docs/target/sidekiq-free.md#L1577
   promise: >-
     Default level INFO.
   oracles: [LoggerParityTest#test_default_level]
 - id: logger.pretty-tty
   area: logging
   behavior: Pretty is the default formatter for TTY logging.
-  source: docs/target/sidekiq-free.md#L1577
+  source: docs/target/sidekiq-free.md#L1578
   promise: >-
     - `Sidekiq::Logger::Formatters::Pretty` (TTY default)
   oracles: [LoggerParityTest#test_pretty_tty]
 - id: logger.dyno-formatter
   area: logging
   behavior: WithoutTimestamp is selected when DYNO is set.
-  source: docs/target/sidekiq-free.md#L1578
+  source: docs/target/sidekiq-free.md#L1579
   promise: >-
     - `Sidekiq::Logger::Formatters::WithoutTimestamp` (when `ENV["DYNO"]` set)
   oracles: [LoggerParityTest#test_dyno_formatter]
 - id: logger.json-opt-in
   area: logging
   behavior: The JSON formatter can be explicitly selected.
-  source: docs/target/sidekiq-free.md#L1579
+  source: docs/target/sidekiq-free.md#L1580
   promise: >-
     - `Sidekiq::Logger::Formatters::JSON` (opt-in)
   oracles: [LoggerParityTest#test_json_opt_in]
 - id: logger.context-with
   area: logging
   behavior: Context.with exposes the supplied logging context within its block.
-  source: docs/target/sidekiq-free.md#L1581
+  source: docs/target/sidekiq-free.md#L1582
   promise: >-
     `Sidekiq::Context.with(hash) { ... }`
   oracles: [LoggerParityTest#test_context_with]
 - id: logger.context-add
   area: logging
   behavior: Context.add adds a key and value to logging context.
-  source: docs/target/sidekiq-free.md#L1581
+  source: docs/target/sidekiq-free.md#L1582
   promise: >-
     `Sidekiq::Context.add(k, v)`
   oracles: [LoggerParityTest#test_context_add]
 - id: logger.context-thread-local
   area: logging
   behavior: The logging context is thread-local and lives under Wurk's own context key.
-  source: docs/idea/parity-divergences.md#L1878-L1886
+  source: docs/idea/parity-divergences.md#L1932-L1940
   promise: >-
     `Sidekiq::Context` stores its thread-local logging context under `Thread.current[:wurk_context]`. A context added on one thread is not visible on another.
   oracles: [LoggerParityTest#test_context_thread_local]
@@ -1697,14 +1769,14 @@
 - id: web.head-root-probe
   area: dashboard
   behavior: HEAD / is a health check that reaches Redis with LLEN queue:default.
-  source: docs/target/sidekiq-free.md#L1398
+  source: docs/target/sidekiq-free.md#L1399
   promise: >-
     Heartbeat: `HEAD /` calls `LLEN queue:default`.
   oracles: [WebStatsRoutesParityTest#test_head_root_is_a_redis_health_check]
 - id: web.stats-routes
   area: dashboard
   behavior: GET /stats and GET /stats/queues answer JSON in upstream's shape; GET /dashboard/stats redirects to /stats.
-  source: docs/target/sidekiq-free.md#L1468
+  source: docs/target/sidekiq-free.md#L1469
   promise: >-
     | GET | `/stats` | JSON stats (`sidekiq`, `redis`, `server_utc_time`) |
   oracles: [WebStatsRoutesParityTest#test_stats_answers_upstream_shape, WebStatsRoutesParityTest#test_stats_queues_answers_name_to_size, WebStatsRoutesParityTest#test_dashboard_stats_redirects_to_stats, WebStatsRoutesParityTest#test_a_falsey_authorization_block_refuses_stats]

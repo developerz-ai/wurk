@@ -10,8 +10,8 @@ module Wurk
     # by `Worker.set(opts)`. Holds string-keyed overrides and exposes the
     # same `perform_*` surface as the worker class itself.
     #
-    # `set(sync: true)` makes `perform_async` invoke `perform_inline` —
-    # required for testing-mode parity.
+    # `set(sync: true)` makes `perform_async` and `perform_in` run the job here
+    # and now through `perform_inline`, as in Sidekiq.
     #
     # Spec: docs/target/sidekiq-free.md §6.3 (Sidekiq::Job::Setter).
     class Setter
@@ -56,6 +56,8 @@ module Wurk
 
       def perform_in(interval, *args)
         ts = absolute_at(interval)
+        return perform_inline(*args) if @opts['sync']
+
         item = @opts.merge('class' => @klass, 'args' => args)
         item['at'] = ts if ts && ts > now_seconds
         @klass.client_push(item)
@@ -67,11 +69,12 @@ module Wurk
           'class' => @klass,
           'args' => args
         )
-        # Mirror client_push: a per-call `set(pool:)` selects the Redis pool and
-        # is removed so it never persists (normalize_item strips the class-level
-        # pool re-merged into each payload).
-        pool = merged.delete('pool') || @klass.get_sidekiq_options['pool']
-        @klass.build_client(pool).push_bulk(merged)
+        # Mirror client_push: a per-call `set(pool:)` or `set(client_class:)`
+        # selects where the bulk goes and is removed so it never persists
+        # (normalize_item strips the class-level ones re-merged into each payload).
+        pool = merged.delete('pool') || Wurk::Client.via_pool || @klass.get_sidekiq_options['pool']
+        picked = { client_class: merged.delete('client_class') }.compact
+        @klass.build_client(pool, **picked).push_bulk(merged)
       end
 
       private

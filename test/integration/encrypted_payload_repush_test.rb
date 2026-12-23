@@ -92,18 +92,20 @@ class EncryptedPayloadRepushTest < Wurk::Test::UnitCase
   end
 
   # A host that reorders the chain so decryption wraps the handler hands it
-  # plaintext args; the re-push must seal them itself.
-  def test_the_interrupt_handler_reseals_args_it_receives_decrypted
-    handler = Wurk::Middleware::InterruptHandler.new
-    handler.config = @capsule
-    job = { 'class' => 'X', 'jid' => SecureRandom.hex(12), 'args' => ['uid', SECRET.dup], 'encrypt' => true }
+  # plaintext args; the re-push must seal them itself, at either end of the queue.
+  [Wurk::Job::Interrupted, Wurk::IterableJob::Paused].each do |interrupt|
+    define_method("test_the_interrupt_handler_reseals_args_it_receives_decrypted_on_#{interrupt.name}") do
+      handler = Wurk::Middleware::InterruptHandler.new
+      handler.config = @capsule
+      job = { 'class' => 'X', 'jid' => SecureRandom.hex(12), 'args' => ['uid', SECRET.dup], 'encrypt' => true }
 
-    assert_raises(Wurk::JobRetry::Skip) do
-      handler.call(nil, job, @queue_name) { raise Wurk::Job::Interrupted }
+      assert_raises(Wurk::JobRetry::Skip) do
+        handler.call(nil, job, @queue_name) { raise interrupt }
+      end
+
+      assert_sealed(@pool.with { |c| c.call('LPOP', @public_queue) })
+      assert_equal SECRET, job['args'].last, 'the in-flight hash is left as the caller had it'
     end
-
-    assert_sealed(@pool.with { |c| c.call('LPOP', @public_queue) })
-    assert_equal SECRET, job['args'].last, 'the in-flight hash is left as the caller had it'
   end
 
   def test_a_failing_encrypted_job_lands_in_retry_still_encrypted

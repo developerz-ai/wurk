@@ -8,14 +8,17 @@ module Wurk
   module Middleware
     # Server middleware. Catches `Wurk::Job::Interrupted` raised by an
     # IterableJob mid-iteration (or any cooperatively-cancelled job),
-    # re-pushes the job to the tail of its queue so it resumes from the
-    # persisted cursor, and raises `Wurk::JobRetry::Skip` so the retry
-    # layer treats this as a clean exit rather than an error.
+    # re-pushes the job to its queue so it resumes from the persisted
+    # cursor, and raises `Wurk::JobRetry::Skip` so the retry layer treats
+    # this as a clean exit rather than an error.
     #
-    # The re-push uses RPUSH (tail of queue) so the same job is the next
-    # one to be fetched: the fetcher's LMOVE pops from the RIGHT (tail),
-    # so this job is fetched ahead of fresh LPUSH'd enqueues. The job
-    # JSON is unchanged: cursor state lives in the `it-<jid>` HASH (see
+    # The reason for the interruption picks the end of the queue. The
+    # fetcher's LMOVE pops from the RIGHT (tail). A job stopped by a
+    # shutdown is RPUSHed there, so it is the next one fetched, ahead of
+    # the backlog. One that paused itself (`max_iteration_runtime` used up,
+    # `throw :abort, false`) is LPUSHed like a fresh enqueue: the backlog gets a turn.
+    #
+    # The job JSON is unchanged: cursor state lives in the `it-<jid>` HASH (see
     # IterableJob persistence), not in the payload. An `encrypt: true` job
     # is re-sealed before the push — Encryption::ServerMiddleware restores
     # the envelope on unwind, but a chain where it sits *outside* this
@@ -35,16 +38,22 @@ module Wurk
 
       def call(_job_instance, job, queue)
         yield
-      rescue Wurk::Job::Interrupted
-        repush(job, queue)
+      rescue Wurk::Job::Interrupted => e
+        repush(job, queue, paused?(e) ? 'LPUSH' : 'RPUSH')
         raise Wurk::JobRetry::Skip
       end
 
       private
 
-      def repush(job, queue)
+      # IterableJob is autoloaded, and the error that names it proves it is loaded.
+      # Asked first, so that any other interruption leaves it unloaded.
+      def paused?(error)
+        Wurk.autoload?(:IterableJob).nil? && error.is_a?(Wurk::IterableJob::Paused)
+      end
+
+      def repush(job, queue, command)
         payload = Wurk.dump_json(Wurk::Encryption.seal(job))
-        redis_pool.with { |conn| conn.call('RPUSH', "queue:#{queue}", payload) }
+        redis_pool.with { |conn| conn.call(command, "queue:#{queue}", payload) }
       end
     end
   end

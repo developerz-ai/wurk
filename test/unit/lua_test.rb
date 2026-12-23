@@ -37,7 +37,8 @@ class LuaTest < Wurk::Test::UnitCase
 
   def test_scripts_registry_holds_expected_keys
     assert_equal(
-      %i[zpopbyscore reliable_schedule_promote scheduled_claim reliable_requeue requeue_unit reclaim_orphan
+      %i[zpopbyscore reliable_schedule_promote scheduled_claim scheduled_settle
+         reliable_requeue requeue_unit reclaim_orphan
          batch_push batch_schedule batch_ack_success batch_ack_failed batch_ack_complete batch_invalidate
          batch_append_callback batch_clear_death batch_hold batch_kid_done batch_remove_jobs batch_delete
          batch_link_child callback_publish callback_recover callback_scan_checkpoint
@@ -45,14 +46,15 @@ class LuaTest < Wurk::Test::UnitCase
          terminal_claim terminal_death_ack terminal_due terminal_register terminal_replay terminal_settle
          fast_delete_window release_if_owner leader_campaign cron_claim_fire
          limiter_register limiter_list_sweep
-         limiter_concurrent_acquire limiter_concurrent_release
+         limiter_concurrent_acquire limiter_concurrent_release limiter_concurrent_status
          limiter_bucket_acquire limiter_window_acquire limiter_window_status limiter_leaky_acquire
          limiter_points_acquire limiter_points_refund
          status_write debounce throttle_slot queue_slot fetch_slot fetch_first refresh_slots
          flow_create flow_advance flow_fail flow_abandon
          unique_jobs_queue_and_lock unique_jobs_queue unique_jobs_lock unique_jobs_unlock unique_jobs_delete
-         unique_jobs_delete_by_digest unique_jobs_delete_job_by_digest unique_jobs_refresh
-         unique_jobs_claim unique_jobs_abandon_enqueue unique_jobs_primed_ttl count_death].sort,
+         unique_jobs_delete_by_digest unique_jobs_delete_job_by_digest unique_jobs_delete_job_from_set
+         unique_jobs_refresh
+         unique_jobs_claim unique_jobs_abandon_enqueue unique_jobs_primed_ttl count_death kill_page].sort,
       Wurk::Lua::SCRIPTS.keys.sort
     )
   end
@@ -551,11 +553,13 @@ class LuaTest < Wurk::Test::UnitCase
   def test_batch_ack_failed_records_currently_failing_idempotently
     bkey = "#{@ns}:b-fail"
     failed = "#{@ns}:b-fail-failed"
+    keys = [bkey, failed, "#{@ns}:b-fail-jids"]
     @pool.with do |c|
       c.call('HSET', bkey, 'total', 1, 'pending', 1, 'failures', 0)
+      c.call('SADD', keys.last, 'A')
 
-      Wurk::Lua::Loader.eval_cached(c, :batch_ack_failed, keys: [bkey, failed], argv: ['A', TTL])
-      Wurk::Lua::Loader.eval_cached(c, :batch_ack_failed, keys: [bkey, failed], argv: ['A', TTL])
+      Wurk::Lua::Loader.eval_cached(c, :batch_ack_failed, keys: keys, argv: ['A', TTL])
+      Wurk::Lua::Loader.eval_cached(c, :batch_ack_failed, keys: keys, argv: ['A', TTL])
 
       assert_equal '1', c.call('HGET', bkey, 'failures')
       assert_equal 1, c.call('SISMEMBER', failed, 'A')

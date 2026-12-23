@@ -12,11 +12,25 @@ interface RouteQuery {
 
 export const JOB_SET_PAGE_SIZE = 25;
 
-export function jobSetQuery(set: 'retries' | 'scheduled' | 'dead', page: number, filter: string): RouteQuery {
+// What narrows a job-set listing: a substring, or one error group's id. `from`
+// is the raw offset a narrowed walk starts at, once an earlier one ran out of
+// its scan budget.
+export interface JobSetFilter {
+  substr?: string;
+  group?: string;
+  from?: number;
+}
+
+export function jobSetQuery(set: 'retries' | 'scheduled' | 'dead', page: number, { substr = '', group = '', from = 0 }: JobSetFilter = {}): RouteQuery {
+  // A group's jobs have a path of their own: a server that predates it answers
+  // 404, where it would ignore a parameter and list the whole set.
+  const path = group ? `${set}/groups/${encodeURIComponent(group)}` : set;
   return {
-    queryKey: [set, page, filter],
+    queryKey: [set, page, substr, group, from],
     queryFn: () =>
-      getJSON(`${basePath()}/api/${set}?page=${page - 1}&count=${JOB_SET_PAGE_SIZE}&substr=${encodeURIComponent(filter)}`),
+      getJSON(
+        `${basePath()}/api/${path}?page=${page - 1}&count=${JOB_SET_PAGE_SIZE}&substr=${encodeURIComponent(substr)}${from > 0 ? `&cursor=${from}` : ''}`,
+      ),
   };
 }
 
@@ -24,9 +38,9 @@ export const processesQuery = (): RouteQuery => ({ queryKey: ['processes'], quer
 export const queuesQuery = (): RouteQuery => ({ queryKey: ['queues'], queryFn: () => getJSON(`${basePath()}/api/queues`) });
 
 const BY_PATH: Record<string, () => RouteQuery> = {
-  '/retries': () => jobSetQuery('retries', 1, ''),
-  '/scheduled': () => jobSetQuery('scheduled', 1, ''),
-  '/dead': () => jobSetQuery('dead', 1, ''),
+  '/retries': () => jobSetQuery('retries', 1),
+  '/scheduled': () => jobSetQuery('scheduled', 1),
+  '/dead': () => jobSetQuery('dead', 1),
   '/busy': processesQuery,
   '/queues': queuesQuery,
 };

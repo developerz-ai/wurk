@@ -41,9 +41,9 @@ unmarked for replay under the at-least-once contract, so neither absence nor
 exactly-once delivery is guaranteed in that case. Existing queue membership is
 not removed when a group fails.
 
-**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L611-L624),
-[delivery marking](../../lib/wurk/client.rb#L769-L771),
-[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L637-L662),
+**Anchor:** [delivery tracking and round-trip rationale](../../lib/wurk/client.rb#L785-L798),
+[delivery marking](../../lib/wurk/client.rb#L954-L956),
+[plain grouping and per-group SADD/LPUSH](../../lib/wurk/client.rb#L818-L843),
 free [§7.1 `atomic_push` semantics](../target/sidekiq-free.md#71-atomic_push-semantics-critical-for-wire-compat),
 and the public `push_bulk`
 parity cases using routing middleware and real Redis:
@@ -77,9 +77,11 @@ by class identity still work since the alias resolves to a real class.
 **Wurk:** concurrent acquisition runs an atomic Lua script using Redis `TIME`
 to trim expired slots, check ZSET cardinality, and add a slot with score
 `now + lock_timeout` when capacity is available. On exhaustion it retries
-acquisition after `sleep(min(remaining_wait_time, 0.05))`, raising `OverLimit`
-when the wait budget is exhausted. `policy: :ignore` instead returns immediately
-after the first failed acquisition, silently skipping the block without sleeping.
+acquisition after a pause of a tenth of the time already waited, held between
+50ms and 250ms and spread by ±50% so that waiters do not poll in step, and never
+longer than the wait that remains. It raises `OverLimit` when the wait budget is
+exhausted. `policy: :ignore` instead returns immediately after the first failed
+acquisition, silently skipping the block without sleeping.
 The release Lua script only `ZREM`s the slot; it sends no waiter notification.
 
 Wurk does not create, read, write, or refresh the TTL of `lmtr-cw:{name}`
@@ -97,24 +99,25 @@ uses Redis stream `XREAD` waiter signalling when concurrent slots are exhausted;
 **Why:** polling deliberately avoids waiter-stream coordination while retaining
 atomic slot-capacity checks and the wait-timeout/ignore policies. The tradeoff
 is repeated Redis acquisition attempts under contention and possible extra
-wake-up delay after a slot is released. The 50ms bound is on each requested
-sleep, not a guarantee of scheduling or acquisition latency. This does not
-claim identical wake latency, FIFO ordering, or fairness relative to Ent.
+wake-up delay after a slot is released: up to 75ms in the first half second of a
+wait, up to 375ms after a few seconds. The bound is on each requested sleep, not
+a guarantee of scheduling or acquisition latency. This does not claim identical
+wake latency, FIFO ordering, or fairness relative to Ent.
 
-**Anchor:** [poll interval](../../lib/wurk/limiter/concurrent.rb#L14),
-[retry loop and immediate ignore](../../lib/wurk/limiter/concurrent.rb#L87-L96),
-[acquire/release key scope](../../lib/wurk/limiter/concurrent.rb#L99-L107),
+**Anchor:** [poll interval](../../lib/wurk/limiter/concurrent.rb#L14-L23),
+[retry loop and immediate ignore](../../lib/wurk/limiter/concurrent.rb#L98-L112),
+[acquire/release key scope](../../lib/wurk/limiter/concurrent.rb#L114-L130),
 [atomic acquisition and TTLs](../../lib/wurk/lua/limiter_concurrent_acquire.lua#L15-L33),
 [ZREM-only release](../../lib/wurk/lua/limiter_concurrent_release.lua#L10),
-[concurrent lifecycle keys](../../lib/wurk/limiter/concurrent.rb#L51-L53), and
-[reset/delete scope](../../lib/wurk/limiter/base.rb#L50-L61).
+[concurrent lifecycle keys](../../lib/wurk/limiter/concurrent.rb#L60-L62), and
+[reset/delete scope](../../lib/wurk/limiter/base.rb#L47-L60).
 
 ## Limiter reschedule cap routes to the dead set, not re-raise
 
 **Wurk:** `Limiter::ServerMiddleware` reschedules an over-limit job up to
 `reschedule` times (default 20); once the cap is hit, the job goes straight
 to the dead set tagged `rate_limited` instead of re-raising into the normal
-retry pipeline (`lib/wurk/limiter/server_middleware.rb:60-63,85-93`).
+retry pipeline (`lib/wurk/limiter/server_middleware.rb:60-63,99-107`).
 
 **Spec:** Ent §1.4 says a job that exhausts its rate-limit reschedule budget
 re-raises the original error and falls through to the standard
@@ -126,11 +129,22 @@ exponential-backoff retry cycle, further starving the limiter and every
 other job behind it. Wurk treats cap-exhaustion as a distinct terminal state
 ("poison brake"): bounded at exactly `reschedule` attempts, visible in the
 dead set with its own reason and death handlers, and it bumps
-`jobs.rate_limited` instead of `jobs.retry`/`jobs.dead` misleadingly. This is
+`jobs.rate_limited` instead of `jobs.retry`/`jobs.dead` misleadingly. The run
+counts and logs as failed (`JobRetry::Dead`), since the job never ran. This is
 observably different (dead-set reason, handler firing) but never loses a job
 and never causes a queue pileup the spec's re-raise path would risk.
 
-**Anchor:** `lib/wurk/limiter/server_middleware.rb:60-63,85-93`.
+**Anchor:** `lib/wurk/limiter/server_middleware.rb:60-63,99-107`.
+
+## An over-limit run counts as failed, although it ends in a `JobRetry::Skip`
+
+**Wurk:** a job that `Limiter::ServerMiddleware` puts back for later ends its run in `Limiter::Rescheduled`, a `JobRetry::Skip`. That run adds 1 to the failed counter, logs `fail` and books `f` in the job metrics. So does a run that ends in `JobRetry::Dead`, the `Skip` raised once the job is already in the dead set (an argument that cannot be decrypted, an over-limit job past its reschedule cap): that attempt failed for good. Every other `Skip`, an interrupted job's included, counts as processed only.
+
+**Spec:** Sidekiq 8.1.8 stopped counting and logging a `Skip` as a failure (#7103). Enterprise's documentation does not say how it counts an over-limit run.
+
+**Why:** the failed counter and the `f` metric are how an operator sees that a limiter keeps turning jobs away. Without a documented rule to match, Wurk keeps the count it always had.
+
+**Anchor:** `lib/wurk/job_logger.rb` (`JobLogger.failure?`); pinned by `test/unit/processor_test.rb`, `test/unit/metrics_history_test.rb`, `test/parity/job_skip_test.rb` and `test/parity/encryption_test.rb`.
 
 ## Private-list names include a process-image nonce
 
@@ -258,8 +272,8 @@ a short `ttl` (legal in Sidekiq Ent) booting after the gem swap.
 **Wurk:** `SIGUSR1` on the swarm parent enqueues every live child into
 `Swarm#rolling_restart`, a state machine (`spawn_replacement → await
 heartbeat → SIGTERM old slot → await exit → next`) driven entirely by the
-existing non-blocking supervise loop (`lib/wurk/swarm.rb:275-277`, the
-`:usr1` case at `lib/wurk/swarm.rb:527-541`, and the state machine in
+existing non-blocking supervise loop (`lib/wurk/swarm.rb:280-282`, the
+`:usr1` case at `lib/wurk/swarm.rb:532-546`, and the state machine in
 `lib/wurk/swarm/restart.rb`).
 
 **Spec:** Ent §8 describes rolling restarts via integration with
@@ -279,7 +293,7 @@ cycling, which the in-process state machine does (verified by
 `test/integration/rolling_restart_test.rb` and
 `test/integration/swarm_supervision_test.rb`, PR3).
 
-**Anchor:** `lib/wurk/swarm.rb:275-277`, `lib/wurk/swarm.rb:527-541`,
+**Anchor:** `lib/wurk/swarm.rb:280-282`, `lib/wurk/swarm.rb:532-546`,
 `lib/wurk/swarm/restart.rb`, PR3 (`fix/swarm-supervision`), Ent §8.
 
 ## USR2 reopens logs; RSS recycling uses the rolling-restart machine
@@ -322,14 +336,14 @@ queued or in flight (including the replacement), so repeated RSS checks and
 manual rolling restarts cannot double-enqueue the same work. This deliberately
 changes the signal and hand-off ordering, not the purpose of RSS recycling.
 
-**Anchor:** [ChildBoot signal table](../../lib/wurk/swarm/child_boot.rb#L30),
-[child dispatch and reopen](../../lib/wurk/swarm/child_boot.rb#L234-L255),
-[parent drain_signals](../../lib/wurk/swarm.rb#L527-L541),
-[parent reopen](../../lib/wurk/swarm.rb#L556-L560),
-[parent relay](../../lib/wurk/swarm.rb#L713-L715),
-[recycle enqueue](../../lib/wurk/swarm.rb#L357-L362),
+**Anchor:** [ChildBoot signal table](../../lib/wurk/swarm/child_boot.rb#L33),
+[child dispatch and reopen](../../lib/wurk/swarm/child_boot.rb#L267-L288),
+[parent drain_signals](../../lib/wurk/swarm.rb#L532-L546),
+[parent reopen](../../lib/wurk/swarm.rb#L561-L565),
+[parent relay](../../lib/wurk/swarm.rb#L728-L730),
+[recycle enqueue](../../lib/wurk/swarm.rb#L362-L367),
 [memory check and fresh-child guard](../../lib/wurk/swarm/memory_watch.rb#L66-L78),
-[manual rolling_restart enqueue](../../lib/wurk/swarm.rb#L275-L277),
+[manual rolling_restart enqueue](../../lib/wurk/swarm.rb#L280-L282),
 [Restart deduplication](../../lib/wurk/swarm/restart.rb#L48-L54),
 [replacement spawn](../../lib/wurk/swarm/restart.rb#L99-L109), and
 [heartbeat/TERM/drain phases](../../lib/wurk/swarm/restart.rb#L145-L170).
@@ -376,8 +390,12 @@ moment the job acks — `Fetcher::Reliable::UnitOfWork#write_ack` pipelines the
 `DEL` next to its `LREM`, so an attempt that finished (returned, or raised and
 booked a retry) resets the count. Only reclaims of an attempt that never acked
 accumulate toward `RECOVERY_THRESHOLD`. Past it, the reclaim script moves the job straight
-from the private list into the dead set; once it returns, the kill goes through the
-death-handler chain (`notify_failure` at its default `true`, `PoisonPill::Poisoned`).
+from the private list into the dead set, or drops it if it is `dead: false` (as Pro does
+since 8.0); once it returns, the kill goes through the death-handler chain
+(`notify_failure` at its default `true`, `PoisonPill::Poisoned`). A dropped job reaches the
+handlers stamped `discarded_at`, as an exhausted `dead: false` job does. The counter lives
+72h, except after a kill: it then expires at a moment drawn from the last of those hours,
+which is how a reaper that lost the script's reply tells its own kill from another's.
 
 **Spec:** Pro §12 pins only the mechanism — key name, 72h TTL, threshold 3. It
 says nothing about when the counter is cleared, and nothing about whether a
@@ -505,7 +523,7 @@ Chain order verified in `test/unit/metrics_history_test.rb` and
 
 **Anchor:** `lib/wurk/metrics/history.rb:67-97`,
 `lib/wurk/metrics/statsd.rb:165-184`, `lib/wurk/metrics/statsd.rb:214-219`,
-`lib/wurk/middleware/interrupt_handler.rb:38-40,53`,
+`lib/wurk/middleware/interrupt_handler.rb:41-43,62`,
 `lib/wurk/middleware/expiry.rb:66-68,115`,
 `lib/wurk.rb:350`, `lib/wurk.rb:366`, `lib/wurk.rb:373`,
 `docs/plans/2026/08/07/101-beyond-sidekiq/00-semantics-signoff.md` §1.
@@ -532,7 +550,7 @@ question, not a spec one.
 
 **Why:** `Sidekiq::Processor#dispatch` and `Sidekiq::JobLogger#prepare`,
 pinned at `test/parity/.sidekiq_sha`
-(`e1f808a08645f9b8a194852a171b5667f5f877bd`, fetched verbatim, not from
+(`1b9e2c30c168a1733c748872fce813f0c7938d6d`, fetched verbatim, not from
 memory) read the job hash exclusively by known key name —
 `job_hash["class"]`, `job_hash["jid"]`, `job_hash["wrapped"] ||
 job_hash["class"]`, `job_hash[attr] if job_hash.has_key?(attr)` for
@@ -599,7 +617,7 @@ simply never read, not a protocol violation.
 **Wurk:** `sidekiq_options timeout: <seconds>` writes `timeout` verbatim.
 `deadline:` is the *input option*: it too rides the wire verbatim, and push-time
 normalization derives an absolute `deadline_at` epoch-float from it
-(`JobUtil#stamp_deadline`, `lib/wurk/job_util.rb:269-274`). The two are not
+(`JobUtil#stamp_deadline`, `lib/wurk/job_util.rb:316-321`). The two are not
 interchangeable — `deadline` is a relative duration frozen at declaration,
 `deadline_at` the absolute cutoff every later attempt measures against, so a
 retry or an `IterableJob` resume reads `deadline_at` and never re-derives one
@@ -621,7 +639,7 @@ retries/`IterableJob` resumes re-push the same job hash, so `deadline_at`
 naturally carries the same absolute cutoff across every attempt rather than
 resetting it.
 
-**Anchor:** `lib/wurk/job_util.rb:269-274`, `lib/wurk/middleware/timeout.rb`,
+**Anchor:** `lib/wurk/job_util.rb:316-321`, `lib/wurk/middleware/timeout.rb`,
 `lib/wurk/middleware/expiry.rb`, `lib/wurk/job.rb` (`Job::TimedOut`,
 `Job::DeadlineExceeded`).
 
@@ -657,7 +675,7 @@ resetting it.
 
 ## Statsd `queue.size` is sent by the leader only
 
-**Wurk:** only the elected leader sends the `sidekiq.queue.size` gauge on each beat; every process still sends `busy`. Both carry a `process:<identity>` tag next to `queue:<name>`.
+**Wurk:** only the elected leader sends the `sidekiq.queue.size` gauge on each beat; every process still sends `busy`. The leader reports every queue in the `queues` set, those it does not serve included; a queue it does not serve is one beat late the first time. Both carry a `process:<identity>` tag next to `queue:<name>`.
 
 **Spec:** Ent §5.2 lists `sidekiq.queue.size` (`queue:<name>`) among the gauges every process reports ([Ent §5.2](../target/sidekiq-ent.md)).
 
@@ -673,10 +691,10 @@ resetting it.
 (`lib/wurk/launcher.rb:134-144`) quiets every manager and the scheduled
 poller, deliberately leaves the cron poller running, and never touches
 `@leader` — the renewal loop keeps renewing the lock every 15s while held
-(`lib/wurk/leader.rb:191-201`) straight through a quiet. Leadership ends only
+(`lib/wurk/leader.rb:194-204`) straight through a quiet. Leadership ends only
 on full shutdown: `Launcher#stop` → `release_components` →
 `redis_teardown_steps` (`lib/wurk/launcher.rb:353-365`, `@leader&.stop`)
-→ `Leader#stop` (`lib/wurk/leader.rb:191-201`), which joins the campaign
+→ `Leader#stop` (`lib/wurk/leader.rb:194-204`), which joins the campaign
 thread and then CAS-releases `dear-leader`.
 
 **Spec:** Ent §6.2 steps the leader down immediately on USR1 quiet (since
@@ -691,13 +709,13 @@ leader still enqueues), which enqueues only under the single cluster leader —
 keeping the renewal makes `leader?` stay truthful on the quieted process
 instead of evicting and re-campaigning through every quiet. The failure Ent's
 2.2.3 change guards is covered anyway: a leader that cannot renew steps down
-on campaign loss or campaign error (`lib/wurk/leader.rb:191-201,281-286`). Full
+on campaign loss or campaign error (`lib/wurk/leader.rb:194-204,281-286`). Full
 shutdown releases the lock deliberately, periodic loops stopped before the
 CAS release, rather than waiting out the TTL.
 
 **Anchor:** `lib/wurk/launcher.rb:134-144` (`#quiet`),
 `lib/wurk/launcher.rb:353-365` (`#redis_teardown_steps`),
-`lib/wurk/leader.rb:191-201` (`#stop` join + release); pinned by
+`lib/wurk/leader.rb:194-204` (`#stop` join + release); pinned by
 `test/unit/launcher_test.rb` (`test_quiet_does_not_terminate_periodic_poller`,
 `test_quiet_does_not_stop_the_cluster_leader`,
 `test_stop_stops_the_cluster_leader`).
@@ -770,11 +788,11 @@ a claim that its controller accepts only JSON or that the spec requires a
 particular content type.
 
 **Anchor:** [Wurk route scope](../../config/routes.rb#L15) and
-[job-set routes](../../config/routes.rb#L39-L50),
-[command whitelists](../../lib/wurk/web/dashboard/api_actions.rb#L40-L45),
+[job-set routes](../../config/routes.rb#L45-L56),
+[command whitelists](../../lib/wurk/web/dashboard/api_actions.rb#L47-L52),
 [single/all dispatch](../../lib/wurk/web/dashboard/api_actions.rb#L110-L148),
-[bulk parameter lookup and rejection](../../lib/wurk/web/dashboard/api_actions.rb#L411-L426),
-[frontend key builder](../../frontend/src/hooks/useJobSetActions.ts#L27-L32),
+[bulk parameter lookup and rejection](../../lib/wurk/web/dashboard/api_actions.rb#L422-L437),
+[frontend key builder](../../frontend/src/hooks/useJobSetActions.ts#L59-L64),
 [single/bulk/all requests](../../frontend/src/hooks/useJobSetActions.ts#L100-L137),
 [JSON encoding](../../frontend/src/http.ts#L33-L41), and
 [free §25.4 Routes — retries/scheduled/morgue rows](../target/sidekiq-free.md#254-routes).
@@ -841,7 +859,7 @@ particular content type.
 
 ## A `jobs` block holds the batch open with a sentinel member
 
-**Wurk:** while a `Batch#jobs` block is open, a `hold:<id>` member sits in `b-<bid>-jids` and adds 1 to `pending`; it is released at block exit. If the block that created the batch raises, the hold stays and the batch never fires (nothing was enqueued). A re-entrant block that adds nothing gets no `Empty` job.
+**Wurk:** while a `Batch#jobs` block is open, a `hold:<id>` member sits in `b-<bid>-jids` and adds 1 to `pending`; it is released at block exit. If the block that created the batch raises, the hold stays and the batch never fires (nothing was enqueued). A re-entrant block that adds nothing gets no `Empty` job. A block opened by a job of the batch holds `hold:<jid>`; if that job is killed inside the block, the hold goes when the job acks or dies.
 
 **Spec:** Pro §2.3 says the block is atomic; the mechanism is not specified.
 
@@ -910,7 +928,7 @@ a Pro batch in flight at the swap may skip its `:success` callback. Revisit
 with a dump.
 
 **Anchor:** `lib/wurk/batch/callbacks.rb` — [marker gate and writer](../../lib/wurk/batch/callbacks.rb#L291-L308),
-[callback spec reader](../../lib/wurk/batch/callbacks.rb#L409-L423),
+[callback spec reader](../../lib/wurk/batch/callbacks.rb#L416-L430),
 [Pro §2.8 batch callback-marker key types](../target/sidekiq-pro.md#28-redis-data-model-for-batches), and the parity
 oracle
 [`test_a_pro_shaped_success_marker_suppresses_the_success_callback`](../../test/parity/batch_test.rb),
@@ -940,10 +958,10 @@ and callback keys, `failinfo` is absent from `Batch::KEY_SUFFIXES` and
 include it. This is missing lifecycle sweeping, not a preservation guarantee;
 Wurk does not manage the old hash's retention or convert its contents.
 
-**Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L63-L74),
-[current failure writer](../../lib/wurk/batch/server_middleware.rb#L137-L146),
-[JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L10-L17),
-[death writer](../../lib/wurk/batch/death_handler.rb#L53-L60), and
+**Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L69-L80),
+[current failure writer](../../lib/wurk/batch/server_middleware.rb#L140-L148),
+[JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L17-L24),
+[death writer](../../lib/wurk/batch/death_handler.rb#L63-L70), and
 [sweep key scope](../../lib/wurk/batch.rb#L70-L109).
 `test/unit/batch_status_test.rb`, `test_failure_info_returns_empty_array`,
 pins the empty return, not migration or retention of old failinfo hashes.
@@ -974,14 +992,14 @@ none (`EXPIRE NX`). These operations can expire or delete an existing set;
 cleanup does not promise preservation, import or synchronization with the
 JSON field and reverse indexes.
 
-**Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L470-L497),
-[reopen reader](../../lib/wurk/batch.rb#L592-L595),
-[status reader](../../lib/wurk/batch/status.rb#L80-L86),
+**Anchor:** [JSON and reverse-index writers](../../lib/wurk/batch.rb#L489-L516),
+[reopen reader](../../lib/wurk/batch.rb#L611-L614),
+[status reader](../../lib/wurk/batch/status.rb#L86-L92),
 [reverse-index scan](../../lib/wurk/batch_set.rb#L68-L80),
-[carried-over cleanup suffixes](../../lib/wurk/batch.rb#L77-L84),
-[delete key selection](../../lib/wurk/batch/status.rb#L130-L136),
+[carried-over cleanup suffixes](../../lib/wurk/batch.rb#L78-L85),
+[delete key selection](../../lib/wurk/batch/status.rb#L138-L144),
 [linger expiry](../../lib/wurk/batch/callbacks.rb#L280-L284), and
-[death NX expiry](../../lib/wurk/batch/death_handler.rb#L72-L75).
+[death NX expiry](../../lib/wurk/batch/death_handler.rb#L82-L85).
 `test/unit/batch_status_test.rb`, `test_tags_round_trips_json`, covers the
 JSON reader, not import of a Pro-shaped per-batch set.
 
@@ -1005,8 +1023,8 @@ BIDs monotonic. The Pro-8 model is a deliberate choice, not evidence that
 every older schema row remains supported or that the counter disappeared in
 a particular upstream release.
 
-**Anchor:** [random byte count](../../lib/wurk/batch.rb#L64-L67) and
-[batch ID generation/reopen](../../lib/wurk/batch.rb#L186-L188).
+**Anchor:** [random byte count](../../lib/wurk/batch.rb#L65-L68) and
+[batch ID generation/reopen](../../lib/wurk/batch.rb#L203-L205).
 
 ### Scope of the existing batch §2.8 oracle
 
@@ -1048,6 +1066,16 @@ documents the silent skip; it does not resolve the callback-marker/`notify`/
 
 **Anchor:** `lib/wurk/cron.rb`.
 
+## Periodic schedules run on UTC unless the app sets a timezone
+
+**Wurk:** a `config.periodic` loop with no timezone is evaluated on UTC, whatever `TZ` or the system zone of the process is. `mgr.tz =` sets the default for the registrations after it and `tz:` sets one loop's; both take an IANA name, an `ActiveSupport::TimeZone` (Rails names such as "Eastern Time (US & Canada)" included) or a `TZInfo::Timezone`. When `TZ` names a non-UTC zone and loops have none, registration logs one INFO line and `wurk preflight` reports it as information. Native sidekiq-cron (`Sidekiq::Cron`) is not affected: it keeps that gem's rule, the process's local zone.
+
+**Spec:** Sidekiq Enterprise's Periodic Jobs wiki page says cron expressions "implicitly use the Ruby process's Time Zone, which defaults to the system time zone". docs/target/sidekiq-ent.md §2.2 documents `mgr.tz=` and `tz:` but does not state the default.
+
+**Why:** owner decision of 2026-12-23, permanent. A schedule should not move because a process was started on a host, or in a container, with a different `TZ`. An Enterprise app that relied on `TZ` sets `mgr.tz` once when it migrates.
+
+**Anchor:** `lib/wurk/cron.rb`, `test/unit/cron_timezone_test.rb`.
+
 ## A follower rechecks the leader lock when its lease runs out, and a new leader ticks at once
 
 **Wurk:** a follower campaigns about a second after the lease it last read expires, at most `leader_follower_interval` (60s) later. A failed campaign retries on the renew cadence. Winning the lock wakes the cron poller for an immediate tick. Lease renewal and token are `allow-oom`.
@@ -1076,7 +1104,7 @@ documents the silent skip; it does not resolve the callback-marker/`notify`/
 
 **Why:** the `at` record field *is* the release score — `flow_advance.lua` HMGETs it and ZADDs the stored payload onto `schedule` with it at a release that can come long after creation; it is carried on the record (`creation.rb` writes it as a string and stores the payload as the schedule member) so the advance script never JSON-decodes the payload — the cjson rule — and the dashboard/API can show the fire time without decoding the schedule member. `enqueued` means out of the flow's hands: the script writes it before the `at:` branch, and a schedule-bound node's remaining wait is ordinary scheduler promotion, not flow state, while `waiting` would misreport already-satisfied dependencies as pending and stall every progress view reading state.
 
-**Anchor:** `lib/wurk/flow/creation.rb:209-218`, `lib/wurk/lua/flow_advance.lua:131-148`.
+**Anchor:** `lib/wurk/flow/creation.rb:215-224`, `lib/wurk/lua/flow_advance.lua:131-148`.
 
 ## Sidekiq Enterprise / web internals not provided
 
@@ -1134,11 +1162,11 @@ gem that reads `Sidekiq::Pro::VERSION` raises `NameError` and must gate on
 (`config/routes.rb:15,57-58`). The action is selected by the path:
 `ApiController#quiet_process` calls `signal_processes(:quiet!)` and
 `#stop_process` calls `signal_processes(:stop!)`
-(`lib/wurk/web/dashboard/api_actions.rb:186-187`). The helper reads only
+(`lib/wurk/web/dashboard/api_actions.rb:204-205`). The helper reads only
 `identity`: absent or empty, or `"all"`, targets every live non-embedded
 process; a named identity targets that process. An unknown identity returns
 404, and a named embedded process is not signalled and returns count 0
-(`lib/wurk/web/dashboard/api_actions.rb:457-468`). It does not select the
+(`lib/wurk/web/dashboard/api_actions.rb:481-492`). It does not select the
 action using `quiet` or `stop` request parameters.
 
 **Spec:** free [§25.4](../target/sidekiq-free.md#254-routes) specifies
@@ -1155,8 +1183,8 @@ This entry records unsupported request equivalence, not a proven-safe gap
 or a compatibility handler; it does not infer unspecified flag semantics.
 
 **Anchor:** free §25.4 ([free §25.4 Routes — `POST /busy`](../target/sidekiq-free.md#254-routes));
-`config/routes.rb:15,65-70`;
-`lib/wurk/web/dashboard/api_actions.rb:186-187,457-468`
+`config/routes.rb:15,77-82`;
+`lib/wurk/web/dashboard/api_actions.rb:204-205,481-492`
 (`quiet_process`, `stop_process`, `signal_processes`).
 
 ## `Sidekiq.redis` retries a refused connect with backoff
@@ -1201,10 +1229,14 @@ on every boot.
 **Wurk:** the Retries, Scheduled and Dead listings' `?substr=` filter is
 case-insensitive and matches a row's class, jid, error class, error message or
 JSON-rendered args, examining at most 20,000 entries a request (the
-`Wurk::Web::Search` budget); past that the page comes back short with
-`filtered_total_exact: false`. `POST /api/<set>/all/:cmd?substr=` acts on the
+`Wurk::Web::Search` budget). `filtered_total` counts every match in the
+entries examined; past the budget it comes with `filtered_total_exact: false`
+and a `next_cursor` to send back as `?cursor=` to read on.
+`POST /api/<set>/all/:cmd?substr=` acts on the
 matching entries only, at most 1,000 a request within the same budget, and
-answers `done` plus a `cursor` to send back as `?cursor=` to continue. The
+answers `done` plus a `cursor` to continue from. A filtered kill notifies the
+death handlers of each job, as `SortedEntry#kill` does, where `retries/all/kill`
+is `kill_all` and notifies none. The
 Batches listing takes `?tag=` (tagged batches, newest first, reading at most
 20,000 members of the `tags:<tag>` index) and `?dead=1` (the `dead-batches`
 set); `?tag=` replaces `?substr=` rather than combining with it.
@@ -1219,11 +1251,34 @@ a multi-million-entry set; the cursor keeps a large filtered sweep going
 without that. Without `?substr=`, `all/*` still acts on the whole set as
 upstream does.
 
-**Anchor:** [`Wurk::Api::Pagination`](../../lib/wurk/web/dashboard/pagination.rb)
-(`match?`, `walk`, `matching`), `ApiController#sweep_matching` and `#batches`
+**Anchor:** [`Dashboard::JobScan`](../../lib/wurk/web/dashboard/job_scan.rb),
+[`Dashboard::JobFilter`](../../lib/wurk/web/dashboard/job_filter.rb),
+`ApiController#sweep_matching` and `#batches`
 (`lib/wurk/web/dashboard/api_actions.rb`),
 [`BatchSet#tagged_snapshot`](../../lib/wurk/batch_set.rb);
 `test/engine/api_filters_test.rb`.
+
+## The dashboard groups failures by error and spreads retries over time
+
+**Wurk:** `GET /api/{retries,dead}/groups` answers a set as one row per error
+class and message, with ids, numbers and addresses in the message masked;
+`GET /api/<set>/groups/:group` lists a group's jobs and
+`POST /api/<set>/groups/:group/:cmd` acts on them, within the bounds of the
+section above. `POST /api/retries/all/spread?minutes=` (and
+`retries/groups/:group/spread`) moves retries due later than that to times
+spread evenly over the next `minutes` (1 to 1,440).
+
+**Spec:** none; Sidekiq's Web UI has neither.
+
+**Why:** after an outage the two questions are what failed and how to retry it
+without a second outage. Groups are derived from the payloads as they are read
+and stored nowhere. A spread changes scores inside `retry` and nothing else, so
+any Sidekiq process still picks the jobs up; each counts as the scheduled retry
+it already was.
+
+**Anchor:** [`Dashboard::ErrorGroups`](../../lib/wurk/web/dashboard/error_groups.rb),
+`JobSet#spread` ([`lib/wurk/job_set.rb`](../../lib/wurk/job_set.rb));
+`test/engine/api_error_groups_test.rb`.
 
 ## Dashboard and web extension differences
 
@@ -1235,13 +1290,13 @@ upstream does.
 
 ## A job whose encrypted argument cannot be decrypted goes straight to the dead set
 
-**Wurk:** a decrypt failure (unknown key version, a key resolver that returns nil or raises, a corrupt envelope) raises `Wurk::Encryption::DecryptionError`, increments `jobs.encryption_error`, and moves the job to the dead set without retries. The envelope is kept, so the job can be retried from the dashboard once the key is restored. The same happens when `encrypt` is set and the last argument is not a Wurk envelope (`Wurk::Encryption::NotSealedError`, `error_class` `Wurk::Encryption::DecryptionError`). A job with empty `args` still runs, since nothing was sealed.
+**Wurk:** a decrypt failure (unknown key version, a key resolver that returns nil or raises, a corrupt envelope) raises `Wurk::Encryption::DecryptionError`, increments `jobs.encryption_error`, and moves the job to the dead set without retries. The envelope is kept, so the job can be retried from the dashboard once the key is restored. The run counts and logs as failed (`JobRetry::Dead`). The same happens when `encrypt` is set and the last argument is not a Wurk envelope (`Wurk::Encryption::NotSealedError`, `error_class` `Wurk::Encryption::DecryptionError`). A job with empty `args` still runs, since nothing was sealed.
 
 **Spec:** Ent §4.6 routes a failed decrypt through the normal retry pipeline with `OpenSSL::Cipher::CipherError`. It covers a missing version or bad tag, not a last argument in no recognised envelope. Ent §4.4 says Wurk's and Enterprise's formats do not round-trip, so Enterprise ciphertext reaches this path.
 
 **Why:** 25 retries over ~21 days cannot bring a missing key back, and each one re-logs the same failure; the dead set is where an operator looks, and a manual retry works the moment the key is back. For a last argument that is no envelope, the alternative hands ciphertext to `perform` as the decrypted value, and the job runs on garbage with no error; a plain value cannot be told from foreign ciphertext, so both stop. Documented for users in `docs/encryption.md`.
 
-**Anchor:** `lib/wurk/encryption.rb` (`ServerMiddleware#decrypt_last_arg!`), `test/parity/encryption_test.rb` (`test_forged_tag_dead_sets_as_encryption_error_without_retry` pins the dead record tagged `encryption_error` and the absent retry entry), `test/unit/encryption_test.rb` (`test_server_middleware_dead_sets_a_last_arg_that_is_not_an_envelope`).
+**Anchor:** `lib/wurk/encryption.rb` (`ServerMiddleware#decrypt_last_arg!`), `test/parity/encryption_test.rb` (`test_forged_tag_dead_sets_as_encryption_error_without_retry` pins the dead record tagged `encryption_error` and the absent retry entry; `test_a_job_that_cannot_be_decrypted_counts_as_failed`), `test/unit/encryption_test.rb` (`test_server_middleware_dead_sets_a_last_arg_that_is_not_an_envelope`).
 
 ## Scheduled job expiry counts from the scheduled time
 
@@ -1258,11 +1313,11 @@ upstream does.
 block, relative to whatever mount the host chose (`config/routes.rb:15,21`;
 the dummy app mounts the engine at `/wurk`, `test/dummy/config/routes.rb:10`).
 `ApiController#delete_queue_job` reads `params[:jid].to_s` and calls
-`Wurk::Queue#delete_job(jid)` (`lib/wurk/web/dashboard/api_actions.rb:88-96`):
+`Wurk::Queue#delete_job(jid)` (`lib/wurk/web/dashboard/api_actions.rb:89-97`):
 a matched jid answers `{ok: true, deleted: true}`; an unmatched one answers
 404 `{error: 'unknown job'}`. The supported request form is
 `POST <mount>/api/queues/<name>/delete` with a `jid` parameter — the SolidJS
-SPA posts JSON `{ jid }` (`frontend/src/pages/Queues.tsx:110-117`) and the
+SPA posts JSON `{ jid }` (`frontend/src/pages/Queues.tsx:114-121`) and the
 engine tests pin form params (`test/engine/api_mutations_test.rb:487-500`,
 `test_delete_queue_job_by_jid`, `test_delete_queue_job_unknown_is_404`).
 
@@ -1282,50 +1337,45 @@ leaves `params[:jid]` blank, so `delete_job('')` raises
 `app/controllers/wurk/application_controller.rb:20`, class list at
 `lib/wurk/configuration.rb:122`) — an unhandled 500, not the
 `unknown job` 404, which is the unmatched-jid branch
-(`lib/wurk/web/dashboard/api_actions.rb:88-96`) and is reachable only when a
+(`lib/wurk/web/dashboard/api_actions.rb:89-97`) and is reachable only when a
 jid was supplied. The endpoint is the SolidJS SPA's wire contract, not
 upstream's ERB web. This entry records the divergence; it is not a sign-off
 to add `key_val` support.
 
 **Anchor:** free §25.4 ([free §25.4 Routes — `POST /queues/:name/delete`](../target/sidekiq-free.md#254-routes));
-`config/routes.rb:15,21`; `lib/wurk/web/dashboard/api_actions.rb:88-96`;
+`config/routes.rb:15,21`; `lib/wurk/web/dashboard/api_actions.rb:89-97`;
 `lib/wurk/api/fast.rb:20-31`;
 `app/controllers/wurk/application_controller.rb:20`;
-`lib/wurk/configuration.rb:122`; `frontend/src/pages/Queues.tsx:110-117`;
+`lib/wurk/configuration.rb:122`; `frontend/src/pages/Queues.tsx:114-121`;
 `test/engine/api_mutations_test.rb:487-500`.
 
-## `:max_iteration_runtime` is accepted but not consumed
+## An `IterableJob` run always gets through one item, and takes any `#each`
 
-**Status:** recorded compatibility gap, not an approved safe or deliberate
-exception — Wurk performs no per-iteration time-boxing.
+**Wurk:** `:max_iteration_runtime` interrupts a run between items, but never
+before the first item of that run. `build_enumerator` may return anything that
+answers `each` with `[item, cursor]` pairs, an Array included.
 
-**Wurk:** the key ships in `DEFAULTS` as `nil` (`lib/wurk/configuration.rb:32`)
-and is read nowhere in `lib/`; `docs/configuration.md:157` documents it as
-accepted for drop-in compatibility and not consumed. Assigning it succeeds and
-changes nothing.
+**Spec:** Sidekiq 8.1.7 checks the limit before every item, the first included,
+and raises `ArgumentError` for a `build_enumerator` result that is not an
+Enumerator. The local spec
+([free §6.4 `Sidekiq::IterableJob`](../target/sidekiq-free.md#64-sidekiqiterablejob))
+says it must return an Enumerator, not what happens when it does not, and does
+not describe the limit.
 
-**Spec:** free carries the key in its DEFAULTS
-([free §4.1 DEFAULTS — `max_iteration_runtime`](../target/sidekiq-free.md#41-defaults)) while the §6.4 `IterableJob` surface
-([free §6.4 `Sidekiq::IterableJob`](../target/sidekiq-free.md#64-sidekiqiterablejob)) documents no reader for it — this
-revision of the spec defines the option without an enforcement point.
+**Why:** the clock starts before `build_enumerator`, so one slower than the
+limit would interrupt every run at the same item, for ever. Wurk has always run
+a job that returns an Array of pairs; refusing it now could break a working job,
+and every job upstream accepts runs the same here.
 
-**Why:** there is no oracle to match: implementing a time-box would mean
-guessing semantics the spec has not pinned, and a wrong one kills long
-legitimate iterations mid-run. An `IterableJob` that must be bounded today
-needs an explicit deadline check in `each_iteration` (or `:timeout`); the gap
-should close only when upstream pins what the key promises.
-
-**Anchor:** `lib/wurk/configuration.rb:32`; `docs/configuration.md:157`; free
-DEFAULTS ([free §4.1 DEFAULTS — `max_iteration_runtime`](../target/sidekiq-free.md#41-defaults)) and §6.4
-([free §6.4 `Sidekiq::IterableJob`](../target/sidekiq-free.md#64-sidekiqiterablejob)).
+**Anchor:** `lib/wurk/iterable_job.rb`; pinned by `test/parity/iterable_lifecycle_test.rb`.
 
 ## `WURK_PRELOAD_APP` toggles eager-load only; the parent always loads the app
 
 **Wurk:** the swarm parent always requires the `-r` entrypoint — children
 inherit the loaded app rather than re-requiring it — so the flag governs only
-the extra Rails `eager_load!` (`lib/wurk/cli.rb:757-781`, deliberate-divergence
-comment at `lib/wurk/cli.rb:757-781`); `preload_app?` reads
-`WURK_PRELOAD_APP`/`SIDEKIQ_PRELOAD_APP` at `lib/wurk/cli.rb:757-781`.
+the extra Rails `eager_load!` (`lib/wurk/cli.rb:831-855`, deliberate-divergence
+comment at `lib/wurk/cli.rb:831-855`); `preload_app?` reads
+`WURK_PRELOAD_APP`/`SIDEKIQ_PRELOAD_APP` at `lib/wurk/cli.rb:831-855`.
 
 **Spec:** Ent §7.2 — `SIDEKIQ_PRELOAD_APP=1` means "require whole app in parent
 before fork" ([Ent §7.2 Environment variables — `SIDEKIQ_PRELOAD_APP`](../target/sidekiq-ent.md#72-environment-variables)), and the process-model notes
@@ -1340,7 +1390,7 @@ and multiplying boot cost by the child count. The flag keeps its documented
 trade (more CoW sharing against slower parent boot); what changed is only that
 the floor is "entrypoint loaded", not "nothing loaded".
 
-**Anchor:** `lib/wurk/cli.rb:757-781`; Ent §7.2 env table
+**Anchor:** `lib/wurk/cli.rb:831-855`; Ent §7.2 env table
 ([Ent §7.2 Environment variables — `SIDEKIQ_PRELOAD_APP`](../target/sidekiq-ent.md#72-environment-variables)) and §7.3 process model
 ([Ent §7.3 Process model — conditional parent app load](../target/sidekiq-ent.md#73-process-model)).
 
@@ -1394,15 +1444,15 @@ mirrored Sidekiq prefix of `@options` stays byte-for-byte intact, so gems
 introspecting the config hash see no change.
 
 **Anchor:** `lib/wurk/configuration.rb:51`, `lib/wurk/configuration.rb:373`,
-`lib/wurk/configuration.rb:1324-1325`; free DEFAULTS
+`lib/wurk/configuration.rb:1336-1337`; free DEFAULTS
 ([free §4.1 DEFAULTS — handler keys](../target/sidekiq-free.md#41-defaults)).
 
 ## Pool sizing: three disjoint pools per process
 
 **Wurk:** each worker process builds three independent pools: the capsule main
-pool at `max(concurrency + 5, 10)` (`lib/wurk/capsule.rb:178-183`, computed in
-`main_pool_size` at `lib/wurk/capsule.rb:342-344`), a dedicated fetch pool of
-exactly `concurrency` (`lib/wurk/capsule.rb:193-195`), and a dedicated web pool of
+pool at `max(concurrency + 5, 10)` (`lib/wurk/capsule.rb:193-198`, computed in
+`main_pool_size` at `lib/wurk/capsule.rb:372-374`), a dedicated fetch pool of
+exactly `concurrency` (`lib/wurk/capsule.rb:208-210`), and a dedicated web pool of
 `web_pool_size` (default 5; `lib/wurk/configuration.rb:311,321,338`).
 `config.redis[:size]` still pins the main pool only.
 
@@ -1427,8 +1477,8 @@ the +5 headroom names the background loops it covers. Sizes stay overridable
 (`config.redis[:size]`, `config.web_pool_size`), so a host can still approach
 §26's stated sizes, without eliminating the dedicated fetch/web topology.
 
-**Anchor:** `lib/wurk/capsule.rb:178-183`, `lib/wurk/capsule.rb:193-195`,
-`lib/wurk/capsule.rb:342-344`; `lib/wurk/configuration.rb:311,321,338`; free
+**Anchor:** `lib/wurk/capsule.rb:193-198`, `lib/wurk/capsule.rb:208-210`,
+`lib/wurk/capsule.rb:372-374`; `lib/wurk/configuration.rb:311,321,338`; free
 [§26 RedisConnection pool defaults](../target/sidekiq-free.md#26-sidekiqredisconnection),
 [§5 Capsule main/fetch pools](../target/sidekiq-free.md#5-sidekiqcapsule), and
 [§21.4 Lifecycle pool-size validation](../target/sidekiq-free.md#214-lifecycle-clirun).
@@ -1493,12 +1543,13 @@ implementation map ([Pro §13 implementation mapping — Lua API](../target/side
 
 ## Search covers queue LISTs too, with explicit scan bounds
 
-**Wurk:** `Wurk::Web::Search` (`lib/wurk/web/search.rb:52`) scans queue LISTs
-as well as the three sorted sets — `KINDS = %w[queues retry scheduled dead]`
-(`lib/wurk/web/search.rb:52`) — and is deliberately bounded: at most
+**Wurk:** `Wurk::Web::Search` (`lib/wurk/web/search.rb:56`) scans queue LISTs
+as well as the three sorted sets, ignoring case — `KINDS = %w[queues retry scheduled dead]`
+(`lib/wurk/web/search.rb:56`) — and is deliberately bounded: at most
 `SCAN_LIMIT_PER_QUEUE = 5_000` elements per queue and `SCAN_BUDGET = 20_000`
-per request (`lib/wurk/web/search.rb:52`), with `truncated?` flipping when a
-bound stops the scan with elements unexamined (`lib/wurk/web/search.rb:52`).
+per request (`lib/wurk/web/search.rb:56`), and 32 MB of payloads
+([`Web::ScanBudget`](../../lib/wurk/web/scan_budget.rb)), with `truncated?` flipping when a
+bound stops the scan with elements unexamined (`lib/wurk/web/search.rb:56`).
 
 **Spec:** Pro's search is the dashboard search box on the Retry / Scheduled /
 Dead pages, substring over job payloads via `ZSCAN`
@@ -1513,7 +1564,7 @@ wrong. The result shape is a sorted-set row plus a `:kind` discriminator and
 `:name`, so Pro-shaped consumers keep their contract and the new fields are
 additive.
 
-**Anchor:** `lib/wurk/web/search.rb:24-35`, `lib/wurk/web/search.rb:52`; Pro
+**Anchor:** `lib/wurk/web/search.rb:28-39`, `lib/wurk/web/search.rb:56`; Pro
 web search ([Pro §10.1 Mount — Retry/Scheduled/Dead search box](../target/sidekiq-pro.md#101-mount)); free WebHelpers
 ([free §25.7 WebHelpers — `search(jobset, substr)`](../target/sidekiq-free.md#257-sidekiqwebhelpers-included-in-action-via-webapplicationhelpers)).
 
@@ -1521,8 +1572,8 @@ web search ([Pro §10.1 Mount — Retry/Scheduled/Dead search box](../target/sid
 
 **Wurk:** `Stats#expired` is a first-class counter snapshotted at `new`
 (`lib/wurk/stats.rb:28`), `Stats::History#expired` reads the daily buckets like
-processed/failed (`lib/wurk/stats.rb:297`), and `reset` with no arguments
-clears `failed`, `processed`, **and** `expired` (`lib/wurk/stats.rb:104-107`).
+processed/failed (`lib/wurk/stats.rb:299`), and `reset` with no arguments
+clears `failed`, `processed`, **and** `expired` (`lib/wurk/stats.rb:99-102`).
 The counter is fed by the expiry middleware, which bumps `stat:expired` and
 `stat:expired:YYYY-MM-DD` when a job past its `expires_in` is skipped
 (`lib/wurk/middleware/expiry.rb:105-108`).
@@ -1544,18 +1595,18 @@ while leaving expired would make the executed = processed - failed - expired
 arithmetic lie. Both changes are additive: `reset` with explicit arguments is
 unchanged, and the readers are new methods.
 
-**Anchor:** `lib/wurk/stats.rb:28`, `lib/wurk/stats.rb:104-107`,
-`lib/wurk/stats.rb:297`; `lib/wurk/middleware/expiry.rb:105-108`; free Stats
+**Anchor:** `lib/wurk/stats.rb:28`, `lib/wurk/stats.rb:99-102`,
+`lib/wurk/stats.rb:299`; `lib/wurk/middleware/expiry.rb:105-108`; free Stats
 ([free §19.1 `Sidekiq::Stats` readers](../target/sidekiq-free.md#191-sidekiqstats), [free §19.1 `Stats#reset` defaults](../target/sidekiq-free.md#191-sidekiqstats)); Pro
 §7 ([Pro §7 Job expiration — skipped-job Statsd event](../target/sidekiq-pro.md#7-job-expiration--expires_in)).
 
 ## `Leader#token` exposes a fencing token Ent deliberately omits
 
 **Wurk:** every follower→leader transition INCRs the global `leader-token` key
-and stores the result on `#token` (`lib/wurk/leader.rb:120`, key constant at
-`lib/wurk/leader.rb:40`), so a new leader's token is strictly greater than
+and stores the result on `#token` (`lib/wurk/leader.rb:123`, key constant at
+`lib/wurk/leader.rb:43`), so a new leader's token is strictly greater than
 every prior leader's; a re-gain after a step-down pulls a fresh token and
-re-fires `:leader` (`lib/wurk/leader.rb:331-334`).
+re-fires `:leader` (`lib/wurk/leader.rb:337-341`).
 
 **Spec:** Ent §6 — the lock is best-effort coordination, not a strict mutex,
 and "*no fencing tokens exposed to the user*"
@@ -1568,8 +1619,8 @@ token — without tightening what the lock itself promises. It is read on
 transitions only, never on renewals, so behavior that worked before is
 unchanged.
 
-**Anchor:** `lib/wurk/leader.rb:40`, `lib/wurk/leader.rb:120`,
-`lib/wurk/leader.rb:331-334`; Ent §6 ([Ent §6 Leader Election — best-effort lock, no user fencing token](../target/sidekiq-ent.md#6-leader-election)).
+**Anchor:** `lib/wurk/leader.rb:43`, `lib/wurk/leader.rb:123`,
+`lib/wurk/leader.rb:337-341`; Ent §6 ([Ent §6 Leader Election — best-effort lock, no user fencing token](../target/sidekiq-ent.md#6-leader-election)).
 
 ## `Sidekiq::Web` outside Rails serves Wurk's SPA dashboard, not upstream's ERB pages
 
@@ -1594,7 +1645,7 @@ asserts upstream's ERB markup through a bare Rack `Sidekiq::Web`
 (sidekiq-failures' `can display home`) cannot pass.
 
 **Anchor:** [standalone dispatch](../../lib/wurk/web/rack_app.rb#L55-L60),
-[dashboard routes](../../lib/wurk/web/dashboard/routes.rb#L58-L69),
+[dashboard routes](../../lib/wurk/web/dashboard/routes.rb#L60-L71),
 [same-origin rule](../../lib/wurk/web/same_origin.rb#L25-L30);
 [`WebDashboardStandaloneTest`](../../test/unit/web_dashboard_standalone_test.rb#L186-L196)
 pins client routes answering the shell. Spec: [free §25.1 Entrypoint — Rack call and CSRF](../target/sidekiq-free.md#251-entrypoint) and [§25.4 Routes — built-in dashboard](../target/sidekiq-free.md#254-routes).
@@ -1652,15 +1703,18 @@ exposes no class-level `redis_pool` reader and no `redis_pool=` setter — both
 raise `NoMethodError` — and no `.with` factory, so
 `mount Sidekiq::Pro::Web.with(redis_pool: POOL)` cannot be expressed. The
 class-level surface is the config/extension surface
-(`lib/wurk/web/config.rb:390-456`); `Wurk::Web`'s own class body is empty
-(`lib/wurk/web.rb:27-28`). The only `redis_pool` under `lib/wurk/web` is
+(`lib/wurk/web/config.rb:390-456`); `Wurk::Web`'s own class body holds only the
+instance `call` that makes `run Sidekiq::Web.new` the same app
+(`lib/wurk/web.rb:25-29`). An instance takes no arguments, so
+`Sidekiq::Web.new(redis_pool: POOL)` raises `ArgumentError` rather than ignoring
+the pool. The only `redis_pool` under `lib/wurk/web` is
 `Wurk::Web::PoolScope::Handle#redis_pool` (`lib/wurk/web/pool_scope.rb:39-43`),
 an instance method on a duck-type handle that returns
 `Wurk.configuration.web_redis_pool` — not the class-level accessor. The
 dashboard pool is the configuration-owned `config.web_redis_pool` reader
 (`lib/wurk/configuration.rb:336-338`): read-only, with no `web_redis_pool=`
 setter, so Wurk builds the pool itself from the same `config.redis` options the
-worker pools use (`lib/wurk/configuration.rb:1312-1316`) and sizes it with
+worker pools use (`lib/wurk/configuration.rb:1324-1328`) and sizes it with
 `config.web_pool_size` (`lib/wurk/configuration.rb:314-321`, default 5). Every
 dashboard request runs on that pool.
 
@@ -1681,8 +1735,8 @@ long-lived SSE stream from draining the connections a co-located worker needs
 to fetch and heartbeat (#101). A class-level pool handle would let any gem swap
 that pool out from under every request path, and it is global mutable state
 set before boot: the parent closes its sockets before forking
-(`lib/wurk/swarm.rb:401-405`) and each child drops the inherited pools and
-builds fresh ones (`lib/wurk/swarm/child_boot.rb:165-166`), so a
+(`lib/wurk/swarm.rb:406-410`) and each child drops the inherited pools and
+builds fresh ones (`lib/wurk/swarm/child_boot.rb:171-172`), so a
 caller-assigned pool could not survive the fork boundary — it would be an
 inherited socket, not a fresh pool.
 Per-mount shards would need a pool and a teardown per mount, which the
@@ -1694,13 +1748,13 @@ shard-per-mount deployment has no Wurk equivalent.
 **Anchor:** [`Sidekiq::Web` alias](../../lib/wurk/compat/web.rb#L6) and
 [`Sidekiq::Pro::Web` alias](../../lib/wurk/compat/web.rb#L14); the
 [class-level Web surface](../../lib/wurk/web/config.rb#L390-L456) and the
-[empty `Wurk::Web` class body](../../lib/wurk/web.rb#L27-L28);
+[`Wurk::Web`'s own class body](../../lib/wurk/web.rb#L25-L29);
 [`PoolScope::Handle#redis_pool`](../../lib/wurk/web/pool_scope.rb#L39-L43);
 [`config.web_pool_size`](../../lib/wurk/configuration.rb#L314-L321),
 [`config.web_redis_pool`](../../lib/wurk/configuration.rb#L336-L338) and
-[`build_redis_pool`](../../lib/wurk/configuration.rb#L1312-L1316);
-[parent sockets closed before fork](../../lib/wurk/swarm.rb#L401-L405) and
-[child pools rebuilt after fork](../../lib/wurk/swarm/child_boot.rb#L165-L166);
+[`build_redis_pool`](../../lib/wurk/configuration.rb#L1324-L1328);
+[parent sockets closed before fork](../../lib/wurk/swarm.rb#L406-L410) and
+[child pools rebuilt after fork](../../lib/wurk/swarm/child_boot.rb#L171-L172);
 free §25.1 ([free §25.1 Entrypoint](../target/sidekiq-free.md#251-entrypoint))
 and Pro §10.2 ([Pro §10.2 Multi-shard](../target/sidekiq-pro.md#102-multi-shard));
 the user-facing statement is [migration guide §7](../migrate-from-sidekiq.md#7-known-incompatibilities--what-not-to-expect);
@@ -1891,15 +1945,15 @@ deploy, where accepting it would quietly change how often a queue is served.
 
 **Anchor:** `lib/wurk/context.rb`.
 
-## An interrupted job is re-pushed to the fetch end of its queue, without the client
+## An interrupted job is re-pushed without the client, and a shutdown puts it first in its queue
 
-**Wurk:** `Sidekiq::Job::InterruptHandler` rescues `Sidekiq::Job::Interrupted`, writes the job hash it was handed back with one `RPUSH queue:<name>` (re-sealed first when the job is `encrypt: true`), and raises `JobRetry::Skip`. The fetcher pops from that end, so the interrupted job is the next one fetched from its queue. No client middleware runs and no payload field changes: `enqueued_at` stays the original enqueue time.
+**Wurk:** `Sidekiq::Job::InterruptHandler` rescues `Sidekiq::Job::Interrupted`, writes the job hash it was handed back to its queue with one push (re-sealed first when the job is `encrypt: true`), and raises `JobRetry::Skip`. A job stopped by a shutdown, or by its own `raise`, is `RPUSH`ed to the end the fetcher pops from, so it is the next one fetched from its queue. An iterable job that paused itself, because it used up `max_iteration_runtime` or threw `:abort, false` (`Wurk::IterableJob::Paused`, a subclass), is `LPUSH`ed behind everything already queued, as upstream does. No client middleware runs and no payload field changes: `enqueued_at` stays the original enqueue time.
 
 **Spec:** upstream calls `Sidekiq::Client.new.push(hash)`: the client middleware chain runs again, the payload is re-normalised, `enqueued_at` is restamped and the job is `LPUSH`ed behind everything already queued.
 
 **Why:** the job is mid-run, not newly enqueued. Running the client chain a second time lets a middleware halt the push, and the only copy of a half-iterated job is then gone once the processor acks: a uniqueness lock the running job still holds is the plain case. With `reliable_push!` the client could also take the push into memory during an outage, where the raw write raises and leaves the job in the private list for the reaper. Resuming ahead of the backlog keeps an interrupted iteration from waiting out a full queue on every deploy. Costs: a client middleware that counts or tags pushes does not see the resume, queue latency for the job is measured from its first enqueue, and a queue of only interrupted jobs is served newest-interrupted first.
 
-**Anchor:** `lib/wurk/middleware/interrupt_handler.rb`; pinned by `test/unit/interrupt_handler_test.rb`.
+**Anchor:** `lib/wurk/middleware/interrupt_handler.rb`; pinned by `test/unit/interrupt_handler_test.rb`, `test/parity/iterable_lifecycle_test.rb`.
 
 ## An empty queue list raises
 
@@ -1911,6 +1965,36 @@ deploy, where accepting it would quietly change how often a queue is served.
 
 **Anchor:** `lib/wurk/capsule.rb`, `lib/wurk/topology.rb`; pinned by `test/unit/capsule_test.rb`.
 
+## `config.redis=` after a pool was built warns instead of raising
+
+**Wurk:** the assignment is stored and logs a warning that names the code which built the pool. Connections that already exist keep the old settings; a swarm child, which builds its pools after the fork, uses the new ones.
+
+**Spec:** since 8.1.8 upstream raises, with the same trace of who built the pool.
+
+**Why:** in a swarm the late assignment does take effect where jobs run, so raising would stop the boot of an app that works. In a single process it does not, and the warning says so.
+
+**Anchor:** `lib/wurk/configuration.rb` (`warn_on_late_redis_assignment`), `lib/wurk/capsule.rb` (`redis_pool_builder`); pinned by `test/unit/configuration_test.rb`.
+
+## A shutdown timeout below 3 seconds is accepted
+
+**Wurk:** `-t 1` and `-t 2` (and the same `:timeout:` in a config file) boot. A job still running at the deadline is requeued, or left in the process's private list for the reaper.
+
+**Spec:** upstream refuses to start below 3 seconds since 8.1.8 (#7129): the timeout has to outlast its fetch wait plus its pause, or a job pushed back at a hard shutdown could be lost.
+
+**Why:** the job is never only in memory here. Reliable fetch keeps it on the private list until its ACK, so a shutdown cut short costs a delay, not a job: twelve shutdowns with a job running, at 1 and at 2 seconds, lost none. At 1 second most were still on the private list when the process ended, and waited for the reaper, so a short timeout is a poor choice, not an unsafe one. Refusing it would stop a deployment that boots today.
+
+**Anchor:** `lib/wurk/launcher.rb` (`stop`), `lib/wurk/manager.rb` (`hard_shutdown`); pinned by `test/unit/cli_test.rb`.
+
+## sidekiq-throttled is unsupported, and `sidekiq_class_attribute` is not provided
+
+**Wurk:** a job class that includes sidekiq-throttled raises `NoMethodError` for `sidekiq_class_attribute` when it loads. `wurk preflight` names the gem before a cutover.
+
+**Spec:** upstream's job classes have `sidekiq_class_attribute`, an internal the gem calls, and its Pro fetcher's unit of work is named `Sidekiq::Pro::SuperFetch::UnitOfWork`.
+
+**Why:** past that method the gem loads and loses track of jobs. Its default requeue pushes a throttled job back and takes it off the private list only for a unit of work with that exact class name, so on Wurk every throttled fetch leaves a private-list entry behind: 20 jobs left 1,253 and 639 in two runs. The reaper would treat those as orphans once the process dies and queue jobs that already ran. A class that will not load is the better failure. `Sidekiq::Limiter` and `config.global_concurrency` cover the use ([ecosystem notes](14-ecosystem-compat.md#sidekiq-throttled)).
+
+**Anchor:** `lib/wurk/worker.rb`, `lib/wurk/fetcher/unit_of_work.rb`, `lib/wurk/preflight/checks.rb` (`KNOWN_BROKEN`).
+
 ## A Redis failure after `perform` returned never runs the job again
 
 **Wurk:** once `perform` has returned, a Redis or connection-pool error from the server middleware unwind (a unique unlock, a batch ack), or a hard shutdown landing there, is not a job failure, at any `retry` setting. The job counts as processed and is ACKed; the error goes to the error handlers as `FinishedJobCleanup::BookkeepingFailed`, with the Redis error as its `cause`. It reaches neither the retry set, the dead set nor the death handlers. What the job still owes Redis (its sidekiq-unique-jobs locks, its batch's success ack) is held in the process and retried before each fetch until Redis answers. Any other exception from a middleware after `perform` still goes through the retry policy.
@@ -1920,3 +2004,53 @@ deploy, where accepting it would quietly change how often a queue is served.
 **Why:** the job did not fail; the store did. A second run of a job that logged in to a bank or sent an email is the harm the caller's `retry: false` was written to prevent. A process that dies before its ACK lands still re-runs the job through the reaper: that is reliable fetch's at-least-once delivery, on every version and in Sidekiq Pro.
 
 **Anchor:** `lib/wurk/processor.rb`, `lib/wurk/finished_job_cleanup.rb`; pinned by `test/unit/processor_test.rb`, `test/unit/finished_job_cleanup_test.rb`.
+
+## `on_conflict: :replace` searches long lists a window at a time
+
+**Wurk:** the replace strategy looks for the job holding the digest in its queue, then the schedule, then the retry set, and removes the first match. While those three lists hold at most 2,000 entries together, one atomic script does it. Above that, the script declines without touching anything and the same search runs up to 1,000 entries per call: same order, one job removed at most, each removal atomic.
+
+**Spec:** sidekiq-unique-jobs 8.x (`delete_job_by_digest.lua`) always runs the whole search in one script.
+
+**Why:** the script reads every entry before the match, and Redis runs nothing else meanwhile: a miss over 100,000 queued jobs held the server for about a second, once per duplicate push. The cost is a race the gem does not have, only above 2,000 entries: a job that moves behind the search between two calls (a retry that comes due after the queue was read) is missed. The strategy then does what it does when the holder is already running: the older job stays and the new push is dropped. It never removes a job that does not carry the digest.
+
+**Anchor:** `lib/wurk/unique_jobs/on_conflict.rb` (`Replace`), `lib/wurk/lua/unique_jobs_delete_job_by_digest.lua`, `lib/wurk/lua/unique_jobs_delete_job_from_set.lua`, `lib/wurk/lua/fast_delete.rb`; pinned by `test/unit/unique_jobs_replace_test.rb`.
+
+## `on_conflict: :replace` replaces at most once per push
+
+**Wurk:** when several pushes replace the same job at the same time and one loses the lock it has just freed, that push is dropped. The winner's job and lock stay.
+
+**Spec:** sidekiq-unique-jobs 8.1.0 (`lock/base_lock.rb`, `call_strategy`) runs the strategy a second time in that case, which deletes the winner's job and lock, and then does not try the lock again. No job is left. This is read from the gem's code; the race was not run against the gem.
+
+**Why:** the point of `:replace` is that the newest job survives, and here none did.
+
+**Anchor:** `lib/wurk/unique_jobs/lock.rb` (`BaseLock#call_strategy`); pinned by `test/unit/unique_jobs_replace_test.rb` (`test_a_push_that_loses_the_lock_it_freed_leaves_the_winner_alone`).
+
+## A `lock:` keeps at most one wake signal per slot
+
+**Wurk:** the `<digest>:QUEUED` list of a `lock:` job holds at most `lock_limit` entries of `"1"` after an unlock or an abandoned enqueue.
+
+**Spec:** sidekiq-unique-jobs 8.x pushes one on every unlock and renews the list's TTL with it.
+
+**Why:** a lock in steady use therefore kept one entry for every job it had run, and no more waiters than the lock has slots can use one. A waiter already blocked on the list is woken by every unlock, as in the gem.
+
+**Anchor:** `lib/wurk/lua/unique_jobs_unlock.lua`, `lib/wurk/lua/unique_jobs_abandon_enqueue.lua`; pinned by `test/unit/unique_jobs_abandon_enqueue_test.rb`.
+
+## A re-push that client middleware halts is logged, and leaves its batch
+
+**Wurk:** a scheduled promotion, a limiter's reschedule and a manual retry (`SortedEntry#retry`, `#add_to_queue`, the batched `JobSet` actions) take the job out of its set, as Sidekiq does. When client middleware halts the push, one WARN names the class and jid, and a job that was live in a batch is taken out of it (`Batch.release_dropped`). If the store fails before the batch has been told and its callbacks are out, the entry stays in its set, or goes back to it, and the error is reported or raised. On any other failure (a callback whose push always fails) the scheduler reports it and lets the entry go, as a job's ack does. A job the middleware pushed again itself for later stays in its batch, and in `schedule`.
+
+**Spec:** Sidekiq ignores what the push returns: the entry is gone, nothing is logged, and a batch waits for the job until it expires.
+
+**Why:** the caller cannot see the loss: the scheduler has none, and `retry` answers the same either way. The entry is not kept: a duplicate dropped on purpose would come round on every sweep.
+
+**Anchor:** `lib/wurk/scheduled.rb`, `lib/wurk/limiter/server_middleware.rb`, `lib/wurk/sorted_entry.rb`, `lib/wurk/batch/repush.rb`; pinned by `test/unit/halted_repush_batch_test.rb`, `test/unit/halted_manual_retry_test.rb`.
+
+## An option value the retry layer cannot use counts as not given
+
+**Wurk:** a `backtrace` that is an Array or Hash stores no backtrace; a `retry_for` that is no number of seconds, or is over the cap, is removed from the payload and `retry` decides; a `retry_queue` that is not a non-empty String or an Integer means the job's own queue. Digits in a String are read as `retry_for` seconds.
+
+**Spec:** Sidekiq's `JobRetry` raises on such a `backtrace` or `retry_for`, so no retry is booked, and stores such a `retry_queue` as the queue name.
+
+**Why:** a slip in an option should not cost a job its retries. Values that mean something keep Sidekiq's meaning, `retry: 0` and `retry_for: 0` included.
+
+**Anchor:** `lib/wurk/job_retry.rb`, `lib/wurk/job_util.rb`; pinned by `test/unit/job_retry_strange_options_test.rb`.

@@ -75,12 +75,27 @@ module Wurk
       def reschedule(job, exc, limiter)
         backoff_proc = (limiter && limiter.options[:backoff]) || Wurk::Limiter.config.backoff
         delay = backoff_proc.call(limiter, job, exc).to_f
-        Wurk::Client.new.push(job.merge('at' => ::Time.now.to_f + delay))
+        later = job.merge('at' => ::Time.now.to_f + delay)
+        let_go(job) unless Wurk::Batch::Repush.push(job) { Wurk::Client.new.push(later) }
         raise Rescheduled
       end
 
-      # Poison brake: stamp a clear reason, drop the job in the dead set, and
-      # ACK by returning normally (no re-raise) so it isn't also retried.
+      # Client middleware halted the reschedule, and this run is about to be acked:
+      # the job is gone. No set is left to try again from, so its batch gets what an
+      # ack gets: the wait for a store that is down, then a report.
+      def let_go(job)
+        Wurk.logger.warn do
+          "Client middleware halted the reschedule of #{job['class']} jid=#{job['jid']}; this push did not enqueue it"
+        end
+        Wurk::Batch.release_dropped(job, outage_budget: Wurk::Batch::Callbacks::STORE_OUTAGE_BUDGET)
+      rescue StandardError => e
+        Wurk.configuration.handle_exception(e, { context: "batch #{job['bid']}: releasing a dropped job",
+                                                 jid: job['jid'] })
+      end
+
+      # Poison brake: stamp a clear reason, drop the job in the dead set, and end
+      # the run as Dead: acked and not retried, but a failure in the counters and
+      # the log, since the job never ran.
       def route_to_dead(job, exc)
         record = job.merge(
           'error_class' => exc.class.name,
@@ -89,7 +104,7 @@ module Wurk
         )
         Wurk::Metrics::Statsd.increment('jobs.rate_limited', tags: ["worker:#{job['class']}"])
         Wurk::DeadSet.new.kill(Wurk.dump_json(Wurk::Encryption.seal(record)), ex: exc)
-        nil
+        raise Wurk::JobRetry::Dead
       end
     end
   end

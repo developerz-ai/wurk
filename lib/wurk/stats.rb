@@ -39,17 +39,11 @@ module Wurk
 
     # Sum of the `busy` HASH field across every live process identity.
     # Pipelined but unbounded by process count.
-    def workers_size
-      Wurk.redis(idempotent: true) do |conn|
-        identities = conn.call('SMEMBERS', Keys::PROCESSES)
-        next 0 if identities.empty?
+    def workers_size = sum_over_processes('busy')
 
-        busy = conn.pipelined do |pipe|
-          identities.each { |id| pipe.call('HGET', id, 'busy') }
-        end
-        busy.sum(&:to_i)
-      end
-    end
+    # Job threads across every live process: what `workers_size` is out of.
+    # Same cost.
+    def total_concurrency = sum_over_processes('concurrency')
 
     # @return [Hash{String=>Integer}] queue name → LLEN, largest queue first.
     # `SMEMBERS` order is arbitrary; Sidekiq sorts the name/size pairs by size
@@ -158,6 +152,18 @@ module Wurk
 
     private
 
+    def sum_over_processes(field)
+      Wurk.redis(idempotent: true) do |conn|
+        identities = conn.call('SMEMBERS', Keys::PROCESSES)
+        next 0 if identities.empty?
+
+        values = conn.pipelined do |pipe|
+          identities.each { |id| pipe.call('HGET', id, field) }
+        end
+        values.sum(&:to_i)
+      end
+    end
+
     def build_summaries(names, results, paused_set)
       now_ms = ::Process.clock_gettime(::Process::CLOCK_REALTIME, :millisecond)
       names.each_with_index.map do |name, i|
@@ -192,15 +198,15 @@ module Wurk
 
     # Every Stats reading taken at one moment, in two round trips: the
     # counters with the `queues`, `paused` and `processes` members, then each
-    # queue's LLEN + tail and each process's `busy`. A plain Stats re-reads the
+    # queue's LLEN + tail and each process's `busy` and `concurrency`. A plain Stats re-reads the
     # queue set per method and pays seven round trips for what the dashboard's
     # landing payload asks of it. Internal reader for the dashboard and the
     # HTTP API: Stats keeps Sidekiq's per-method reads (§19.1).
     #
-    # `consumers: true` also reads each process's `info` and answers
+    # `consumers: true` also reads what each process subscribes to and answers
     # #consumers, the per-queue subscriber count of QueueConsumers.counts.
     class Snapshot < Stats
-      attr_reader :queue_summaries, :workers_size, :default_queue_latency
+      attr_reader :queue_summaries, :workers_size, :total_concurrency, :default_queue_latency
 
       def initialize(consumers: false) # rubocop:disable Lint/MissingSuper
         @with_consumers = consumers
@@ -234,16 +240,23 @@ module Wurk
       end
 
       # Queue replies first (LLEN, tail per queue), then the `default` tail when
-      # that queue is not listed, then one reply per process.
+      # that queue is not listed, then both gauges per process, then the
+      # subscriptions when asked for.
       def read_gauges(conn, names, paused, identities)
         default_listed = names.include?('default')
-        replies = conn.pipelined do |pipe|
+        subscribers = @with_consumers ? identities : []
+        replies, lists = QueueConsumers::SUBSCRIPTIONS.read(conn, subscribers) do |pipe|
           queue_commands(pipe, names, default_listed)
-          identities.each { |id| process_command(pipe, id) }
+          identities.each { |id| pipe.call('HMGET', id, 'busy', 'concurrency') }
         end
-        queue_replies = replies.shift(names.size * 2)
-        default_tail = default_listed ? queue_replies[(names.index('default') * 2) + 1] : replies.shift
-        build_snapshot(names, queue_replies, paused, default_tail, replies)
+        @consumers = QueueConsumers.tally(lists)
+        sum_process_gauges(replies.pop(identities.size))
+        build_snapshot(names, replies, paused, default_listed ? (names.index('default') * 2) + 1 : -1)
+      end
+
+      def sum_process_gauges(replies)
+        @workers_size = replies.sum { |busy, _| busy.to_i }
+        @total_concurrency = replies.sum { |_, threads| threads.to_i }
       end
 
       def queue_commands(pipe, names, default_listed)
@@ -254,22 +267,11 @@ module Wurk
         pipe.call('LRANGE', Keys.queue('default'), -1, -1) unless default_listed
       end
 
-      def process_command(pipe, identity)
-        return pipe.call('HGET', identity, 'busy') unless @with_consumers
-
-        pipe.call('HMGET', identity, 'busy', 'info')
-      end
-
-      def build_snapshot(names, queue_replies, paused, default_tail, process_replies)
+      # `default_tail` is where in the queue replies that queue's tail sits.
+      def build_snapshot(names, queue_replies, paused, default_tail)
         @queue_summaries = build_summaries(names, queue_replies, paused).sort_by { |qd| -qd.size }
         now_ms = ::Process.clock_gettime(::Process::CLOCK_REALTIME, :millisecond)
-        @default_queue_latency = compute_latency(default_tail.first, now_ms)
-        if @with_consumers
-          @workers_size = process_replies.sum { |busy, _| busy.to_i }
-          @consumers = QueueConsumers.tally(process_replies.map(&:last))
-        else
-          @workers_size = process_replies.sum(&:to_i)
-        end
+        @default_queue_latency = compute_latency(queue_replies[default_tail].first, now_ms)
       end
     end
 

@@ -186,13 +186,22 @@ r EXISTS "$(r GET dear-leader)"   # 1 if that process still heartbeats
 - No leader (`nil`): every process may be opted out with `WURK_LEADER=false` /
   `SIDEKIQ_LEADER=false`. Followers re-check every 60s, so a new leader can take up to
   a minute.
+- Who led, and since when: `[leader] … is the cluster leader now`, `… released the
+  leader lock` (a normal stop) and `… lost the leader lock to …` (a WARN: the process
+  stalled past its lease) in the worker logs.
 - Leader identity not heartbeating: it died without releasing the lock. The 30s TTL
   frees it.
 - Leader healthy, one loop silent: is the loop paused on the **Cron** tab? Read its
   marks with `r HGETALL loops:<lid>`: `nf` is the next fire as epoch seconds.
   An empty `nf` means the schedule can never match again (`0 0 30 2 *`).
-- Logs: `[cron] missed tick` (a fire more than 90s late was skipped) and
-  `[cron] fire lost` (the push failed after the slot was claimed).
+- Logs: `[cron] missed tick` (an occurrence was passed over, by default because it was
+  more than 90s late), `[cron] fire lost` (the push failed after the slot was claimed),
+  and `[sidekiq-cron] entry=… will not run` (a schedule Wurk cannot read).
+- One loop firing at the wrong hour: a loop with no timezone runs on UTC, and one with
+  an unknown timezone does too, with a WARN naming it ([periodic jobs](periodic-jobs.md#timezones)).
+- Metrics: `wurk_cron_enqueue_outcomes_total`, `wurk_cron_errors_total` and
+  `wurk_cron_missed_grace_total` with `scheduler="periodic"`, or `scheduler="sidekiq_cron"`
+  for `Sidekiq::Cron` entries. They count in the leader's process only.
 
 **Fix.**
 
@@ -212,8 +221,8 @@ swarm children exiting and being respawned.
 
 A job is poisoned when it is orphaned a fourth time inside 72h without any attempt
 acknowledging in between: each time, the process running it died (the counter is
-`super_fetch:recovered:<jid>`). The fourth reclaim moves it to the dead set instead
-of handing it to a fifth worker.
+`super_fetch:recovered:<jid>`). The fourth reclaim moves it to the dead set, or
+discards it with `dead: false`, instead of handing it to a fifth worker.
 
 **Check.**
 
@@ -221,9 +230,11 @@ of handing it to a fifth worker.
 bin/rails runner 'p Sidekiq::DeadSet.new.map { |e| [e.klass, e["error_class"]] }.tally'
 ```
 
-Then find out why the worker died: OOM kills (`dmesg`, container events), native
-crashes (segfault output in the worker log), or a job that blocks past the shutdown
-timeout and gets `SIGKILL`ed on every deploy.
+Then find out why the worker died. The swarm parent logs how: `child 123 died (killed by
+SIGKILL)` is most often the kernel's OOM killer (`dmesg`, container events), `SIGSEGV` a
+native extension (segfault output in the worker log), `status=1` an exception at boot.
+A job that blocks past the shutdown timeout is named on every deploy by
+`Interrupting <class> jid=…`, with the frames it was stopped in.
 
 **Fix.**
 
@@ -242,7 +253,8 @@ than hanging.
 ## Redis failover
 
 **Symptom.** Errors such as `RedisClient::CannotConnectError`, `READONLY`, or
-`LOADING` in the logs; `/ready` answers `503` with `"reason":"redis unreachable"`.
+`LOADING` in the logs; `/ready` answers `503` with `"reason":"redis unreachable"`. With
+`driver: :hiredis`, `Bad file descriptor` means the Redis host name did not resolve.
 
 **What Wurk does on its own.** Each process keeps running and reconnects: a dropped
 socket re-sends the one in-flight command once (as Sidekiq does), and the pool

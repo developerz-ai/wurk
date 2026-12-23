@@ -13,3 +13,6 @@ require 'wurk'
 require 'active_support'
 require 'active_support/core_ext'
 require 'wurk/railtie'
+# Upstream's file defines `queue_adapter = :sidekiq` too, and Rails 8.2 has no
+# built-in adapter to fall back on. A no-op without Active Job in the bundle.
+require 'active_job/queue_adapters/wurk_adapter'

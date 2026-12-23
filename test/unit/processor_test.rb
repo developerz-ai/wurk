@@ -566,7 +566,6 @@ class ProcessorTest < Wurk::Test::UnitCase
 
   UNBOOKABLE = {
     'retry_count_string' => { retry: true, retry_count: 'oops' },
-    'retry_for_string' => { retry: true, retry_for: 'soon', failed_at: 123, retry_count: 1 },
     'failed_at_string' => { retry: true, retry_for: 10, failed_at: 'x', retry_count: 1 }
   }.freeze
 
@@ -1024,6 +1023,52 @@ class ProcessorTest < Wurk::Test::UnitCase
     assert_equal 1, Wurk::Processor::FAILURE.reset
   end
 
+  # A deploy interrupts every running iterable job. Each is back on its queue to
+  # resume, so none of them failed (Sidekiq 8.1.8, #7103).
+  def test_an_interrupted_job_is_processed_but_not_failed
+    @capsule.server_middleware.add(Wurk::Middleware::InterruptHandler)
+
+    assert_equal({ processed: 1, failed: 0 }, count_run(define_worker_raising(Wurk::Job::Interrupted, 'stopping')))
+    assert_equal 1, llen(@public_queue), 'the interrupted job went back to its queue'
+  end
+
+  def test_an_interrupted_job_is_not_logged_as_a_failure
+    log = StringIO.new
+    @config.logger = ::Logger.new(log, formatter: ->(_severity, _time, _progname, message) { "#{message}\n" })
+    @capsule.server_middleware.add(Wurk::Middleware::InterruptHandler)
+    enqueue(class: define_worker_raising(Wurk::Job::Interrupted, 'stopping').name, args: [])
+
+    new_processor.process_one
+
+    assert_equal %w[start], log.string.lines(chomp: true)
+  end
+
+  # The one JobRetry::Skip that counts: Enterprise's documentation does not say,
+  # so an over-limit run keeps the count it has in Metrics::History.
+  def test_an_over_limit_job_that_is_rescheduled_still_counts_as_failed
+    @capsule.server_middleware.add(Wurk::Limiter::ServerMiddleware)
+    limiter = Wurk::Limiter.bucket("over-#{object_id}", 1, :minute, wait_timeout: 0)
+    limiter.within_limit { :uses_up_the_minute }
+    klass = base_worker
+    klass.define_method(:perform) { |*| limiter.within_limit { raise 'unreachable' } }
+
+    assert_equal({ processed: 1, failed: 1 }, count_run(klass))
+    assert_equal 1, take_scheduled_entries_for(klass).size, 'the over-limit job was rescheduled'
+  end
+
+  # It is settled like any Skip, acked with no retry booked, and it failed for good.
+  def test_a_job_a_middleware_sent_to_the_dead_set_counts_as_failed
+    assert_equal({ processed: 1, failed: 1 }, count_run(define_worker_raising(Wurk::JobRetry::Dead, 'dead')))
+    settle_acks
+
+    assert_equal 0, llen(private_queue)
+    assert_equal(0, @pool.with { |c| c.call('ZCARD', Wurk::Keys::RETRY) })
+  end
+
+  def test_a_middleware_that_skips_the_job_is_not_a_failure
+    assert_equal({ processed: 1, failed: 0 }, count_run(define_worker_raising(Wurk::JobRetry::Skip, 'skip')))
+  end
+
   def test_work_state_populated_during_perform_and_cleared_after
     klass = define_worker_snapshotting_work_state
     enqueue(class: klass.name, args: [])
@@ -1262,6 +1307,21 @@ class ProcessorTest < Wurk::Test::UnitCase
   # has to settle it before asserting on the private list or the poison-pill
   # counter. A running processor settles it on its next fetch, or — when there
   # is no next fetch — in Processor#run's ensure.
+  def count_run(klass)
+    Wurk::Processor::PROCESSED.reset
+    Wurk::Processor::FAILURE.reset
+    enqueue(class: klass.name, args: [], retry: true)
+    @processor.process_one
+    { processed: Wurk::Processor::PROCESSED.reset, failed: Wurk::Processor::FAILURE.reset }
+  end
+
+  def take_scheduled_entries_for(klass)
+    @pool.with do |c|
+      mine = c.call('ZRANGE', Wurk::Keys::SCHEDULE, 0, -1).select { |raw| raw.include?(%("class":"#{klass.name}")) }
+      mine.each { |raw| c.call('ZREM', Wurk::Keys::SCHEDULE, raw) }
+    end
+  end
+
   def settle_acks
     @capsule.fetcher.flush_pending_acks
   end

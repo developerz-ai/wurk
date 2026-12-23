@@ -36,7 +36,7 @@ module Wurk
     BEAT_PAUSE = Heartbeat::BEAT_PAUSE
 
     # The process title, upstream's format and program name word for word:
-    # `sidekiq 8.1.5 myapp [3 of 10 busy]`, then `stopping` once quieted. Probes
+    # `sidekiq 8.1.8 myapp [3 of 10 busy]`, then `stopping` once quieted. Probes
     # and runbooks that `ps | grep '^sidekiq'` or read the busy count keep
     # working across the gem swap. Mutable like upstream's, so code that appends
     # its own segment still can. docs/target/ is silent; the oracle is Sidekiq

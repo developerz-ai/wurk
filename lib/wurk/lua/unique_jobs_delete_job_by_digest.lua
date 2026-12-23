@@ -2,12 +2,17 @@
 -- the first job carrying the digest from its queue, else the schedule, else the
 -- retry set, and return its payload. The gem's copy reads `uniquejobs:digests`
 -- without declaring it, which Dragonfly and a strict Redis refuse; here it is KEYS[4].
+-- Wurk's too: returns 0, having done nothing, when the three lists hold more than
+-- `most` entries together (OnConflict::Replace then looks a window at a time).
 -- KEYS = [queue:<name>, schedule, retry, uniquejobs:digests]
--- ARGV = [digest]
+-- ARGV = [digest, most]
 local digest = ARGV[1]
 local per = 50
 
 local total = redis.call("LLEN", KEYS[1])
+if total + redis.call("ZCARD", KEYS[2]) + redis.call("ZCARD", KEYS[3]) > tonumber(ARGV[2]) then
+  return 0
+end
 for index = 0, total, per do
   local items = redis.call("LRANGE", KEYS[1], index, index + per - 1)
   if #items == 0 then break end

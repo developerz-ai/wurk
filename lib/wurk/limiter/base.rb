@@ -17,6 +17,12 @@ module Wurk
     class Base
       MIN_TTL = 86_400
 
+      # When the metadata has to be written next, on #monotime's clock; nil for never.
+      # An object of its own, so that a frozen limiter (they are often constants) can
+      # still renew it.
+      Registration = Struct.new(:due_at)
+      private_constant :Registration
+
       attr_reader :name, :options
 
       # `register:` defaults true so constructing a limiter publishes its
@@ -36,19 +42,21 @@ module Wurk
 
         @name = name.dup.freeze
         @options = options.merge(ttl: ttl)
-        @register_pending = false
+        @registration = Registration.new
         register_or_defer if register
       end
 
       def reset
+        keys = state_keys
         Wurk::Limiter.redis do |c|
-          state_keys.each { |k| c.call('DEL', k) }
+          keys.each { |k| c.call('DEL', k) }
         end
       end
 
       def delete
+        keys = state_keys + [meta_key]
         Wurk::Limiter.redis do |c|
-          (state_keys + [meta_key]).each { |k| c.call('DEL', k) }
+          keys.each { |k| c.call('DEL', k) }
           c.call('SREM', LIST_KEY, @name)
         end
       end
@@ -58,7 +66,7 @@ module Wurk
       # this so that interpolated names (`stripe-#{user_id}`) get a single
       # row per shape.
       def fingerprint
-        @fingerprint ||= Digest::SHA256.hexdigest("#{type}|#{@name}|#{JSON.dump(serializable_options)}")
+        Digest::SHA256.hexdigest("#{type}|#{@name}|#{JSON.dump(serializable_options)}")
       end
 
       protected
@@ -92,20 +100,35 @@ module Wurk
       # grows one member per name — see limiter_register.lua for why that gate
       # is only safe while it is atomic with the HSET.
       def register!
-        lua(:limiter_register,
+        Wurk::Limiter.redis do |c|
+          Wurk::Lua::Loader.eval_cached(
+            c, :limiter_register,
             keys: [meta_key, LIST_KEY],
-            argv: [@name, type.to_s, JSON.dump(serializable_options), fingerprint, ttl])
+            argv: [@name, type.to_s, JSON.dump(serializable_options), fingerprint, ttl]
+          )
+        end
       end
 
       # Limiters are commonly built at class load, and a Redis that is LOADING, out
       # of memory or briefly gone must not turn `require` into a process exit. The
       # metadata is only what the dashboard lists; the limit itself lives in the
       # limiter's own keys, so the next operation can finish the job.
+      #
+      # It is written again half way through its ttl, or a limiter built once and used
+      # for months would drop off the dashboard: using one renews its own keys only.
       def register_or_defer
+        @registration.due_at = monotime + (ttl / 2)
         register!
       rescue ::RedisClient::Error, ::ConnectionPool::TimeoutError => e
-        @register_pending = true
+        @registration.due_at = 0
         Wurk.logger.warn { "Wurk limiter #{@name.inspect} not registered yet (#{e.class}: #{e.message}); will retry" }
+      end
+
+      # For every operation to call first; a clock reading unless it is time. Never due
+      # for a limiter built with `register: false`.
+      def register_if_due
+        due_at = @registration.due_at
+        register_or_defer if due_at && monotime >= due_at
       end
 
       def ttl
@@ -119,14 +142,38 @@ module Wurk
         SecureRandom.hex(8)
       end
 
+      # A wait is a duration: measured on the wall clock, an NTP step ends it early
+      # or stretches it by the size of the step.
+      def monotime
+        ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+      end
+
+      # Runs what a limiter still owes Redis once the caller's block has done its
+      # work. A failure here is reported and not raised: the job would be retried and
+      # the work done twice, over a slot that expires by itself or an estimate that
+      # stays unsettled.
+      def after_the_work(step)
+        yield
+      rescue ::RedisClient::Error, ::ConnectionPool::TimeoutError => e
+        Wurk.configuration.handle_exception(e, { context: "limiter #{@name}: #{step}" })
+        nil
+      end
+
       def lua(name, keys:, argv:)
-        if @register_pending
-          @register_pending = false
-          register_or_defer
+        register_if_due
+        Wurk::Limiter.redis { |c| Wurk::Lua::Loader.eval_cached(c, name, keys: keys, argv: argv) }
+      end
+
+      # The reply to one read, and Redis's time when it was made. Every limiter decides
+      # on that clock, so nothing it reports may be worked out on the host's.
+      def read_with_time(*command)
+        reply, (seconds, micros) = Wurk::Limiter.redis do |c|
+          c.pipelined do |pipe|
+            pipe.call(*command)
+            pipe.call('TIME')
+          end
         end
-        Wurk::Limiter.redis do |c|
-          Wurk::Lua::Loader.eval_cached(c, name, keys: keys, argv: argv)
-        end
+        [reply, seconds.to_i + (micros.to_i / 1_000_000.0)]
       end
     end
   end

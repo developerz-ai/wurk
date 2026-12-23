@@ -223,10 +223,21 @@ module Wurk
       wait_for_unwind(cleanup, UNWIND_GRACE)
     end
 
+    # The frames are read before the kill, which unwinds them.
     def interrupt(cleanup, jobs)
+      frames = frames_by_job(cleanup, jobs.first(REQUEUE_LOG_LIMIT))
       cleanup.each(&:kill)
       logger.warn { "Terminating #{cleanup.size} busy threads" }
-      log_interrupted(jobs)
+      log_interrupted(jobs, frames)
+    end
+
+    def frames_by_job(workers, jobs)
+      frames = {}.compare_by_identity
+      workers.each do |worker|
+        job = worker.job
+        frames[job] = worker.thread&.backtrace(0, FRAMES_LOGGED) if jobs.any? { |logged| logged.equal?(job) }
+      end
+      frames
     end
 
     def running?(worker) = worker.thread&.alive?
@@ -242,11 +253,18 @@ module Wurk
     # top (docs/idempotency.md) and the operator chasing a double side effect
     # needs its jid. Capped: a capsule can hold hundreds of threads.
     REQUEUE_LOG_LIMIT = 20
-    private_constant :REQUEUE_LOG_LIMIT
+    # Enough to reach the job's own code from inside a client library.
+    FRAMES_LOGGED = 20
+    private_constant :REQUEUE_LOG_LIMIT, :FRAMES_LOGGED
 
-    def log_interrupted(jobs)
+    # `frames` is where each job was, by its unit of work.
+    def log_interrupted(jobs, frames)
       jobs.first(REQUEUE_LOG_LIMIT).each do |uow|
-        logger.warn { "Interrupting #{describe_job(uow)}: past the shutdown deadline, it is requeued to run again" }
+        logger.warn do
+          where = frames[uow]
+          "Interrupting #{describe_job(uow)}: past the shutdown deadline, it is requeued to run again" \
+            "#{"; it was at:\n  #{where.join("\n  ")}" if where}"
+        end
       end
       extra = jobs.size - REQUEUE_LOG_LIMIT
       logger.warn { "Interrupting #{extra} more in-flight jobs, which run again too" } if extra.positive?

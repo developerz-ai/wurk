@@ -22,12 +22,13 @@ Each entry above has a full write-up — what the spec says, why the divergence 
 
 ## Third-party gems
 
-Ecosystem gems are the strongest drop-in proof available. Four of them run their own upstream suite against Wurk in CI, through the git-only `sidekiq` shim gem (`bin/rake test:ecosystem`; the `ecosystem` workflow runs on PRs that touch a filtered path):
+Ecosystem gems are the strongest drop-in proof available. Six of them run their own upstream suite against Wurk in CI, through the git-only `sidekiq` shim gem (`bin/rake test:ecosystem`; the `ecosystem` workflow runs on PRs that touch a filtered path):
 
-- **Green in CI:** `sidekiq-cron`, `sidekiq-unique-jobs` (less the one spec file that needs Toxiproxy), `sidekiq-failures` (less upstream's ERB home-page test) and `sentry-sidekiq`. Each also boots in the real `sidekiq` and `wurkswarm` executables. Pins and exclusions: `test/ecosystem/README.md`.
-- **Pinned with a known blocker, not yet in CI:** `sidekiq-status`. The rest of the target matrix (`sidekiq-scheduler`, `sidekiq-throttled`, …) is untested. A harness lands only once it is green, because a permanently red check trains everyone to ignore CI.
+- **Green in CI:** `sidekiq-cron`, `sidekiq-unique-jobs` (less the one spec file that needs Toxiproxy), `sidekiq-failures` and `sidekiq-scheduler` (each less upstream's ERB home-page test), `sidekiq-status` and `sentry-sidekiq`. Each also boots in the real `sidekiq` and `wurkswarm` executables. Pins and exclusions: `test/ecosystem/README.md`.
+- **Limited:** the `sidekiq-status` tab inside the dashboard shows its list and detail pages. Sorting, the filter, its buttons and its styles only work on a standalone `Sidekiq::Web` mount.
+- **Unsupported:** `sidekiq-throttled`. Its job classes fail to load on Wurk, and `wurk preflight` says why. Use `Sidekiq::Limiter`, or `config.global_concurrency` for a per-queue cap.
 
-The pins and the exact blocker for each are in [docs/idea/14-ecosystem-compat.md](https://github.com/developerz-ai/wurk/blob/main/docs/idea/14-ecosystem-compat.md). Treat any gem not in that green list as "expected to work, not yet proven by its own suite" — test it against your setup before cutting over.
+The pins, the exclusions and the measurements are in [docs/idea/14-ecosystem-compat.md](https://github.com/developerz-ai/wurk/blob/main/docs/idea/14-ecosystem-compat.md). Treat any gem not in that green list as "expected to work, not yet proven by its own suite" — test it against your setup before cutting over.
 
 Wurk also ships its own equivalents of several of these (unique jobs, periodic jobs, job status), so a gem you were using for a Pro/Enterprise gap may simply be removable.
 

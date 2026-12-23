@@ -19,6 +19,17 @@ module Wurk
   #
   # Spec: docs/target/sidekiq-free.md §18.
   class JobLogger
+    # Whether a run that ended in `error` is logged and counted as failed. A
+    # JobRetry::Skip is not: whoever raised it has settled the job, as the
+    # interrupt handler does by putting it back on its queue (Sidekiq 8.1.8,
+    # #7103). Two still are: one settled by a move to the dead set, and an
+    # over-limit job, of which Enterprise's documentation does not say.
+    def self.failure?(error)
+      return true unless error.is_a?(Wurk::JobRetry::Skip)
+
+      error.is_a?(Wurk::JobRetry::Dead) || error.is_a?(Wurk::Limiter::Rescheduled)
+    end
+
     def initialize(config)
       @config = config
       @logger = @config.logger
@@ -44,9 +55,9 @@ module Wurk
 
       Wurk::Context.add(:elapsed, elapsed(start))
       @logger.info { 'done' } unless @skip
-    rescue Exception # rubocop:disable Lint/RescueException
+    rescue Exception => e # rubocop:disable Lint/RescueException
       Wurk::Context.add(:elapsed, elapsed(start))
-      @logger.info { 'fail' } unless @skip
+      @logger.info { 'fail' } if !@skip && JobLogger.failure?(e)
       raise
     end
 

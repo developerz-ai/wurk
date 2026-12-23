@@ -25,8 +25,41 @@
   margin-inline-end: to-rem(4);
 }
 
+.spread-select {
+  display: inline-flex;
+  align-items: center;
+  gap: to-rem(8);
+  font-size: to-rem(12);
+  color: var(--text-muted);
+  white-space: nowrap;
+
+  .select {
+    width: auto;
+  }
+}
+
 // Stop a row checkbox/action click from also opening the detail modal.
 .row-action {
   width: 1%;
   white-space: nowrap;
+}
+
+// View switch and filter above a job list.
+.list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: to-rem(12);
+  margin-bottom: to-rem(16);
+
+  .filter-box {
+    flex: 1 1 to-rem(240);
+    margin-bottom: 0;
+  }
+}
+
+.groups-folded {
+  margin-top: to-rem(10);
+  font-size: to-rem(12);
+  color: var(--text-muted);
 }

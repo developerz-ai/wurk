@@ -3,13 +3,13 @@
   fragment: |-
     scope :api, defaults: { format: :json } do
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "config/routes.rb#L39-L50"
+  anchor: "config/routes.rb#L45-L56"
   fragment: |-
     get  'retries',          to: 'api#retries'
     post 'retries',          to: 'api#retries_bulk',   as: :api_retries_bulk
     post 'retries/all/:cmd', to: 'api#retries_all',    as: :api_retries_all
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "lib/wurk/web/dashboard/api_actions.rb#L40-L45"
+  anchor: "lib/wurk/web/dashboard/api_actions.rb#L47-L52"
   fragment: |-
     RETRY_ACTIONS     = { 'retry' => :retry, 'delete' => :delete, 'kill' => :kill }.freeze
     SCHEDULED_ACTIONS = { 'delete' => :delete, 'add_to_queue' => :add_to_queue }.freeze
@@ -20,12 +20,12 @@
     def retry_job    = single_entry_action(::Wurk::RetrySet.new, RETRY_ACTIONS, params[:cmd])
     def retries_bulk = bulk_entry_action(::Wurk::RetrySet.new, RETRY_ACTIONS)
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "lib/wurk/web/dashboard/api_actions.rb#L411-L426"
+  anchor: "lib/wurk/web/dashboard/api_actions.rb#L422-L437"
   fragment: |-
     method = actions[params[:cmd].to_s]
     return render(json: { error: 'unknown action' }, status: :bad_request) unless method
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "frontend/src/hooks/useJobSetActions.ts#L27-L32"
+  anchor: "frontend/src/hooks/useJobSetActions.ts#L59-L64"
   fragment: |-
     export function entryKey(e: { score: number; jid: string }): string {
       return `${e.score}|${e.jid}`;
@@ -48,17 +48,17 @@
   fragment: |-
     scope :api, defaults: { format: :json } do
 - entry: "Busy-control HTTP request-shape parity is unsupported"
-  anchor: "config/routes.rb#L65-L70"
+  anchor: "config/routes.rb#L77-L82"
   fragment: |-
     post 'busy/quiet', to: 'api#quiet_process', as: :api_quiet_process
     post 'busy/stop',  to: 'api#stop_process',  as: :api_stop_process
 - entry: "Busy-control HTTP request-shape parity is unsupported"
-  anchor: "lib/wurk/web/dashboard/api_actions.rb#L186-L187"
+  anchor: "lib/wurk/web/dashboard/api_actions.rb#L204-L205"
   fragment: |-
     def quiet_process = signal_processes(:quiet!)
     def stop_process  = signal_processes(:stop!)
 - entry: "Busy-control HTTP request-shape parity is unsupported"
-  anchor: "lib/wurk/web/dashboard/api_actions.rb#L457-L468"
+  anchor: "lib/wurk/web/dashboard/api_actions.rb#L481-L492"
   fragment: |-
     identity = params[:identity].to_s
     if identity.empty? || identity == 'all'
@@ -72,7 +72,7 @@
   fragment: |-
     post 'queues/:name/delete', to: 'api#delete_queue_job', as: :api_delete_queue_job, constraints: { name: %r{[^/]+} }
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "lib/wurk/web/dashboard/api_actions.rb#L88-L96"
+  anchor: "lib/wurk/web/dashboard/api_actions.rb#L89-L97"
   fragment: |-
     def delete_queue_job
       jid = params[:jid].to_s
@@ -91,7 +91,7 @@
   fragment: |-
     REDIS_ERROR_CLASSES = [RedisClient::Error, ConnectionPool::TimeoutError].freeze
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "frontend/src/pages/Queues.tsx#L110-L117"
+  anchor: "frontend/src/pages/Queues.tsx#L114-L121"
   fragment: |-
     mutationFn: (jid: string) => post(`${basePath()}/api/queues/${encodeURIComponent(props.name)}/delete`, { jid }),
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"

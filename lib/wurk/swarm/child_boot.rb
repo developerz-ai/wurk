@@ -14,7 +14,7 @@ module Wurk
     #   * open a fresh Redis pool (ActiveRecord reconnects by its own fork hook),
     #   * apply the slot's queues + concurrency to the default capsule,
     #   * install child signal handlers (TERM/INT drain, TSTP quiet,
-    #     USR2 reopen logs),
+    #     USR2 reopen logs, TTIN dump threads),
     #   * launch the Wurk::Launcher and block until shutdown.
     #
     # Kept separate from Wurk::Swarm so the parent supervisor stays
@@ -22,11 +22,14 @@ module Wurk
     class ChildBoot
       include Component
 
+      # How soon a finished drain is noticed: this holds up every child's exit.
+      DRAIN_POLL = 0.05
+      STORE_NOT_SERVING = /\A(?:(?:LOADING|BUSY|CLUSTERDOWN|MASTERDOWN|READONLY|OOM|MISCONF)\b|ERR Out of memory)/
+
+      REPLAYED_SIGNALS = %w[TSTP USR2].freeze
       # TTIN is trapped because its default disposition STOPS the process: an
       # operator's `kill -TTIN <child>` asking for a thread dump would suspend
       # the worker instead.
-      STORE_NOT_SERVING = /\A(?:(?:LOADING|BUSY|CLUSTERDOWN|MASTERDOWN|READONLY|OOM|MISCONF)\b|ERR Out of memory)/
-
       CHILD_SIGNALS = { 'TERM' => :term, 'INT' => :term, 'TSTP' => :tstp, 'USR2' => :usr2, 'TTIN' => :ttin }.freeze
 
       # `parent_pid` is captured by the swarm before it forks (race-free) and
@@ -55,7 +58,7 @@ module Wurk
         @start_quiet = start_quiet
         @signal_read = nil
         @signal_write = nil
-        @pending_tstp = false
+        @pending = {}
       end
 
       def run # rubocop:disable Metrics/AbcSize
@@ -144,15 +147,18 @@ module Wurk
       # Parent installed traps for TERM/INT/TSTP — the child needs its own
       # behavior, not the parent's. USR2 too: the child owns log-reopen.
       #
-      # TSTP is the exception to DEFAULT: its default disposition is a kernel
-      # stop, and the boot window (reconnect, `:fork` / `:startup` hooks) runs
-      # before install_signal_handlers. A relayed quiet landing there would
-      # SUSPEND the child — a stopped worker holding its slot — so it is
-      # recorded instead and replayed once the real handler is in place. A
-      # bare ivar write is all a trap may safely do here.
+      # DEFAULT suits only TERM and INT. The boot window (reconnect, `:fork` /
+      # `:startup` hooks) runs before install_signal_handlers, and in it a relayed
+      # quiet would SUSPEND the child — a stopped worker holding its slot — while
+      # logrotate's USR2 would kill it. Both are recorded instead and replayed once
+      # the real handlers are in place. Storing into a hash whose key exists is all
+      # a trap may safely do here.
       def reset_inherited_signals
-        %w[TERM INT USR2].each { |s| ::Signal.trap(s, 'DEFAULT') }
-        ::Signal.trap('TSTP') { @pending_tstp = true }
+        %w[TERM INT].each { |s| ::Signal.trap(s, 'DEFAULT') }
+        REPLAYED_SIGNALS.each do |s|
+          @pending[s] = false
+          ::Signal.trap(s) { @pending[s] = true }
+        end
         # A genuine no-op in the child (rolling restart is the parent's job) —
         # trap it empty so a stray USR1 can't fall through to default
         # termination. Must NOT log: Logger synchronizes writes and would
@@ -223,7 +229,7 @@ module Wurk
           nil
         end
         @dispatcher = Thread.new { dispatch_signals(launcher) }
-        emit_signal('TSTP') if @pending_tstp
+        @pending.each { |sig, received| emit_signal(sig) if received }
       end
 
       # Non-blocking self-pipe write from trap context: a blocking `puts` could
@@ -236,25 +242,51 @@ module Wurk
         nil
       end
 
-      # TSTP/USR2 keep looping; TERM/INT run the full launcher.stop
-      # (which blocks on manager drain) and then return — run_launcher
-      # joins this thread, so the main child thread can't `exit 0`
-      # mid-drain. Otherwise quiet would flip launcher.stopping? true
-      # and the main thread would race past the unfinished managers.
+      # Serves signals until TERM/INT, then drains. run_launcher joins this thread,
+      # so the main child thread can't `exit 0` mid-drain. Otherwise quiet would
+      # flip launcher.stopping? true and the main thread would race past the
+      # unfinished managers.
       def dispatch_signals(launcher)
         loop do
           @signal_read.wait_readable
           sig = @signal_read.gets&.strip
+          return if sig.nil?
+          return drain(launcher) if CHILD_SIGNALS[sig] == :term
+
+          handle_signal(sig, launcher)
+        end
+      end
+
+      # launcher.stop blocks on the managers' drain, so it gets a thread of its own:
+      # a TTIN must still get its thread dump from a drain that is not finishing. A
+      # second TERM or a TSTP has nothing to add to a stop under way.
+      def drain(launcher)
+        stopping = stop_in_background(launcher)
+        while stopping.alive?
+          next unless @signal_read.wait_readable(DRAIN_POLL)
+
+          sig = @signal_read.gets&.strip
           break if sig.nil?
 
-          case CHILD_SIGNALS[sig]
-          when :term
-            launcher.stop
-            break
-          when :tstp then launcher.quiet
-          when :usr2 then reopen_logs
-          when :ttin then launcher.dump_threads
-          end
+          handle_signal(sig, launcher) if %i[ttin usr2].include?(CHILD_SIGNALS[sig])
+        end
+        stopping.join
+      end
+
+      # A failed stop is raised by the join above, not printed from its thread.
+      def stop_in_background(launcher)
+        ::Thread.new do
+          ::Thread.current.name = 'wurk-child-stop'
+          ::Thread.current.report_on_exception = false
+          launcher.stop
+        end
+      end
+
+      def handle_signal(sig, launcher)
+        case CHILD_SIGNALS[sig]
+        when :tstp then launcher.quiet
+        when :usr2 then reopen_logs
+        when :ttin then launcher.dump_threads
         end
       end
 

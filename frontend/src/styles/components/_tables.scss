@@ -96,3 +96,65 @@ tbody tr {
     opacity: 0.7;
   }
 }
+
+// ── Cells with a job's identity ──────────────────────────────────────────────
+.cell-class {
+  font-weight: 500;
+}
+
+// The error class over its message: one column, so neither scrolls away.
+.cell-error {
+  max-width: to-rem(320);
+
+  &__class,
+  &__message {
+    display: block;
+    @include truncate;
+  }
+
+  &__class {
+    color: var(--danger);
+  }
+
+  &__message {
+    color: var(--text-muted);
+    font-size: to-rem(12);
+  }
+}
+
+// A second, quieter line under a cell's value.
+.cell-sub {
+  display: block;
+  font-size: to-rem(12);
+  color: var(--text-muted);
+}
+
+.cell-job {
+  max-width: to-rem(160);
+  @include truncate;
+}
+
+.cell-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-actions {
+  display: flex;
+  gap: to-rem(6.4);
+  justify-content: flex-end;
+}
+
+@include respond-down('mobile') {
+  // A phone fits the class and the error side by side only if the class may
+  // wrap: cut short, two jobs of one namespace read the same.
+  .cell-class {
+    min-width: to-rem(112);
+    max-width: to-rem(136);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .cell-error {
+    max-width: to-rem(200);
+  }
+}

@@ -30,6 +30,12 @@ module Wurk
     # the `Wurk::Job::Interrupted` name.
     Interrupted = Wurk::Job::Interrupted
 
+    # A run that gave its thread back by itself: `max_iteration_runtime` was used up, or
+    # it threw `:abort, false`. An interruption like any other, except that the
+    # interrupt-handler middleware puts the job behind the ones already waiting. In front
+    # of them it would be fetched again at once, and they would never get a turn.
+    class Paused < Interrupted; end
+
     # Default expiry for an iteration state HASH while the job is running or
     # awaiting resume. Refreshed on every checkpoint.
     STATE_TTL = 30 * 86_400
@@ -43,6 +49,11 @@ module Wurk
     # outlives `cancel!` long enough for live workers to observe the flag
     # but is reaped well before the 30-day default would expire.
     CANCELLATION_PERIOD = 3 * 86_400
+
+    # What the run loop answers for a cancelled run. An object of its own, so that no
+    # value a job throws can be taken for it.
+    CANCELLED = Object.new.freeze
+    private_constant :CANCELLED
 
     # Class-level guard injected via singleton-class prepend so we can call
     # `super` cleanly and stay compatible with anything else hooking
@@ -64,7 +75,8 @@ module Wurk
 
     # User overrides — must return an Enumerator yielding `[item, cursor]`
     # pairs, `cursor` being the value that makes a rebuilt enumerator start at
-    # `item`. The cursor must round-trip through JSON.
+    # `item`. The cursor must round-trip through JSON. nil means there is nothing
+    # to do: the job ends there, without a hook being called.
     def build_enumerator(*, cursor:)
       _ = cursor
       raise NotImplementedError, "#{self.class} must override #build_enumerator"
@@ -108,6 +120,10 @@ module Wurk
     end
 
     # --- lifecycle hooks (no-op defaults; users override as needed) -----
+    # `on_start` or `on_resume` once the enumerator is built, `on_stop` whenever
+    # the run ends short of an error (done, cancelled or interrupted), then
+    # `on_complete` unless it will be resumed. `throw :abort` from an iteration
+    # ends the run as completed, `throw :abort, false` as interrupted.
 
     def on_start; end
     def on_resume; end
@@ -172,14 +188,12 @@ module Wurk
     def perform(*args)
       reset_run_state(args)
       load_state
-      fire_lifecycle_start
       @executions += 1
+      enum = build_enumerator(*args, cursor: @cursor)
+      return finish_without_work unless enum
 
-      if run_iterations(args) == :cancelled
-        finalize_cancelled
-      else
-        finalize_complete
-      end
+      @executions == 1 ? on_start : on_resume
+      finish(catch(:abort) { run_iterations(enum, args) })
     rescue Interrupted
       finalize_interrupted
       raise
@@ -193,17 +207,30 @@ module Wurk
       @last_cancel_poll_ms = nil
       @last_flush_ms = nil
       @run_started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+      limit = Wurk.configuration[:max_iteration_runtime]
+      @max_runtime = limit && Float(limit) # it may come from ENV or a quoted YAML value
       @executions = 0
       @runtime_acc = 0.0
       @cursor = nil
     end
 
-    def fire_lifecycle_start
-      if @executions.positive?
-        on_resume
+    # What #run_iterations returned, or what an iteration threw: nil and true mean
+    # done, false means later, and anything else is a mistake that fails the job.
+    def finish(outcome)
+      case outcome
+      when CANCELLED then finalize_cancelled
+      when nil, true then finalize_complete
+      when false then raise Paused
       else
-        on_start
+        flush_state(final: true)
+        on_stop
+        raise "Unexpected value thrown to :abort: #{outcome.inspect}"
       end
+    end
+
+    def finish_without_work
+      Wurk.logger.info { "#{self.class}#build_enumerator returned nil: nothing to do for jid=#{jid}" }
+      delete_state
     end
 
     # The cursor an enumerator yields with an item is that item's own position,
@@ -213,10 +240,10 @@ module Wurk
     # noticed between items then resumes at the first item not yet run, and an
     # item that raises is the one the retry starts with. Recording it after the
     # item instead re-ran the last completed item on every resume.
-    def run_iterations(args)
-      enum = build_enumerator(*args, cursor: @cursor)
+    def run_iterations(enum, args)
+      ran_one = false
       enum.each do |item, item_cursor|
-        return :cancelled if cancelled?
+        return CANCELLED if cancelled?
 
         @cursor = item_cursor
         @current_object = item
@@ -224,12 +251,26 @@ module Wurk
         # owning Processor is stopping — quiet, TERM, or a rolling restart.
         # Without this the loop would run until hard_shutdown raises
         # Wurk::Shutdown, with nothing saved since the last periodic flush.
+        # It is asked first: a stopping process wants the job back at the front of
+        # its queue, also when the runtime limit is up at the same moment.
         raise Interrupted if interrupted?
+        raise Paused if ran_one && over_max_runtime?
 
         maybe_flush_state
         run_iteration(item, args)
+        ran_one = true
       end
-      :completed
+      true
+    end
+
+    # `max_iteration_runtime`: how long one run may take before it gives its thread
+    # back and resumes later. Never before a run's first item: a slow
+    # #build_enumerator could use the limit up on its own, and a job interrupted
+    # there would resume at the same item for ever.
+    def over_max_runtime?
+      return false unless @max_runtime
+
+      ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - @run_started_at > @max_runtime
     end
 
     # Any exit from an iteration saves the cursor of the item in flight, so the
@@ -252,6 +293,7 @@ module Wurk
 
     def finalize_complete
       flush_state(final: true)
+      on_stop
       on_complete
       delete_state
     end

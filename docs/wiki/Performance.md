@@ -22,6 +22,10 @@ wurk 1.4.0 · sidekiq 8.1.6 · ruby 3.4.7 · local Redis 7.4.10 · 5000 jobs/run
 
 Boot to first job: 0.56s → 0.72s (1p×5t) and 0.60s → 0.78s (4p×5t), Sidekiq → Wurk.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developerz-ai/wurk/main/docs/assets/bench-throughput-dark.svg"><img alt="Throughput relative to stock Sidekiq. Median of 12 paired runs with min–max range. 1 process × 5 threads: noop 0.87×, cpu 0.99×, io 0.99×. 4 processes × 5 threads: noop 0.95×, cpu 1.02×, io 0.97×." src="https://raw.githubusercontent.com/developerz-ai/wurk/main/docs/assets/bench-throughput-light.svg" width="100%"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developerz-ai/wurk/main/docs/assets/bench-boot-dark.svg"><img alt="Boot to first job, median seconds. 1p × 5t: Sidekiq 0.56s, Wurk 0.72s. 4p × 5t: Sidekiq 0.60s, Wurk 0.78s." src="https://raw.githubusercontent.com/developerz-ai/wurk/main/docs/assets/bench-boot-light.svg" width="100%"></picture>
+
 ## Why `noop` is behind
 
 `noop` is an empty `perform` — pure framework overhead, so it is where the per-job Redis traffic shows up undiluted.

@@ -10,18 +10,24 @@ module Wurk
     # Redis: ProcessCounters, the Redis pool gauges, the per-class duration
     # histograms, and (inside a swarm child) the parent's restart counters.
     # Under a swarm these describe the child that owns the health port, except
-    # the restart counters, which are the parent's own.
+    # the restart counters, which are the parent's own, and the reclaim and
+    # poison-kill counters, which have a `source="swarm"` series for the parent: it
+    # returns a dead child's jobs itself and has no listener to report them. Its counts
+    # are never added to the child's. A new child starts from zero and the parent does
+    # not, so the sum would drop without reaching zero, which reads as a restart that
+    # counted everything again.
     module ProcessFamilies
       extend Exposition
 
-      # Per-class duration series beyond this many classes (by volume) fold into
-      # `class="other"`, so a scrape stays bounded however many classes run.
+      # Per-class duration series beyond this many classes (in the order they first
+      # succeeded) fold into `class="other"`, so a scrape stays bounded however
+      # many classes run.
       HISTOGRAM_CLASSES = 20
       HISTOGRAM_LE = Histogram::BUCKET_INTERVALS.map { |ms| ms >= 1e20 ? '+Inf' : (ms / 1000.0).to_s }.freeze
       COUNTERS = [
         ['wurk_fetch_errors_total', 'Fetch-loop errors in the process serving this scrape.', :fetch_errors],
-        ['wurk_reaper_reclaimed_total', 'Orphaned jobs reclaimed by the process serving this scrape.',
-         :reaper_reclaimed],
+        ['wurk_reaper_reclaimed_total',
+         'Orphaned jobs reclaimed by the process serving this scrape, or by its swarm parent.', :reaper_reclaimed],
         ['wurk_poison_kills_total', 'Jobs sent to the dead set for being orphaned too often.', :poison_kills],
         ['wurk_leader_acquired_total', 'Times the process serving this scrape became leader.', :leader_acquired],
         ['wurk_client_buffer_dropped_total', 'Jobs dropped from the reliable_push outage buffer.', :client_buffer_drops]
@@ -31,7 +37,7 @@ module Wurk
       class << self
         # `swarm` is a Swarm::RestartCounters::Snapshot, nil outside a swarm child.
         def render(out, swarm: nil)
-          counters(out)
+          counters(out, swarm&.reclaims || {})
           scheduler(out)
           cron(out)
           redis_pools(out)
@@ -44,13 +50,19 @@ module Wurk
 
         # `reaper_reclaimed` counts every OrphanReclaim move in this process;
         # the Reaper's share is counted on its own, so the rest is SelfReconcile.
-        def counters(out)
-          COUNTERS.each { |name, help, key| counter(out, name, help, ProcessCounters.value(key)) }
+        # A swarm parent only ever reclaims through its Reaper.
+        def counters(out, parent)
+          COUNTERS.each do |name, help, key|
+            family(out, name, help, 'counter', [[nil, ProcessCounters.value(key)], *swarm_sample(parent, key)])
+          end
           by_reaper = ProcessCounters.value(:reaper_drained)
           by_self = [ProcessCounters.value(:reaper_reclaimed) - by_reaper, 0].max
           family(out, 'wurk_jobs_reclaimed_total', 'Orphaned jobs reclaimed, by who found them.', 'counter',
-                 [[{ 'source' => 'reaper' }, by_reaper], [{ 'source' => 'self' }, by_self]])
+                 [[{ 'source' => 'reaper' }, by_reaper], [{ 'source' => 'self' }, by_self],
+                  *swarm_sample(parent, :reaper_reclaimed)])
         end
+
+        def swarm_sample(parent, key) = parent.key?(key) ? [[{ 'source' => 'swarm' }, parent[key]]] : []
 
         def scheduler(out)
           promoted = ProcessCounters.labelled(:scheduler_promoted)
@@ -59,21 +71,22 @@ module Wurk
         end
 
         def cron(out)
-          scheduler = Cron::SCHEDULER
-          outcomes = Cron::OUTCOMES.map do |outcome|
+          outcomes = Cron::SCHEDULERS.product(Cron::OUTCOMES).map do |scheduler, outcome|
             [{ 'scheduler' => scheduler, 'outcome' => outcome },
              ProcessCounters.value([:cron_enqueue_outcomes, [scheduler, outcome]])]
           end
           family(out, 'wurk_cron_enqueue_outcomes_total',
                  'Cron enqueue API decisions in this process; acceptance is not durable delivery.', 'counter', outcomes)
-          errors = Cron::PHASES.map do |phase|
+          errors = Cron::SCHEDULERS.product(Cron::PHASES).map do |scheduler, phase|
             [{ 'scheduler' => scheduler, 'phase' => phase }, ProcessCounters.value([:cron_errors, [scheduler, phase]])]
           end
           family(out, 'wurk_cron_errors_total', 'Cron errors in this process; push acceptance may be unknown.',
                  'counter', errors)
+          missed = Cron::SCHEDULERS.map do |scheduler|
+            [{ 'scheduler' => scheduler }, ProcessCounters.value([:cron_missed_grace, scheduler])]
+          end
           family(out, 'wurk_cron_missed_grace_total',
-                 'Missed-slot observations suppressing repeats of the last observed miss per entry.',
-                 'counter', [[{ 'scheduler' => scheduler }, ProcessCounters.value([:cron_missed_grace, scheduler])]])
+                 'Missed-slot observations suppressing repeats of the last observed miss per entry.', 'counter', missed)
         end
 
         def redis_pools(out)
@@ -105,12 +118,13 @@ module Wurk
           end
         end
 
-        # The HISTOGRAM_CLASSES busiest classes as they are, the rest summed
-        # under `other`.
+        # The first HISTOGRAM_CLASSES classes this process saw as they are, the
+        # rest summed under `other`. Not the busiest: a class that overtook one of
+        # them would take its counts out of `other`, and a counter that goes down
+        # reads as a restart. `lifetime` keeps its classes in that order for good.
         def capped_durations(lifetime)
-          ranked = lifetime.sort_by { |klass, (count, _, _)| [-count, klass.to_s] }
-          kept = ranked.first(HISTOGRAM_CLASSES).to_h
-          ranked.drop(HISTOGRAM_CLASSES).map(&:last).each do |counts|
+          kept = lifetime.first(HISTOGRAM_CLASSES).to_h
+          lifetime.drop(HISTOGRAM_CLASSES).map(&:last).each do |counts|
             kept[Accumulator::OTHER] = merge_durations(kept[Accumulator::OTHER], counts)
           end
           kept

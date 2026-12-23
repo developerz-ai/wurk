@@ -54,6 +54,6 @@ Processes are **not** in that table: process count is `WURK_COUNT`, an env var w
 
 `WURK_*` is native, `SIDEKIQ_*` is the alias, and native is checked first.
 
-**Gotchas.** There is no `WURK_CONCURRENCY` — threads are `config.concurrency` / `-c` / `RAILS_MAX_THREADS`. `WURK_COUNT`, `WURK_DISABLED`, `WURK_PRELOAD*` and `WURK_LEADER` are read at their point of use and are **outside** the precedence chain above; nothing in Ruby overrides them. And `max_iteration_runtime` and `redis_idle_timeout` are accepted for drop-in compatibility but not consumed.
+**Gotchas.** There is no `WURK_CONCURRENCY` — threads are `config.concurrency` / `-c` / `RAILS_MAX_THREADS`. `WURK_COUNT`, `WURK_DISABLED`, `WURK_PRELOAD*` and `WURK_LEADER` are read at their point of use and are **outside** the precedence chain above; nothing in Ruby overrides them. `max_iteration_runtime` (seconds) makes a long `IterableJob` give its thread to the jobs waiting behind it and continue later: [iterable jobs](https://github.com/developerz-ai/wurk/blob/main/docs/iterable-jobs.md).
 
 Every option, every `ENV` read in `lib/`, YAML layout, CLI flags, pool sizing, capsules, and topology: **[docs/configuration.md](https://github.com/developerz-ai/wurk/blob/main/docs/configuration.md)**.

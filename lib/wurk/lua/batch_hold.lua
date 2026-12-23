@@ -14,5 +14,6 @@ if added == 1 then
   redis.call("hincrby", KEYS[1], "pending", 1)
 end
 redis.call("expire", KEYS[1], ARGV[2], "NX")
-redis.call("expire", KEYS[2], ARGV[2], "NX")
+-- As long as the batch itself, see BATCH_PUSH.
+redis.call("expire", KEYS[2], math.max(redis.call("ttl", KEYS[1]), tonumber(ARGV[2])), "NX")
 return added

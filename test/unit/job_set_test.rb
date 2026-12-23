@@ -20,12 +20,14 @@ class JobSetTest < Wurk::Test::UnitCase
     @pool         = Wurk.configuration.redis_pool
     @dead_members = []
     @queues       = []
+    @batches      = []
   end
 
   def teardown
     @pool.with do |c|
       c.call('UNLINK', @set.name)
       @dead_members.each { |m| c.call('ZREM', 'dead', m) }
+      @batches.each { |bid| c.call('UNLINK', *Wurk::Batch.keys_for(bid)) }
       @queues.each do |q|
         c.call('DEL', "queue:#{q}")
         c.call('SREM', 'queues', q)
@@ -203,23 +205,6 @@ class JobSetTest < Wurk::Test::UnitCase
   ensure
     @pool.with { |c| c.call('DEL', private_set) }
   end
-
-  # Line 106 else-branch (the flat `[value, score]` ZPOPMIN shape) is
-  # unreachable on the supported redis-client: ZPOPMIN ... COUNT 1 always
-  # returns the nested `[[value, score]]` form here. The else exists only as a
-  # defensive normalizer for older redis-client builds; forcing it would
-  # require mocking the connection, which the test policy forbids for Redis.
-  def test_pop_each_flat_result_shape_is_unreachable_with_current_redis_client
-    result = @pool.with do |c|
-      c.call('DEL', @set.name)
-      c.call('ZADD', @set.name, 1.0, 'x')
-      c.call('ZPOPMIN', @set.name, 1)
-    end
-
-    assert_kind_of Array, result.first, 'nested shape regressed; revisit pop_each else-branch coverage'
-    skip 'flat ZPOPMIN shape not produced by supported redis-client; else-branch is defensive only'
-  end
-
   # --- fetch -------------------------------------------------------------
 
   def test_fetch_by_numeric_score
@@ -255,6 +240,41 @@ class JobSetTest < Wurk::Test::UnitCase
 
     assert_equal 1, entries.size
     assert_equal jid, entries.first.jid
+  end
+
+  # A bulk push gives every job of a slice one score, so a bracket can hold
+  # thousands: only the job asked for is worth parsing.
+  def test_finding_a_job_by_jid_parses_no_other_job_at_its_score
+    jid = SecureRandom.hex(12)
+    50.times { add_member(score: 9999.0) }
+    add_member(score: 9999.0, jid: jid)
+
+    assert_equal(1, parses { assert_equal [jid], @set.fetch(9999.0, jid).map(&:jid) })
+    assert_equal(1, parses { assert_equal [jid], @set.fetch(9998..10_000, jid).map(&:jid) })
+    assert_equal(1, parses { assert_equal [jid], @set.fetch_pairs([[9999.0, jid]]).map(&:jid) })
+    assert_equal(1, parses { assert @set.delete_by_jid(9999.0, jid) })
+    assert_equal(0, parses { assert_empty @set.fetch(9999.0, jid) })
+  end
+
+  # The jid in another job's args is that job's argument, not its identity.
+  def test_a_job_that_only_mentions_the_jid_is_not_that_job
+    jid = SecureRandom.hex(12)
+    seed_private(@set.name, [[9999.0, SecureRandom.hex(12), { 'args' => [jid] }]])
+
+    assert_empty @set.fetch(9999.0, jid)
+    assert_empty @set.fetch_pairs([[9999.0, jid]])
+    refute @set.delete_by_jid(9999.0, jid)
+  end
+
+  # Custom jids: each of these is written differently inside the payload.
+  def test_finds_a_jid_that_json_escapes
+    { 'say "hi"' => '"say \\"hi\\""', 'order/7' => '"order\\/7"', 'café' => '"caf\\u00e9"' }.each do |jid, written|
+      @pool.with { |c| c.call('ZADD', @set.name, 9999.0, %({"class":"J","args":[],"jid":#{written}})) }
+
+      assert_equal [jid], @set.fetch(9999.0, jid).map(&:jid)
+      assert_equal [jid], @set.fetch_pairs([[9999.0, jid]]).map(&:jid)
+      assert @set.delete_by_jid(9999.0, jid)
+    end
   end
 
   def test_fetch_raises_on_bad_score
@@ -633,7 +653,7 @@ class JobSetTest < Wurk::Test::UnitCase
     private_set = test_private_set
     payloads = seed_private(private_set, [[10, "kf-0-#{@ns}"], [11, "kf-1-#{@ns}"]])
     @dead_members.concat(payloads)
-    set = private_job_set(private_set)
+    set = hooked_job_set(private_set)
     failing = "kf-0-#{@ns}"
     set.define_singleton_method(:each) do |&blk|
       super() do |entry|
@@ -705,6 +725,133 @@ class JobSetTest < Wurk::Test::UnitCase
     @pool.with { |c| c.call('DEL', private_set) } if private_set
   end
 
+  # --- bulk --------------------------------------------------------------
+
+  def test_bulk_applies_each_action_to_the_entries_it_is_given
+    queue = unique_queue
+    rows = (0...3).map { |i| [10 + i, "bk-#{i}-#{@ns}", { 'queue' => queue, 'retry_count' => 3 }] }
+
+    { retry: 2, add_to_queue: 3 }.each do |action, retry_count|
+      @set.clear
+      seed_private(@set.name, rows)
+
+      assert_equal 2, @set.bulk(action, @set.first(2))
+      assert_equal ["bk-0-#{@ns}"], @set.map(&:jid)
+      pushed = @pool.with { |c| c.call('LRANGE', "queue:#{queue}", 0, 1) }
+
+      assert_equal([retry_count], pushed.map { |raw| Wurk.load_json(raw)['retry_count'] }.uniq)
+    end
+    assert_equal 1, @set.bulk(:delete, @set.to_a)
+    assert_equal 0, @set.size
+  end
+
+  # A job another process took since the entries were read is neither acted on
+  # again nor counted.
+  def test_bulk_counts_only_the_jobs_it_moved
+    queue = unique_queue
+    %i[retry add_to_queue delete kill].each do |action|
+      payloads = seed_private(@set.name, (0...2).map { |i| [10 + i, "gone-#{i}-#{@ns}", { 'queue' => queue }] })
+      @dead_members.concat(payloads)
+      entries = @set.to_a
+      @pool.with { |c| c.call('ZREM', @set.name, payloads.first) }
+
+      assert_equal 1, @set.bulk(action, entries), action.to_s
+    end
+    assert_equal(2, @pool.with { |c| c.call('LLEN', "queue:#{queue}") })
+  end
+
+  def test_bulk_kill_fires_the_death_handlers_of_each_job
+    set = private_job_set(seed_killable_set('bkdh'))
+
+    with_death_handler do |received|
+      set.bulk(:kill, set.to_a)
+
+      assert_equal(2, received.count { |jid, _| jid.end_with?(@ns) })
+    end
+  end
+
+  # A lock gem that drops a duplicate halts its push. The job is gone, as in
+  # Sidekiq, so its batch must not go on waiting for it.
+  def test_a_job_middleware_halts_on_the_batched_path_leaves_its_batch
+    queue = unique_queue
+    jids = (0...3).map { |i| "hb-#{i}-#{@ns}" }
+    halt = ->(job) { :halt if job['jid'] == jids[1] }
+
+    { retry_all: :retry_all.to_proc, bulk: ->(set) { set.bulk(:add_to_queue, set.to_a) } }.each do |name, act|
+      bid = seed_batch("#{name}-#{@ns}", jids)
+      seed_private(@set.name, jids.map.with_index { |jid, i| [10 + i, jid, { 'queue' => queue, 'bid' => bid }] })
+
+      assert_equal(3, with_client_hook(halt) { act.call(@set) }, name.to_s)
+      assert_equal [jids[0], jids[2]], @pool.with { |c| c.call('SMEMBERS', "b-#{bid}-jids") }.sort, name.to_s
+      assert_equal 0, @set.size
+    end
+  end
+
+  # Halted, but only to be pushed again for later: the job is still on its way,
+  # so its batch goes on waiting and nothing is reported as dropped.
+  def test_a_job_middleware_puts_off_on_the_batched_path_stays_in_its_batch
+    jids = %W[po-0-#{@ns} po-1-#{@ns}]
+    queue = unique_queue
+    bid = seed_batch("po-#{@ns}", jids)
+    seed_private(@set.name, jids.map.with_index { |jid, i| [10 + i, jid, { 'queue' => queue, 'bid' => bid }] })
+    put_off = lambda do |job|
+      next if job['jid'] != jids[1] || job['at']
+
+      Wurk::Client.new.push(job.merge('at' => Time.now.to_f + 3600))
+      :halt
+    end
+
+    assert_equal(2, with_client_hook(put_off) { @set.retry_all })
+    assert_equal jids, @pool.with { |c| c.call('SMEMBERS', "b-#{bid}-jids") }.sort
+    assert_equal 0, @set.size
+    assert_equal(1, @pool.with { |c| c.call('LLEN', "queue:#{queue}") })
+  ensure
+    Wurk::ScheduledSet.new.scan(jids[1]).each(&:delete)
+  end
+
+  # When the batch cannot be told, the job is not gone after all.
+  def test_a_halted_job_goes_back_when_its_batch_cannot_be_told
+    seed_private(@set.name, (0...3).map { |i| [10 + i, "hr-#{i}-#{@ns}", { 'queue' => unique_queue }] })
+    halt = ->(job) { :halt if job['jid'] == "hr-1-#{@ns}" }
+    { RedisClient::ConnectionError => 3, RedisClient::CommandError => 1 }.each do |error, back|
+      entries = @set.to_a.each do |entry|
+        entry.define_singleton_method(:release_after_halted_push) { raise error, 'no batch' }
+      end
+      act = -> { with_client_hook(halt) { @set.bulk(:retry, entries) { |*| nil } } }
+      error == RedisClient::ConnectionError ? assert_raises(error, &act) : act.call
+
+      assert_equal back, @set.size, error.name
+      assert_includes @set.map(&:jid), "hr-1-#{@ns}"
+    end
+  end
+
+  # Every job of a failed group is named, where a sweep reports the group once.
+  def test_bulk_yields_the_jobs_an_action_failed_for
+    queue = unique_queue
+    seed_private(@set.name, (0...3).map { |i| [10 + i, "bf-#{i}-#{@ns}", { 'queue' => queue }] })
+    reject = ->(job) { raise ArgumentError, 'rejected by client' if job['jid'] == "bf-1-#{@ns}" }
+    failed = []
+    count = with_client_hook(reject) do
+      @set.bulk(:retry, @set.to_a) { |entries, error| failed.concat(entries.map { |e| [e.jid, error.message] }) }
+    end
+
+    assert_equal 2, count
+    assert_equal [["bf-1-#{@ns}", 'rejected by client']], failed
+    assert_equal ["bf-1-#{@ns}"], @set.map(&:jid)
+  end
+
+  # sidekiq-unique-jobs releases a job's lock from the per-entry removal, which
+  # a page would go around.
+  def test_bulk_takes_each_entry_through_a_hooked_removal
+    set = hooked_job_set(seed_killable_set('bkhk'))
+    removed = []
+    set.define_singleton_method(:remove_job) { |entry| super(entry).tap { removed << entry.jid } }
+
+    assert_equal 2, set.bulk(:kill, set.to_a)
+    assert_equal ["bkhk-0-#{@ns}", "bkhk-1-#{@ns}"], removed.sort
+    assert_equal 0, set.size
+  end
+
   def test_kill_all_notify_false_skips_death_handlers
     private_set = seed_killable_set('kanf')
 
@@ -724,6 +871,23 @@ class JobSetTest < Wurk::Test::UnitCase
     assert_equal(expected, @pool.with { |c| c.call('LLEN', "queue:#{into_queue}") }) if into_queue
 
     Array(into_dead).each { |p| refute_nil(@pool.with { |c| c.call('ZSCORE', 'dead', p) }) }
+  end
+
+  # An open batch waiting for `jids`; returns its bid.
+  def seed_batch(bid, jids)
+    @batches << bid
+    @pool.with do |c|
+      c.call('HSET', "b-#{bid}", 'total', jids.size, 'pending', jids.size, 'created_at', '1700000000.0')
+      c.call('SADD', "b-#{bid}-jids", *jids)
+    end
+    bid
+  end
+
+  # Payloads parsed on this thread while the block runs.
+  def parses(&)
+    methods = []
+    TracePoint.new(:call) { |tp| methods << tp.method_id }.enable(target_thread: Thread.current, &)
+    methods.count(:load_json)
   end
 
   def add_member(score: 100.0, jid: nil)

@@ -1,0 +1,16 @@
+// ── Queues page ──────────────────────────────────────────────────────────────
+// The trend cell: a queue that is growing stands out, one that is draining
+// reads as good news, and everything else stays quiet.
+
+.queue-trend {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+
+  &--growing {
+    color: var(--warning);
+  }
+
+  &--draining {
+    color: var(--success);
+  }
+}

@@ -12,19 +12,84 @@ module Wurk
       TOTAL_FIELDS = %w[p f ms].freeze
       TOTAL_KINDS = { 'p' => :p, 'f' => :f, 'ms' => :ms }.freeze
       NO_FIELD = [nil, nil].freeze
+      SIZE_SUFFIX = '|sz'
 
       # Buckets per pipelined read in #top_jobs. A 30-day window is 4320
       # buckets of every class's fields; reading and folding a day at a time
       # keeps one day's replies in memory instead of the whole month's.
       TOP_JOBS_SLICE = 144
 
+      # How far back a bucket may still change. A process whose flush failed
+      # writes its counts late (Accumulator::MAX_RETAINED_MINUTES, 60 minutes),
+      # into a bucket that may start 10 minutes before that; 10 more for a host
+      # whose clock is behind.
+      OPEN_SECONDS = 80 * 60
+
+      # The sums of the buckets older than that, per window: a 30-day window is
+      # 4320 buckets of every class's fields, and the Metrics page asks for the
+      # same ones every 30 seconds. An entry is keyed on its first and last
+      # bucket, so it stops matching when the window moves on by one: a change to
+      # an older bucket, which no flush makes in normal running, shows then, within
+      # 10 minutes (one, for a window of minutes).
+      #
+      # The Hash is frozen and replaced whole, so concurrent requests need no lock.
+      class ClosedTotals
+        # The page offers four windows; the API takes any.
+        WINDOWS = 8
+
+        def initialize
+          @kept = {}.freeze
+        end
+
+        def fetch(*key)
+          @kept.fetch(key) do
+            yield.tap { |totals| @kept = @kept.merge(key => totals).to_a.last(WINDOWS).to_h.freeze }
+          end
+        end
+      end
+
+      CLOSED_TOTALS = ClosedTotals.new
+
+      # The leader writes a gauge bucket only while it lasts, so one this long
+      # over is final whatever the leader's clock says.
+      GAUGE_SLACK_SECONDS = 10 * 60
+
+      # The total depth of each final gauge bucket, so that the Metrics page's
+      # poll reads the last few buckets and not up to 2016 of them. Buckets past
+      # their retention are dropped. Frozen and replaced whole, like ClosedTotals.
+      class FinalDepths
+        # One per bucket size, for more than one pool.
+        SERIES = 6
+
+        def initialize
+          @kept = {}.freeze
+        end
+
+        # Yields the starts it has no depth for; the block answers their depths.
+        # `final` is the range of starts whose depth can be kept.
+        def fetch(series, starts, final)
+          known = @kept.fetch(series, {})
+          missing = starts.reject { |at| known.key?(at) }
+          depths = known.merge(missing.zip(yield(missing)).to_h)
+          keep(series, depths.select { |at, _| final.cover?(at) })
+          depths.values_at(*starts)
+        end
+
+        private
+
+        def keep(series, depths)
+          @kept = @kept.except(series).merge(series => depths.freeze).to_a.last(SERIES).to_h.freeze
+        end
+      end
+
+      FINAL_DEPTHS = FinalDepths.new
+
       # Dashboard top-N: `[[klass, {p:, f:, ms:}], …]` over the window,
       # busiest (`p`, which counts failures) first. `class_filter` is a
       # class-name prefix. Sums straight off the buckets rather than through
       # Query#top_jobs, whose per-bucket series a table never shows.
       def top_jobs(class_filter: nil, minutes: 60, hours: nil, now: ::Time.now)
-        _stamps, keys = window_buckets(minutes, hours, now)
-        rows = sum_totals(keys).to_a
+        rows = window_totals(*window_buckets(minutes, hours, now)).to_a
         rows.select! { |(klass, _)| klass.start_with?(class_filter) } if class_filter && !class_filter.empty?
         rows.sort_by { |(_k, sums)| -sums[:p] }
       end
@@ -64,7 +129,24 @@ module Wurk
         names.each_with_index.map { |name, i| { name: name, points: queue_points(i, starts, rows) } }
       end
 
+      # The depth of all queues together per bucket, `[{at:, size:}, …]`
+      # oldest→newest. Not the sum of #queue_history, which names at most
+      # MAX_QUEUE_SERIES queues and none that is gone.
+      def queue_depths(bucket, window_seconds, now: ::Time.now)
+        step, ttl = bucket_spec!(bucket)
+        starts = bucket_starts(now, step, clamp_history_window!(window_seconds, ttl))
+        final = (now.to_i - ttl)...(now.to_i - step - GAUGE_SLACK_SECONDS)
+        sizes = FINAL_DEPTHS.fetch([Wurk.redis_pool, bucket], starts, final) { |missing| total_depths(bucket, missing) }
+        starts.zip(sizes).map { |at, size| { at: at, size: size } }
+      end
+
       private
+
+      def total_depths(bucket, starts)
+        pipeline_hgetall(starts.map { |at| QueueRollup.bucket_key(bucket, at) }).map do |raw|
+          hash_reply(raw).sum { |field, value| field.end_with?(SIZE_SUFFIX) ? value.to_i : 0 }
+        end
+      end
 
       # Bucket start times oldest→newest and their keys: one per minute for
       # `minutes`, one per 10 minutes for `hours` (which wins when both given).
@@ -94,10 +176,19 @@ module Wurk
         [nil, (checked / 10.0).ceil]
       end
 
+      # The kept sum of the closed buckets, plus a fresh read of the open ones.
+      # `keys` is this call's own Array: the open ones are taken off its end.
+      def window_totals(stamps, keys)
+        open = keys.pop(stamps.count { |at| at > stamps.last - OPEN_SECONDS })
+        return sum_totals(open) if keys.empty?
+
+        kept = CLOSED_TOTALS.fetch(Wurk.redis_pool, keys.first, keys.last) { sum_totals(keys) }
+        sum_totals(open, kept.dup.transform_values!(&:dup))
+      end
+
       # Every bucket repeats the same few hundred `<klass>|<kind>` fields, so
       # each distinct field is split once per call, not once per bucket.
-      def sum_totals(keys)
-        totals = ::Hash.new { |h, k| h[k] = { p: 0, f: 0, ms: 0 } }
+      def sum_totals(keys, totals = ::Hash.new { |h, k| h[k] = { p: 0, f: 0, ms: 0 } })
         parsed = ::Hash.new { |h, field| h[field] = parse_total_field(field) }
         keys.each_slice(TOP_JOBS_SLICE) do |slice|
           pipeline_hgetall(slice).each { |raw| fold_totals(totals, parsed, hash_reply(raw)) }

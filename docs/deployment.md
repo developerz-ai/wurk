@@ -40,11 +40,11 @@ Every worker process titles itself the way stock Sidekiq does, program name
 included, and rewrites the title on every heartbeat (10s):
 
 ```
-sidekiq 8.1.5 myapp [3 of 10 busy]
-sidekiq 8.1.5 myapp [0 of 10 busy] stopping
+sidekiq 8.1.8 myapp [3 of 10 busy]
+sidekiq 8.1.8 myapp [0 of 10 busy] stopping
 ```
 
-`8.1.5` is `Sidekiq::VERSION`, the upstream release Wurk is compatible with, not
+`8.1.8` is `Sidekiq::VERSION`, the upstream release Wurk is compatible with, not
 the Wurk version; `myapp` is the tag (`-g`, default the directory name). A
 `ps | grep '^sidekiq'` probe or runbook keeps working after the gem swap. The
 Wurk version is in each process's heartbeat `info` hash (`version`). Code that appends a segment to `Sidekiq::Launcher::PROCTITLES`
@@ -67,8 +67,8 @@ These are what your deploy tooling sends. Wurk implements the full Sidekiq set.
 | `TERM` / `INT` | `wurk`, swarm parent | Graceful shutdown — stop fetching, let in-flight jobs finish up to the shutdown timeout (`-t`, default **25s**), then exit. The swarm parent relays `TERM` to every child and waits `timeout + 5s` before `KILL`ing stragglers. |
 | `TSTP` | `wurk`, swarm parent | Quiet — stop fetching new work; in-flight jobs finish. **One-way: there is no resume.** Quiet, then `TERM` to shut down. |
 | `USR1` | swarm parent **only** | Zero-downtime rolling restart — fork a replacement child, wait for its heartbeat, `TERM` the old one, then the next slot. See [§ Rolling restarts](#rolling-restarts). |
-| `TTIN` | `wurk`, swarm parent | Dump every thread's backtrace to the log (for diagnosing a stuck worker). The swarm parent relays it to every child, and each child dumps its own threads. `wurk` also takes `INFO`, where the platform has it (BSD, macOS). |
-| `USR2` | `wurk`, swarm parent | Reopen log files (logrotate). The swarm parent relays it to every child. |
+| `TTIN` | `wurk`, swarm parent | Dump every thread's backtrace to the log (for diagnosing a stuck worker), also during the drain after a `TERM`. The swarm parent relays it to every child, and each child dumps its own threads. `wurk` also takes `INFO`, where the platform has it (BSD, macOS). |
+| `USR2` | `wurk`, swarm parent | Reopen log files (logrotate). The swarm parent relays it to every child; one that is still booting reopens its log once it is up. |
 
 Two sharp edges, both provable from the trap tables (`Wurk::CLI::SIGNAL_HANDLERS`,
 `Wurk::Swarm::SWARM_SIGNALS`, `Wurk::Swarm::ChildBoot::CHILD_SIGNALS`):
@@ -582,7 +582,7 @@ itself gives up too: when every child has been crashing for `swarm_crash_exit_af
 
 | Method + path | 200 when | 503 when |
 |---|---|---|
-| `GET /live` | The launcher is running. | The launcher is shutting down, i.e. after `stop` (`TERM`). A quiet process (`TSTP`) stays 200: it is alive. Body: `{"status":"down","check":"live","reason":"stopping"}` |
+| `GET /live` | The launcher is running. | A single process is shutting down, i.e. after `stop` (`TERM`). A quiet process (`TSTP`) stays 200: it is alive. So does a swarm child that is draining: the pod is healthy while one child is replaced. Body: `{"status":"down","check":"live","reason":"stopping"}` |
 | `GET /ready` | Redis answers `PING` **and** the heartbeat fired within `ready_window` (default **30s**). In a swarm: at least `min_ready` children have a heartbeat inside `ready_window` (see [Health and supervision](#health-and-supervision)). | Either check fails. Body carries `"reason":"redis unreachable"` or `"reason":"heartbeat stale"`. |
 | `GET /metrics` | Prometheus text format 0.0.4, served by the same listener unless `health_check(..., metrics: false)`. | — |
 
@@ -607,9 +607,11 @@ accepted until pollers, managers, and the reaper are up.
   `min_ready` children have a heartbeat inside `ready_window`. The default is half the
   fleet, rounded up (`WURK_COUNT=4` → 2, `WURK_COUNT=5` → 3). Override it with
   `config.health_check(port: 7433, min_ready: N)`.
-- **`/live` reflects only the port-owning child.** Keep it as the `livenessProbe`: a
-  probe that restarted the pod whenever *any* child was slow would turn one stuck job
-  into a pod restart. Unhealthy children are the parent's job (next point).
+- **`/live` reflects only the port-owning child**, and only that it answers. Keep it as
+  the `livenessProbe`: a probe that restarted the pod whenever *any* child was slow
+  would turn one stuck job into a pod restart. A child draining for a rolling restart
+  or a memory recycle keeps the port until its last job ends and answers 200 meanwhile.
+  Unhealthy children are the parent's job (next point).
 - **The parent replaces a child whose heartbeat stops moving.** If a child's heartbeat
   has not advanced for `swarm_heartbeat_timeout` seconds (default **60**, minimum
   **20**, `false` disables), the parent sends `TERM`, then `KILL` after
@@ -767,6 +769,12 @@ Wurk.configure_client { |config| config.redis = { url: ENV["REDIS_URL"], driver:
 Wurk.configure_server { |config| config.redis = { url: ENV["REDIS_URL"], driver: :hiredis } }
 ```
 
+With `:hiredis`, a Redis host name that does not resolve is reported as
+`RedisClient::CannotConnectError: Bad file descriptor` instead of a DNS error (seen in
+hiredis-client 0.26.4 and 0.30.1). Read it as "Redis is unreachable" and check DNS first;
+`driver: :ruby` names the real cause. No socket is shared or closed twice: the reconnect
+goes on as usual.
+
 Do not embed the swarm in a fiber server's worker process. Run workers separately
 (`WURK_DISABLED=1` on web) unless you have read
 [running Wurk](running.md).
@@ -784,13 +792,14 @@ reclaim latency is the same on all of them.
 | Backend | Status | Notes |
 |---|---|---|
 | Redis 7.x | **Tested** — the whole suite, every PR | CI runs `redis:7.4`. |
-| Valkey 8 | **Tested in CI** | The `topology` workflow runs the parity oracles and the core integration subset (push, reliable fetch, reaper, schedulers, swarm boot, rolling restart, batches, limiters, Lua) against `valkey/valkey:8`. |
+| Redis 8 | **Tested in CI** — the whole suite, on `main` and weekly | |
+| Valkey 8 and 9 | **Tested in CI** — the whole suite, on `main` and weekly | On pull requests that touch `lib/`, the `topology` workflow runs the parity oracles and the core integration subset (push, reliable fetch, reaper, schedulers, swarm boot, rolling restart, batches, limiters, Lua) against `valkey/valkey:8`. |
 | Redis Sentinel | **Tested in CI**, including a failover | `SENTINEL FAILOVER` while a fetcher is parked in `BLMOVE`: every job pushed before and after is fetched exactly once and both pools reconnect to the new primary. |
 | TLS (`rediss://`) | **Tested in CI** | Self-signed CA via `ssl_params: { ca_file: }`; a server the CA didn't sign is refused. |
 | ACL users | **Tested in CI** | `redis://user:pass@host` with `~* &* +@all -@dangerous +info` is enough: `INFO` (heartbeat, dashboard) is the only `@dangerous` command anywhere in `lib/`. |
 | AWS ElastiCache (Redis OSS / Valkey), **cluster mode disabled** | Expected compatible, not tested against AWS | Use the primary endpoint. Set `maxmemory-policy` to `noeviction` in the parameter group — the default (`volatile-lru`) is wrong for a job queue. In-transit encryption is the TLS row (`rediss://`); RBAC/AUTH is the ACL row. A failover is a DNS flip: the pool redials on `READONLY` and on dropped connections. |
 | ElastiCache **cluster mode enabled**, ElastiCache Serverless, Amazon MemoryDB | **Not supported** | All three speak the Cluster protocol (Serverless and MemoryDB always do, even with one shard), which rejects multi-key commands across hash slots — see Redis Cluster. |
-| Dragonfly >= 1.34 | **Works in production; tested in CI** | The `compat` workflow leg runs the whole suite against v1.34.0 with stock Lua settings. Requirements and limits are [below](#dragonfly). |
+| Dragonfly >= 1.34 | **Works in production; tested in CI** | The `compat` legs run the whole suite against v1.34.0 and v1.39.0 with stock Lua settings, on `main` and weekly. Requirements and limits are [below](#dragonfly). |
 | Redis Cluster | **Not supported** | `config.redis[:nodes]` raises at boot. Wurk, like Sidekiq, runs `MULTI` and multi-key Lua across a job's queue, the `queues` set, `schedule`/`retry`/`dead` and batch keys, which live in different hash slots. `RELIABLE_SCHEDULE_PROMOTE` also builds its target keys from payload data, which Cluster cannot route at all. |
 
 ### Dragonfly
@@ -815,6 +824,19 @@ store, configure it like this:
   BullMQ are common cases. That flag serializes every script on the server. We measured a
   one-key `EVAL` at about a third of its stock throughput, so turn it on only when something
   requires it.
+- **`LREM` with a count other than 1 or -1 can remove too few entries on 1.39.0 and 2.2.1.**
+  1.34.0 is not affected; the versions in between were not tested. Reliable fetch is not
+  affected: every ACK removes one entry, and that was correct under concurrent pushes and
+  pops. `Queue#delete_by_class` was: it left entries reading `"\0wurk-fast-delete\0"` in the
+  queue while reporting the jobs as removed. Wurk now repeats the command until they are gone,
+  and raises if the server removes none. A worker that fetches such a leftover reports
+  "Invalid JSON", moves it to the dead set and goes on; no job is lost. To clear leftovers
+  from an earlier version, run any class delete on each queue, then drop the dead-set entry:
+
+  ```ruby
+  Sidekiq::Queue.all.each { |queue| queue.delete_by_class("NoSuchJob") }
+  Sidekiq.redis { |conn| conn.call("ZREM", "dead", "\0wurk-fast-delete\0") }
+  ```
 
 **Durability is the snapshot cadence.** There is no append-only log: a crash rewinds the
 store to the last `--snapshot_cron`, so that interval is your RPO for every enqueued job, and

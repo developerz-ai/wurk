@@ -1,4 +1,4 @@
-import { locale } from './i18n';
+import { locale, t } from './i18n';
 import { liveTick } from './tick';
 
 // Intl constructors throw a RangeError on a tag they cannot parse, and the
@@ -120,6 +120,57 @@ export function formatNumber(n: number): string {
   return numberFormatter.format(n);
 }
 
+const compactFormatter = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumSignificantDigits: 3 });
+
+/** A number short enough for a chart axis: "2.5K", "1,5 Mio.", "5万". */
+export function formatCompact(n: number): string {
+  return compactFormatter.format(n);
+}
+
+interface ThroughputPoint {
+  at: number;
+  processed: number;
+  failed: number;
+}
+
+const idle = (p: ThroughputPoint) => p.processed === 0 && p.failed === 0;
+
+/**
+ * A throughput series without the buckets at its end that are not complete: the
+ * one under way, and a finished minute the leader has not totalled yet
+ * (Metrics::Rollup, up to a minute later). A chart would draw either as the fleet
+ * slowing down. Until one bucket is complete, what there is so far.
+ */
+export function rolledUp<T extends ThroughputPoint>(series: T[]): T[] {
+  let end = series.length - 1;
+  if (end > 1 && series[end].at - series[end - 1].at === 60 && idle(series[end - 1])) end -= 1;
+  const complete = series.slice(0, Math.max(end, 0));
+  return complete.every(idle) ? series : complete;
+}
+
+/**
+ * Jobs in the last 60 complete minutes and in the 60 before them. Takes the
+ * minute series: a coarser one ends in a part of an hour, which against a whole
+ * hour reads as a collapse.
+ */
+export function lastTwoHours(minutes: ThroughputPoint[], key: 'processed' | 'failed'): { last: number; before: number } {
+  const complete = rolledUp(minutes);
+  const sum = (points: ThroughputPoint[]) => points.reduce((total, p) => total + p[key], 0);
+  return { last: sum(complete.slice(-60)), before: sum(complete.slice(-120, -60)) };
+}
+
+/** Change against the hour before, in percent; null when that hour had none. */
+export function hourlyChange({ last, before }: { last: number; before: number }): number | null {
+  return before === 0 ? null : Math.round(((last - before) / before) * 100);
+}
+
+/** "24 of 60 threads": what the busy count is out of. */
+export function threadsInUse(stats: { busy: number; processes: number; concurrency?: number }): string {
+  if (stats.processes === 0) return t('metrics.no_workers');
+  if (!stats.concurrency) return '';
+  return t('dashboard.threads', { busy: formatNumber(stats.busy), total: formatNumber(stats.concurrency) });
+}
+
 /** Current time in epoch seconds — one call site for every `Date.now()/1000`. */
 export function nowSeconds(): number {
   return Date.now() / 1000;
@@ -127,7 +178,7 @@ export function nowSeconds(): number {
 
 const unitFormatters = new Map<string, Intl.NumberFormat>();
 
-function unit(name: string, value: number, unitDisplay: 'narrow' | 'short', digits = 0): string {
+function unit(name: string, value: number, unitDisplay: 'narrow' | 'short' | 'long', digits = 0): string {
   const key = `${name}|${unitDisplay}|${digits}`;
   let formatter = unitFormatters.get(key);
   if (!formatter) {
@@ -162,6 +213,22 @@ export function formatDuration(seconds: number): string {
     return `${unit('hour', Math.floor(total / 3600), 'narrow')} ${unit('minute', Math.floor((total % 3600) / 60), 'narrow')}`;
   }
   return `${unit('day', Math.floor(total / 86400), 'narrow')} ${unit('hour', Math.floor((total % 86400) / 3600), 'narrow')}`;
+}
+
+// A duration nobody should read to the second, such as an estimate: "12m",
+// "3h", "2d". Never below a minute.
+export function formatRough(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '—';
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 90) return unit('minute', minutes, 'narrow');
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return unit('hour', hours, 'narrow');
+  return unit('day', Math.round(hours / 24), 'narrow');
+}
+
+/** "15 minutes", spelled out for a sentence or a menu. */
+export function formatMinutes(minutes: number): string {
+  return unit('minute', minutes, 'long');
 }
 
 // RSS and total memory arrive from the heartbeat as kilobytes. Short units

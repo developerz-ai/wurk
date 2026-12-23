@@ -564,8 +564,8 @@ module Wurk
       run_at = ::Process.clock_gettime(::Process::CLOCK_REALTIME, :second)
       WORK_STATE.track(tid, queue: queue, payload: jobstr, run_at: run_at) do
         yield
-      rescue Exception # rubocop:disable Lint/RescueException
-        FAILURE.incr
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        FAILURE.incr if JobLogger.failure?(e)
         raise
       ensure
         PROCESSED.incr

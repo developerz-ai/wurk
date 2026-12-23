@@ -1,4 +1,5 @@
-import { useQuery } from '../query';
+import { useQueryClient } from '@tanstack/solid-query';
+import { useMutation, useQuery } from '../query';
 import { createEffect, createSignal, onSettled, untrack, For, Show } from 'solid-js';
 import { useSearchParams } from '@solidjs/router';
 import { t } from '../i18n';
@@ -7,8 +8,14 @@ import { ArgsValue } from '../components/ArgsValue';
 import { SkeletonTable } from '../components/Skeleton';
 import { relativeTime, truncate, hoverTime, formatArgs } from '../utils';
 import { basePath } from '../basePath';
-import { getJSON } from '../http';
+import { getJSON, post } from '../http';
+import { notifyError } from '../toast';
 import Icon from '../components/Icon';
+import { activatable } from '../components/activatable';
+import JobDetailModal, { usePrefetchJobDetail } from '../components/JobDetailModal';
+import type { ActionDef } from '../components/JobSetActionBar';
+import { useMeta } from '../hooks/useMeta';
+import { entryKey, type JobSetName } from '../hooks/useJobSetActions';
 
 type HitKind = 'queue' | 'retry' | 'scheduled' | 'dead';
 
@@ -29,6 +36,30 @@ interface SearchHit {
   error_class?: string | null;
   error_message?: string | null;
   retry_count?: number | null;
+}
+
+// Where a sorted-set hit lives in the API. A queue hit has no entry endpoint:
+// it is addressed by queue and jid, and can only be deleted.
+const SET_OF: Record<Exclude<HitKind, 'queue'>, JobSetName> = { retry: 'retries', scheduled: 'scheduled', dead: 'dead' };
+
+const RETRY: ActionDef = { cmd: 'retry', label: t('actions.retry') };
+const DELETE: ActionDef = { cmd: 'delete', label: t('actions.delete'), danger: true };
+const ACTIONS: Record<HitKind, ActionDef[]> = {
+  queue: [DELETE],
+  retry: [RETRY, DELETE, { cmd: 'kill', label: t('actions.kill'), danger: true }],
+  scheduled: [{ cmd: 'add_to_queue', label: t('actions.add_to_queue') }, DELETE],
+  dead: [RETRY, DELETE],
+};
+const AT_LABEL: Record<HitKind, string> = {
+  queue: t('job.at'),
+  retry: t('table.retry_at'),
+  scheduled: t('table.scheduled_at'),
+  dead: t('table.failed_at'),
+};
+
+function entryUrl(hit: SearchHit): string | null {
+  if (hit.kind === 'queue' || hit.score === undefined) return null;
+  return `${basePath()}/api/${SET_OF[hit.kind]}/${encodeURIComponent(entryKey({ score: hit.score, jid: hit.jid }))}`;
 }
 
 interface SearchResponse {
@@ -115,6 +146,28 @@ export default function Search() {
   );
 
   const active = () => term().length >= MIN_CHARS;
+
+  const qc = useQueryClient();
+  const meta = useMeta();
+  const readOnly = () => meta.data?.read_only ?? false;
+  const [selected, setSelected] = createSignal<SearchHit | null>(null);
+  const prefetchDetail = usePrefetchJobDetail();
+  const warm = (hit: SearchHit) => {
+    const url = entryUrl(hit);
+    if (url) prefetchDetail(hit, url);
+  };
+  const act = useMutation(() => ({
+    mutationFn: ({ hit, cmd }: { hit: SearchHit; cmd: string }) => {
+      const url = entryUrl(hit);
+      return url ? post(url, { cmd }) : post(`${basePath()}/api/queues/${encodeURIComponent(hit.queue)}/delete`, { jid: hit.jid });
+    },
+    onSuccess: () => setSelected(null),
+    onError: notifyError,
+    // On failure too: a 404 means the job has already moved on.
+    onSettled: () => {
+      for (const key of ['search', 'retries', 'scheduled', 'dead', 'queue', 'queues', 'stats']) void qc.invalidateQueries({ queryKey: [key] });
+    },
+  }));
 
   // Server-side substring scan (budget-bounded). The term is in the query key so
   // each search caches independently and returning to a prior term is instant.
@@ -213,7 +266,7 @@ export default function Search() {
                       <tbody>
                         <For each={data().hits}>
                           {(hit) => (
-                            <tr>
+                            <tr class="row-clickable" {...activatable(() => setSelected(hit))} onPointerEnter={() => warm(hit)} onFocus={() => warm(hit)}>
                               <td>
                                 <span class={`badge ${KIND_BADGE[hit.kind]}`}>{t(`search.kind.${hit.kind}`)}</span>
                               </td>
@@ -243,6 +296,15 @@ export default function Search() {
                     </table>
                   </div>
                 </Show>
+                <JobDetailModal
+                  entry={selected()}
+                  detailUrl={selected() ? entryUrl(selected()!) : null}
+                  atLabel={selected() ? AT_LABEL[selected()!.kind] : undefined}
+                  actions={selected() && !readOnly() ? ACTIONS[selected()!.kind] : undefined}
+                  pending={act.isPending}
+                  onAction={(cmd) => act.mutate({ hit: selected()!, cmd })}
+                  onClose={() => setSelected(null)}
+                />
               </>
             )}
           </Show>

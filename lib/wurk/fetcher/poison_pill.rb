@@ -14,7 +14,7 @@ module Wurk
     # `super_fetch:recovered:<jid>` goes up by one with a 72h TTL. Recoveries up
     # to RECOVERY_THRESHOLD (3) requeue; the one that takes the counter past it
     # (the 4th orphaning) is the poison pill: the payload is moved to the dead
-    # set, `jobs.poison` is emitted to statsd, and recovery callbacks fire so
+    # set (or dropped, for a `dead: false` job), `jobs.poison` is emitted to statsd, and recovery callbacks fire so
     # operators can be paged.
     #
     # Counter key TTL is wire-compat with Sidekiq Pro — third-party tooling
@@ -51,7 +51,7 @@ module Wurk
       # Called per recovered orphan job, once Fetcher::OrphanReclaim has moved
       # it: `count` is the recovery counter its script wrote (0 for a payload with
       # no jid). Returns `:poison` when the count is past the threshold — the
-      # script already put the job in the dead set, never on its queue — and
+      # script already killed the job, never putting it on its queue — and
       # `:recovered` otherwise. Emits `jobs.recovered.fetch` for every parseable
       # job, `jobs.poison` only on the kill path.
       #
@@ -184,6 +184,9 @@ module Wurk
         Wurk::Metrics::Statsd.increment(metric, tags: tags.empty? ? nil : tags)
       end
 
+      # `dead: false`: past its last try the job goes nowhere, as in JobRetry.
+      def discard?(job) = !job.nil? && job['dead'] == false
+
       # The script already put `payload` in the dead set; DeadSet#kill writes the
       # same member again, so the trim and the death handlers stay DeadSet's.
       #
@@ -196,8 +199,21 @@ module Wurk
       def mark_poison(payload, job, queue:, count:)
         emit('jobs.poison', job['class'], queue)
         Wurk::Metrics::ProcessCounters.increment(:poison_kills)
-        Wurk::DeadSet.new.kill(payload, ex: poisoned_error(job['class'], count))
+        error = poisoned_error(job['class'], count)
+        discard?(job) ? discard(job, error) : Wurk::DeadSet.new.kill(payload, ex: error)
         fire_callbacks(jid: job['jid'], klass: job['class'], count: count, queue: queue)
+      end
+
+      # What JobRetry does with an exhausted `dead: false` job: the death handlers
+      # run on a payload stamped `discarded_at`, and nothing is stored.
+      def discard(job, error)
+        Wurk.logger.info { "Discarding poison pill #{job['class']} #{job['jid']} (dead: false)" }
+        job = job.merge('discarded_at' => ::Process.clock_gettime(::Process::CLOCK_REALTIME, :millisecond))
+        Wurk.configuration.death_handlers.each do |handler|
+          handler.call(job, error)
+        rescue StandardError => e
+          Wurk.configuration.handle_exception(e, context: 'death handler')
+        end
       end
 
       def poisoned_error(klass, count)

@@ -5,6 +5,7 @@ require_relative 'preflight/report'
 require_relative 'preflight/keyspace'
 require_relative 'preflight/owners'
 require_relative 'preflight/checks'
+require_relative 'preflight/schedules'
 require_relative 'preflight/app_scan'
 
 module Wurk
@@ -27,6 +28,7 @@ module Wurk
       checks = Checks.new(reader: reader, report: report, keyspace: keyspace, owners: Owners.new(reader),
                           sample: sample)
       checks.run
+      Schedules.new(reader: reader, report: report, keyspace: keyspace).run
       app ? app_findings(checks, report, app) : report.info('app_checks_skipped', 'No --app: app code not inspected.')
       report
     ensure

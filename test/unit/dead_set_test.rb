@@ -18,12 +18,13 @@ class DeadSetTest < Wurk::Test::UnitCase
     super
     @ns      = "#{Process.pid}-#{object_id}"
     @dead    = "dead-#{@ns}"
+    @source  = "retry-#{@ns}"
     @pool    = Wurk.configuration.redis_pool
     @saved_handlers = Wurk.configuration.death_handlers.dup
   end
 
   def teardown
-    @pool.with { |c| c.call('UNLINK', @dead, Wurk::Keys::STAT_DEATHS) }
+    @pool.with { |c| c.call('UNLINK', @dead, @source, Wurk::Keys::STAT_DEATHS) }
     Wurk.configuration.death_handlers.replace(@saved_handlers)
   ensure
     super
@@ -204,7 +205,106 @@ class DeadSetTest < Wurk::Test::UnitCase
     assert_operator @pool.with { |c| c.call('ZCARD', @dead) }, :>=, 7
   end
 
+  # --- kill_page ---------------------------------------------------------
+
+  # What #kill writes, moved out of the source set: the bytes as they were, at
+  # the time of the kill, and each job counted.
+  def test_kill_page_moves_the_payloads_unchanged_and_counts_them
+    payloads = seed_source(3)
+    before = ::Process.clock_gettime(::Process::CLOCK_REALTIME)
+
+    assert_equal 3, dead_set.kill_page(@source, payloads, notify_failure: false)
+
+    rows = @pool.with { |c| c.call('ZRANGE', @dead, 0, -1, 'WITHSCORES') }.flatten.each_slice(2).to_a
+
+    assert_equal payloads.sort, rows.map(&:first).sort
+    assert(rows.all? { |_, score| score.to_f.between?(before, ::Process.clock_gettime(::Process::CLOCK_REALTIME)) })
+    assert_equal(0, @pool.with { |c| c.call('EXISTS', @source) })
+    assert_equal 3, deaths
+  end
+
+  # Retried, deleted or killed from another tab since the page was read.
+  def test_kill_page_skips_a_job_that_already_left_the_set
+    here, gone = seed_source(2)
+    @pool.with { |c| c.call('ZREM', @source, gone) }
+    received = []
+    Wurk.configuration.death_handlers << ->(job, _ex) { received << Wurk.dump_json(job) }
+
+    assert_equal 1, dead_set.kill_page(@source, [here, gone])
+    assert_equal [here], received
+    assert_equal([here], @pool.with { |c| c.call('ZRANGE', @dead, 0, -1) })
+    assert_equal 1, deaths
+    assert_equal 0, dead_set.kill_page(@source, [gone])
+    assert_equal 0, dead_set.kill_page(@source, [])
+  end
+
+  def test_kill_page_notifies_for_every_job_past_a_handler_that_raises
+    payloads = seed_source(3)
+    received = []
+    Wurk.configuration.death_handlers << lambda do |job, ex|
+      received << [job['jid'], ex.message]
+      raise 'tracker is down' if received.size == 1
+    end
+
+    assert_equal 3, dead_set.kill_page(@source, payloads)
+    assert_equal(payloads.map { |raw| [Wurk.load_json(raw)['jid'], Wurk::DeadSet::API_KILL_MESSAGE] }, received)
+  end
+
+  def test_kill_page_trims_once_and_holds_the_cap_for_a_page_larger_than_it
+    payloads = seed_source(6)
+    log = Wurk::Test::BatchSpy.record do
+      assert_equal 6, dead_set.kill_page(@source, payloads, notify_failure: false, max_jobs: 2, timeout: 60)
+    end
+
+    # One short of the cap, as Sidekiq's own ZREMRANGEBYRANK leaves it.
+    assert_equal(1, @pool.with { |c| c.call('ZCARD', @dead) })
+    assert_equal(1, log.count { |_, command| command.first == 'ZREMRANGEBYRANK' })
+    assert_equal 6, deaths, 'the trim does not hide a death'
+  end
+
+  # The write into the dead set comes first, so a server that refuses it
+  # leaves the job where it was.
+  def test_kill_page_leaves_the_jobs_in_place_when_the_dead_set_refuses_the_write
+    payloads = seed_source(2)
+    @pool.with { |c| c.call('SET', @dead, 'not a sorted set') }
+
+    assert_raises(RedisClient::CommandError) { dead_set.kill_page(@source, payloads) }
+    assert_equal(payloads.sort, @pool.with { |c| c.call('ZRANGE', @source, 0, -1) }.sort)
+  end
+
+  # redis-client sends a command again when its reply was lost. The second run
+  # finds the jobs moved, by this very call, and still answers with them.
+  def test_a_replayed_kill_script_names_the_same_jobs
+    payloads = seed_source(2)
+    argv = payloads.flat_map { |raw| ['1700000000.25', raw] }
+    replies = Array.new(2) do
+      @pool.with { |c| Wurk::Lua::Loader.eval_cached(c, :kill_page, keys: [@source, @dead], argv: argv) }
+    end
+
+    assert_equal [payloads, payloads], replies
+  end
+
+  # `DeadSet#kill_all` re-kills what is already dead: nothing may drop out.
+  def test_kill_page_within_the_dead_set_keeps_the_jobs
+    payloads = seed_dead([[1.0, "in-0-#{@ns}"], [2.0, "in-1-#{@ns}"]])
+
+    assert_equal 2, dead_set.kill_page(@dead, payloads, notify_failure: false)
+    assert_equal(payloads.sort, @pool.with { |c| c.call('ZRANGE', @dead, 0, -1) }.sort)
+  end
+
   private
+
+  # `count` jobs in a set of this test's own; returns their payloads.
+  def seed_source(count)
+    payloads = Array.new(count) { |i| Wurk.dump_json(base_item('jid' => "kp-#{i}-#{@ns}")) }
+    @pool.with { |c| payloads.each_with_index { |raw, i| c.call('ZADD', @source, i, raw) } }
+    payloads
+  end
+
+  def deaths
+    samples = Wurk::Metrics::Deaths.samples(@pool.with { |c| c.call('HGETALL', Wurk::Keys::STAT_DEATHS) })
+    samples.sum { |_, count| count }
+  end
 
   def dead_set
     Wurk::DeadSet.new(@dead)

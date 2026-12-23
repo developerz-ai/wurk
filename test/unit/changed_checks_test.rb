@@ -48,6 +48,8 @@ class ChangedChecksTest < Minitest::Test
   def test_the_other_languages_run_their_own_suites
     assert_equal %w[frontend], plan('frontend/src/App.tsx').keys
     assert_equal %w[guards python], plan('clients/python/src/wurk_client/client.py').keys.sort
+    assert_equal %w[guards typescript], plan('clients/typescript/src/index.ts').keys.sort
+    assert_equal %w[guards typescript], plan('docs/api/openapi.yaml').keys.sort
   end
 
   def test_scripts_match_the_tests_named_after_them

@@ -141,9 +141,12 @@ class SwarmRailsPreloadOrderTest < Wurk::Test::UnitCase
   DOT = ['-e', 'production', '-r', '.'].freeze
   ENVIRONMENT_RB = ['-e', 'production', '-r', 'config/environment.rb'].freeze
 
+  # BUNDLE_LOCKFILE: Bundler 4 hands its own to every child process, where it outranks
+  # BUNDLE_GEMFILE. The install below wrote the app's bundle over this checkout's lock file.
   def bundle_env(dir = @dir)
     path = Bundler.settings[:path]
-    { 'BUNDLE_GEMFILE' => File.join(dir, 'Gemfile'), 'BUNDLE_PATH' => path && File.expand_path(path, ROOT),
+    { 'BUNDLE_GEMFILE' => File.join(dir, 'Gemfile'), 'BUNDLE_LOCKFILE' => nil,
+      'BUNDLE_PATH' => path && File.expand_path(path, ROOT),
       'BUNDLE_APP_CONFIG' => File.join(dir, '.bundle'), 'RUBYOPT' => nil, 'COVERAGE' => nil }
   end
 

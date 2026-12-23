@@ -44,6 +44,7 @@ There is **no `WURK_CONCURRENCY`** env var, and `WURK_COUNT` only applies to the
 - **`sentry-sidekiq` installs only with the `sidekiq` shim gem** (its gemspec depends on `sidekiq`; without the shim Bundler pulls real Sidekiq in beside Wurk). Its suite runs against Wurk in CI, but the native `require "wurk/sentry"` is preferred.
 - **`Sidekiq.pro?` / `Sidekiq.ent?` return `false`** even though the Pro and Enterprise features are all present. Don't gate behaviour on them.
 - **`config.super_fetch!` is an accepted no-op** — reliable fetch is already the only mode. `config.reliable_scheduler!` is *not* a no-op, and it is optional: it swaps in an atomic Lua promoter that skips client middleware.
+- **Periodic jobs without a timezone run on UTC.** Sidekiq Enterprise uses the process's zone. If yours was not UTC, set `mgr.tz` once; `wurk preflight` counts the loops affected.
 - **Unique jobs and encryption are mutually exclusive on the same worker**: ciphertext differs per encryption, which defeats the uniqueness digest.
 
 ## Gems you can probably delete
@@ -57,6 +58,6 @@ There is **no `WURK_CONCURRENCY`** env var, and `WURK_COUNT` only applies to the
 3. Re-point the dashboard route: `mount Wurk::Engine => "/wurk"`, behind your app auth.
 4. Split web from workers — dedicated `wurkswarm`, `WURK_DISABLED=1` on web.
 5. Enqueue a test job against the same Redis, watch it run, compare the dashboard to your existing `redis-cli` checks.
-6. Roll one process at a time; revert the `Gemfile` line if anything looks wrong.
+6. Cut over by draining: stop Sidekiq's workers, confirm nothing is in flight, start Wurk. Only stock Sidekiq 8 may roll one process at a time.
 
 Full guide — per-option mapping, `config.redis` keys, runner comparison, Puma topology, and the complete incompatibility list: **[docs/migrate-from-sidekiq.md](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-sidekiq.md)**.

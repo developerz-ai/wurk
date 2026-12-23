@@ -36,6 +36,18 @@ class ApiRouterTest < Wurk::Test::UnitCase
     assert_equal({ name: 'low/priority' }, match.params)
   end
 
+  # PATH_INFO is binary, and JSON cannot write a binary string back: every route
+  # that echoes the name answered 500 for a queue called `naïve`.
+  def test_a_decoded_capture_is_utf8_text
+    router = Wurk::API::Router.new
+    router.get('/queues/:name', scope: :read) { :queue }
+
+    name = router.match('GET', '/queues/na%C3%AFve'.b).params.fetch(:name)
+
+    assert_equal 'naïve', name
+    assert_equal Encoding::UTF_8, name.encoding
+  end
+
   def test_capture_does_not_span_a_slash
     router = Wurk::API::Router.new
     router.get('/jobs/:jid', scope: :read) { :job }

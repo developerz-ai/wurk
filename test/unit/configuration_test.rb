@@ -1495,14 +1495,26 @@ class ConfigurationTest < Wurk::Test::UnitCase
     assert_includes log.string, "(SIDEKIQ_COUNT=0.5 x #{Wurk::CpuCount.detect.count} CPUs from "
   end
 
-  def test_unparseable_count_logs_why_it_was_ignored
+  def test_default_logger_on_stdout_is_only_the_untouched_default
+    config = Wurk::Configuration.new
+
+    assert_predicate config, :default_logger_on_stdout?
+    capture_io { refute_predicate config, :default_logger_on_stdout?, '$stdout is another object now' }
+
+    config.logger = Wurk::Logger.new($stdout)
+
+    refute_predicate config, :default_logger_on_stdout?
+  end
+
+  # Still boots, on the CPU count: a warning, since a typo here is the
+  # difference between 2 processes and one per core.
+  def test_unparseable_count_warns_why_it_was_ignored
     log = StringIO.new
     @config.logger = ::Logger.new(log)
     ENV['SIDEKIQ_COUNT'] = 'lots'
 
-    @config.topology
-
-    assert_includes log.string, 'SIDEKIQ_COUNT="lots" is not a number'
+    assert_equal Wurk::CpuCount.detect.count, @config.topology.total_processes
+    assert_match(/ WARN -- : Wurk swarm size: .*SIDEKIQ_COUNT="lots" is not a number/, log.string)
   end
 
   def test_topology_count_is_floored_at_one
@@ -1704,6 +1716,40 @@ class ConfigurationTest < Wurk::Test::UnitCase
 
     assert_nil config.swarm_crash_exit_after
     assert_raises(ArgumentError) { config.swarm_crash_exit_after = 0 }
+  end
+
+  # "Set config.redis before anything uses Redis" is only actionable when the
+  # log says what used it.
+  def test_the_late_redis_warning_names_the_line_that_built_the_pool
+    out = StringIO.new
+    config = Wurk::Configuration.new
+    config.logger = ::Logger.new(out)
+    config.redis = { url: Wurk::Test.redis_url }
+    config.redis { |conn| conn.call('PING') }
+    built_at = __LINE__ - 1
+    config.redis = { read_timeout: 9 }
+
+    assert_includes out.string, "already built, by #{__FILE__}:#{built_at};"
+  ensure
+    config&.reset_redis_pools!
+  end
+
+  def test_a_rebuilt_pool_is_the_one_the_late_redis_warning_names
+    out = StringIO.new
+    config = Wurk::Configuration.new
+    config.logger = ::Logger.new(out)
+    config.redis_pool
+    config.reset_redis_pools!
+    config.redis = { url: Wurk::Test.redis_url }
+
+    assert_empty out.string, 'no pool is left to keep the old settings'
+    config.default_capsule.fetch_redis_pool
+    built_at = __LINE__ - 1
+    config.redis = { read_timeout: 9 }
+
+    assert_includes out.string, "by #{__FILE__}:#{built_at};"
+  ensure
+    config&.reset_redis_pools!
   end
 
   def test_warns_on_a_late_redis_assignment_and_not_on_an_early_one

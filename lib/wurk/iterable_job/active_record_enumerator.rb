@@ -41,7 +41,8 @@ module Wurk
         end
       end
 
-      # `[relation, first_record.id]` pairs. `:batch_size` is normalized to
+      # `[relation, id]` pairs, the id of the record the batch starts at (see
+      # #batch_start_id). `:batch_size` is normalized to
       # `:of` so callers use one option name across all three helpers. Delete
       # `:batch_size` unconditionally before the `||=` so a caller passing both
       # `:of` and `:batch_size` can't leak `:batch_size` into `in_batches`
@@ -54,12 +55,24 @@ module Wurk
           options[:of] ||= batch_size
 
           @relation.in_batches(**options, start: @cursor) do |relation|
-            yielder.yield(relation, relation.first.id)
+            yielder.yield(relation, batch_start_id(relation))
           end
         end
       end
 
       private
+
+      # The key a resume has to start from: the first one in the direction the
+      # batches are walked. The relation ActiveRecord yields keeps the caller's
+      # own order or none, so a bare `first` returns some other record of the
+      # batch, and a resume from there skips the ones in between. A loaded one
+      # already holds its records in walking order.
+      def batch_start_id(relation)
+        return relation.first.id if relation.loaded?
+
+        directions = Array(@options[:order] || :asc).cycle
+        relation.reorder(Array(relation.primary_key).zip(directions).to_h).first.id
+      end
 
       def relations_size
         @relation.count.fdiv(@options[:batch_size] || 1000).ceil

@@ -11,6 +11,7 @@ import { activatable } from '../components/activatable';
 import { relativeTime, hoverTime, truncate } from '../utils';
 import { useMeta } from '../hooks/useMeta';
 import { SortableTh } from '../components/SortableTh';
+import { ActionsTh } from '../components/ActionsTh';
 import { useSort, type Accessors } from '../hooks/useSort';
 import { basePath } from '../basePath';
 import { getJSON, post } from '../http';
@@ -128,7 +129,7 @@ export default function Cron() {
                       <SortableTh label={t('cron.last_fire')} sortKey="last_fire" sort={sort()} onSort={toggle} />
                       <SortableTh label={t('cron.next_fire')} sortKey="next_fire" sort={sort()} onSort={toggle} />
                       <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={toggle} />
-                      <Show when={!readOnly()}><th /></Show>
+                      <Show when={!readOnly()}><ActionsTh /></Show>
                     </tr>
                   </thead>
                   <tbody>

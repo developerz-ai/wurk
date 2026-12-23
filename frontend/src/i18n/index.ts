@@ -26,6 +26,9 @@ const LOCALES: Record<string, () => Promise<{ default: Bundle }>> = {
 export const availableLocales: readonly string[] = Object.freeze(Object.keys(LOCALES));
 
 const STORAGE_KEY = 'wurk.locale';
+// The session locale in force when the stored pick was made, so a later
+// session change can be told from the one the visitor picked over.
+const OVERRIDES_KEY = 'wurk.locale.overrides';
 const QUERY_KEY = 'locale';
 
 // Languages written right-to-left. The detected locale's base subtag (e.g. the
@@ -85,14 +88,26 @@ function fromSession(): string | undefined {
   return normalizeTag(window.__WURK_SESSION_LOCALE__);
 }
 
-function fromStorage(): string | undefined {
-  // localStorage throws SecurityError / QuotaExceededError in private mode and
-  // sandboxed iframes — same guard the nav-collapsed preference uses.
+// localStorage throws SecurityError / QuotaExceededError in private mode and
+// sandboxed iframes — same guard the nav-collapsed preference uses.
+function stored(key: string): string | undefined {
   try {
-    return normalizeTag(localStorage.getItem(STORAGE_KEY));
+    return normalizeTag(localStorage.getItem(key));
   } catch {
     return undefined;
   }
+}
+
+function fromStorage(): string | undefined {
+  return stored(STORAGE_KEY);
+}
+
+// The language menu's pick, when it was made over the session locale still in
+// force. Without this the menu does nothing once `session[:locale]` is set,
+// and that is a key host apps use for their own language switch too.
+function fromPickOverSession(): string | undefined {
+  const session = fromSession();
+  return session !== undefined && stored(OVERRIDES_KEY) === session ? fromStorage() : undefined;
 }
 
 function fromRoot(): string | undefined {
@@ -115,9 +130,16 @@ function fromNavigator(): string | undefined {
 /** Highest-precedence locale source that yields a usable tag. */
 export function detectLocale(): string {
   // The session pick outranks a stored pick: it is the explicit, current choice
-  // made through change_locale, while storage is just the last browser choice.
+  // made through change_locale, while storage is just the last browser choice —
+  // unless that browser choice was made over this very session pick.
   return (
-    fromQuery() ?? fromSession() ?? fromStorage() ?? fromRoot() ?? fromNavigator() ?? 'en'
+    fromQuery() ??
+    fromPickOverSession() ??
+    fromSession() ??
+    fromStorage() ??
+    fromRoot() ??
+    fromNavigator() ??
+    'en'
   );
 }
 
@@ -142,6 +164,7 @@ export function setLocale(loc: string): void {
   let persisted = false;
   try {
     localStorage.setItem(STORAGE_KEY, tag);
+    localStorage.setItem(OVERRIDES_KEY, fromSession() ?? '');
     persisted = true;
   } catch {
     // Storage disabled — the query param below carries the pick instead.

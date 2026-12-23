@@ -67,6 +67,7 @@ stats.retry_size     # => 3
 | `processes_size` | `Integer` | `SCARD processes` |
 | `enqueued` | `Integer` | sum of `LLEN` over every known queue — **re-queries**, linear in queue count |
 | `workers_size` | `Integer` | sum of the `busy` field over every process — **re-queries**, linear in process count |
+| `total_concurrency` | `Integer` | job threads over every process, what `workers_size` is out of — **re-queries**, linear in process count. Wurk only |
 | `queues` | `Hash{String=>Integer}` | queue name → depth, **largest first** |
 | `queue_summaries` | `Array<QueueSummary>` | name/size/latency/paused per queue, largest first |
 | `default_queue_latency` | `Float` | seconds the oldest `default` job has waited |
@@ -91,8 +92,8 @@ Wurk::Stats.new.queue_summaries.each do |q|
 end
 ```
 
-The three re-querying readers (`enqueued`, `workers_size`, and the two queue
-breakdowns) hit Redis on **every** call. Assign them to a local if you need the
+The re-querying readers (`enqueued`, `workers_size`, `total_concurrency`, and the
+two queue breakdowns) hit Redis on **every** call. Assign them to a local if you need the
 value twice.
 
 ---

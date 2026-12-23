@@ -131,9 +131,12 @@ module Wurk
         # first pool's failure after every other pool has had its turn —
         # Wurk::Metrics::Flusher owns turning that into an error-handler call.
         #
-        # Only the *failed* pool's counts are merged back. Putting the whole
-        # drained tree back would re-send the writes that already landed, and
-        # HINCRBY would count them twice.
+        # Only the *failed* pool's counts are merged back, and only when they were
+        # never sent. HINCRBY adds, so sending a window again that may have landed
+        # counts it twice. That is a lost reply, and also a refused command (at
+        # maxmemory, or one an ACL denies), because Redis runs the rest of the
+        # pipeline past it. Those counts are dropped, as Launcher#flush_stats
+        # drops its own.
         #
         # The argument is a collaborator, not an option: a process has exactly
         # one accumulator and nothing in wurk passes a second. Tests pass their
@@ -152,11 +155,12 @@ module Wurk
           error = nil
           mid_term = Wurk.configuration[:metrics_retention] || MID_TERM
           accumulator.drain.each do |pool, minutes|
-            write(pool, minutes, mid_term)
+            sent = false
+            write(pool, minutes, mid_term) { sent = true }
           rescue ConnectionPool::PoolShuttingDownError
             next
           rescue StandardError => e
-            accumulator.merge_back(pool, minutes)
+            accumulator.merge_back(pool, minutes) unless sent
             error = e
           end
           raise error if error
@@ -189,8 +193,16 @@ module Wurk
         # The `j|` keys are shared by every class, so each gets its EXPIRE once,
         # after the last HINCRBY into it; a 10-minute key two minutes share gets
         # one too. A histogram key is per class and minute, so it keeps its own.
+        #
+        # The counts go out by `call_once`, which stops redis-client re-sending the
+        # pipeline by itself on a dropped socket. The EXPIRE ahead of them gives
+        # back what that costs: a socket that died while idle, or one still on a
+        # demoted primary (READONLY), is replaced here with no count at stake.
+        # Yields just before the counts are sent.
         def write(pool, minutes, mid_term = MID_TERM)
           with_pool(pool) do |conn|
+            conn.call('EXPIRE', minute_key(::Time.at(minutes.each_key.first * 60)), SHORT_TERM)
+            yield
             conn.pipelined do |pipe|
               ttls = minutes.each_with_object({}) do |(minute, classes), acc|
                 write_minute(pipe, minute, classes, acc, mid_term)
@@ -217,7 +229,7 @@ module Wurk
           incr_bucket(pipe, keys[0], fields, counts)
           return unless counts[3]
 
-          pipe.call(*Histogram.incr_command(klass, at, counts[3]))
+          pipe.call_once(*Histogram.incr_command(klass, at, counts[3]))
           pipe.call('EXPIRE', Histogram.key(klass, at), Histogram::HISTOGRAM_TTL)
         end
 
@@ -227,9 +239,9 @@ module Wurk
         # counter Sidekiq never writes.
         def incr_bucket(pipe, key, fields, counts)
           processed, failed, ms = counts
-          pipe.call('HINCRBY', key, fields[0], processed)
-          pipe.call('HINCRBY', key, fields[1], failed) if failed.positive?
-          pipe.call('HINCRBY', key, fields[2], ms) if processed > failed
+          pipe.call_once('HINCRBY', key, fields[0], processed)
+          pipe.call_once('HINCRBY', key, fields[1], failed) if failed.positive?
+          pipe.call_once('HINCRBY', key, fields[2], ms) if processed > failed
         end
       end
 

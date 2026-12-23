@@ -27,8 +27,9 @@ module Wurk
         warn_on_foreign_processes(config)
         warn_on_unconsumed_framework_queues(config)
       end
-      warn_on_ignored_locks(config.logger)
-      warn_on_ignored_unique(config.logger)
+      classes = job_classes
+      warn_on_ignored_locks(config.logger, classes: classes)
+      warn_on_ignored_unique(config.logger, classes: classes)
       warn_on_client_config_only(config)
     rescue StandardError => e
       config.logger.warn { "wurk boot checks skipped: #{e.class}: #{e.message}" }
@@ -72,15 +73,15 @@ module Wurk
     # Without a unique-jobs client middleware the option does nothing: the
     # "unique" job simply enqueues twice. Either copy's counts, the gem's or
     # Wurk's native one. Only classes the app has loaded by now are seen.
-    def warn_on_ignored_locks(logger, chain = Wurk.configuration.client_middleware)
+    def warn_on_ignored_locks(logger, chain = Wurk.configuration.client_middleware, classes: job_classes)
       return if UniqueJobsCompat.client_middleware?(chain)
 
-      classes = locked_job_classes
-      return if classes.empty?
+      names = locked_job_classes(classes)
+      return if names.empty?
 
       logger.warn do
         'These jobs set `lock:` but no client middleware takes their locks, so the option does nothing and ' \
-          "duplicates will run: #{listing(classes)}. Add it once, in an initializer: " \
+          "duplicates will run: #{listing(names)}. Add it once, in an initializer: " \
           '`chain.add SidekiqUniqueJobs::Middleware::Client` (docs/unique-jobs.md).'
       end
     end
@@ -88,15 +89,15 @@ module Wurk
     # Only the middleware `unique!` installs reads these options, so without it
     # every push enqueues. Turning it on for the app is a human call, not a
     # boot check's: this only says so.
-    def warn_on_ignored_unique(logger)
+    def warn_on_ignored_unique(logger, classes: job_classes)
       return if Wurk::Unique.enabled?
 
-      classes = job_classes_setting(UNIQUE_OPTIONS)
-      return if classes.empty?
+      names = job_classes_setting(UNIQUE_OPTIONS, classes)
+      return if names.empty?
 
       logger.warn do
         'These jobs set `unique_for:` or `unique_until:` but unique jobs are not enabled, so the options do ' \
-          "nothing and duplicates enqueue: #{listing(classes)}. Enable them once at boot, in an initializer: " \
+          "nothing and duplicates enqueue: #{listing(names)}. Enable them once at boot, in an initializer: " \
           '`Sidekiq::Enterprise.unique!`.'
       end
     end
@@ -179,19 +180,25 @@ module Wurk
       queues | config.topology.slots.flat_map { |slot| Array(slot.queues).map { |entry| entry.to_s.split(',').first } }
     end
 
-    def locked_job_classes = job_classes_setting(%w[lock])
+    def locked_job_classes(classes = job_classes) = job_classes_setting(%w[lock], classes)
 
-    # Workers, and ActiveJob classes that take `sidekiq_options` (Wurk::Job::Options).
-    # A walk over every class meets classes that redefine these with other arguments
-    # (Faker::Travel::Airport.name takes required keywords), and one such class must
-    # not cost the app this check.
-    def job_classes_setting(options)
+    # The names of those among `classes` that set any of `options`.
+    def job_classes_setting(options, classes = job_classes)
+      classes.filter_map { |name, klass| name if klass.get_sidekiq_options.values_at(*options).any? }.sort
+    end
+
+    # Named workers, and ActiveJob classes that take `sidekiq_options`
+    # (Wurk::Job::Options), as `[name, class]`. Reads every class the app loaded,
+    # so a boot does it once. Such a walk meets classes that redefine these with
+    # other arguments (Faker::Travel::Airport.name takes required keywords), and
+    # one of them must not cost the app this check.
+    def job_classes
       ::ObjectSpace.each_object(::Class).filter_map do |klass|
         next unless SUBCLASS.bind_call(klass, Wurk::Worker) || SUBCLASS.bind_call(klass, Wurk::Job::Options)
 
         name = NAME.bind_call(klass)
-        name if name && klass.get_sidekiq_options.values_at(*options).any?
-      end.sort
+        [name, klass] if name
+      end
     end
 
     # The real gem next to Wurk loads both: `Sidekiq::*` is then partly theirs,

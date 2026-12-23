@@ -12,7 +12,10 @@ This is testable, and it's the strongest possible proof of compat.
 | sidekiq-unique-jobs | **Yes**, same job, pinned in [`PIN`](../../test/ecosystem/sidekiq-unique-jobs/PIN). Leaves out the one spec file that needs a Toxiproxy service. |
 | sidekiq-failures | **Yes**, same job, pinned in [`PIN`](../../test/ecosystem/sidekiq-failures/PIN). Leaves out the test for upstream's ERB home page under a bare Rack `Sidekiq::Web`, adds `Sec-Fetch-Site` to the suite's requests, and uses a [test-only adapter](../../test/ecosystem/sidekiq-failures/adapter.rb) for one assertion on Processor internals. |
 | sentry-sidekiq | **Yes**, same job, pinned in [`PIN`](../../test/ecosystem/sentry-sidekiq/PIN). A [test-only adapter](../../test/ecosystem/sentry-sidekiq/adapter.rb) covers the suite's reach into a private ivar. |
-| every other gem below | **No**, untested on Wurk in CI. The pin and blocker for sidekiq-status are recorded [further down](#not-yet-in-the-matrix--pin-researched-blocker-known). opentelemetry-instrumentation-sidekiq and rspec-sidekiq were measured by hand and are not in the job: the first needs a password-protected Redis and asserts `BRPOP`, the second's failing matchers assume stock's Enterprise and ActiveJob internals. |
+| sidekiq-scheduler | **Yes**, same job, pinned in [`PIN`](../../test/ecosystem/sidekiq-scheduler/PIN). Leaves out the example for upstream's ERB home page, adds `Sec-Fetch-Site` to the suite's requests, and uses a [test-only adapter](../../test/ecosystem/sidekiq-scheduler/adapter.rb) for a config it builds with no queues and assigns to a private ivar. |
+| sidekiq-status | **Yes**, same job, pinned in [`PIN`](../../test/ecosystem/sidekiq-status/PIN), with nothing left out. [What the harness prepares, and what its tab cannot do inside the dashboard](#sidekiq-status). |
+| sidekiq-throttled | **Unsupported**, [and why](#sidekiq-throttled). |
+| every other gem below | **No**, untested on Wurk in CI. opentelemetry-instrumentation-sidekiq and rspec-sidekiq were measured by hand and are not in the job: the first needs a password-protected Redis and asserts `BRPOP`, the second's failing matchers assume stock's Enterprise and ActiveJob internals. |
 
 Each gem in the job also runs a [`boot_check.rb`](../../test/ecosystem/boot_check_support.rb): the gem loaded into the real `sidekiq` and `wurkswarm` executables, with the swarm preload on and off and with fake testing mode switched on at load. A gem's suite passing does not prove the gem runs. sidekiq-cron's suite stayed green while Wurk's Launcher overwrote the `@cron_poller` the gem's prepend had just set, so no cron job ever fired in a real server: the suite never boots a Launcher. `test/ecosystem/sidekiq-cron/boot_check.rb` starts the real `sidekiq` executable with the gem loaded and asserts ticks. Any gem that hooks process lifecycle needs a check like it.
 
@@ -29,7 +32,6 @@ The gems below are widely used and depend on Sidekiq's public surface in ways th
 | sidekiq-scheduler | Alternative scheduler — exercises Sidekiq.configure_server, internal API |
 | sidekiq-status | Job status tracking — middleware chains, Sidekiq::Worker hooks |
 | sidekiq-failures | Failure tracker — Sidekiq::Failures hook, Web UI extension |
-| sidekiq-throttled | Throttling middleware — server middleware, fetcher hooks |
 | sidekiq-batch (the OSS one) | Batches without paying Pro — Redis key schema |
 | activejob-uniqueness | ActiveJob layer uniqueness — verifies the ActiveJob adapter shape |
 | sidekiq-pro-like gems / sidekiq-grouping | Bulk patterns — client middleware, Redis bulk ops |
@@ -48,15 +50,30 @@ If a gem's suite fails, the failure is the spec — we either fix Wurk to match 
 
 A harness is added to `test/ecosystem/` only when it is green. `test:ecosystem` is not a required merge check (the live required set belongs to the `main-protection` ruleset) — it runs on PRs that touch a filtered path and reports there, but it never gates a merge. A permanently red suite would still train everyone to ignore the signal, so until the gap is closed the pin and the exact blocker live here instead.
 
-## Not yet in the matrix — pin researched, blocker known
+## sidekiq-status
 
-### sidekiq-status
+Pinned at `kenaniah/sidekiq-status` v4.0.0, not `utgarda/sidekiq-status`: that repo is archived, its last release (v1.1.4, 2019) drives Sidekiq 5 APIs Sidekiq 7 removed (`Sidekiq.options`, `Sidekiq::RedisConnection.create`, `Sidekiq::CLI.instance.run`), and it fails against real modern Sidekiq too, so it cannot be an oracle for Wurk. All 50 examples run, without an adapter. [`prepare`](../../test/ecosystem/sidekiq-status/prepare) edits four things:
 
-**Pin:** `kenaniah/sidekiq-status` v4.0.0 (`af8e633d5771901f5ef4eedafe7a239a2209b115`). Not `utgarda/sidekiq-status`: that repo is archived, its last release (v1.1.4, 2019) drives Sidekiq-5 APIs Sidekiq 7 removed (`Sidekiq.options`, `Sidekiq::RedisConnection.create`, `Sidekiq::CLI.instance.run`), and it fails against real modern Sidekiq too — so it cannot be an oracle for Wurk. Development moved to the fork, whose gemspec pins `sidekiq >= 7, < 9`: exactly the release the shim gem reports. Its Rakefile aliases `task :test => :spec`, so the harness's plain `rake test` works.
+- `FLUSHALL` becomes `FLUSHDB`, as the harness owns one DB.
+- The web spec's requests get `Sec-Fetch-Site`, as sidekiq-failures' and sidekiq-scheduler's do ([why](#behaviour-a-gems-suite-cant-pin)).
+- `start_server`, the helper that forks a worker around an example, waits for the queues to drain (at most 30s) before it sends TERM. Upstream sleeps 0.2s, to let the jobs be picked up. Wurk took about 0.85s from fork to first job on a loaded machine, so TERM reached a worker that had fetched nothing: the `.stop!` example found its job still queued, and the example for the worker's `:expiration` read the TTL the client had set, which passes on a fast machine whether or not the job ran. No job was lost, and `.stop!` works; the boot check stops a running job in a real worker.
+- The example for "Remove" waits for the worker's `complete` as well as `queued` and `working`. Without that, `complete` could be written after the delete and bring the status back; it did once in four full runs on a loaded machine. The race is in the example, whatever runs the job.
 
-**Blocker:** its `web_spec.rb` drives a bare Rack `Sidekiq::Web` through rack-test and expects upstream's ERB-rendered pages. What it loads against no longer blocks: `Sidekiq::WebHelpers` exists (`lib/wurk/compat.rb`, aliasing `Wurk::Web::Extension::Helpers`), and that module's `SAFE_QPARAMS` is left unfrozen so `lib/sidekiq-status/web.rb` can append to it at load (`lib/wurk/web/helpers.rb`). Wurk renders a registered extension's own ERB routes server-side ([`docs/dashboard.md`](../dashboard.md#custom-tabs--web-extensions)), but a bare Rack `Sidekiq::Web` 404s every non-extension path, the same gap behind sidekiq-failures' excluded home-page test. Whether the suite passes past that is unmeasured until the harness runs it.
+**Its tab.** Opened in a browser with a job in every state:
 
-Already closed by this work: `require "sidekiq/processor"`, `"sidekiq/manager"` and `"sidekiq/job_retry"` — all three are real upstream files this suite requires, and all three now resolve (`lib/sidekiq/`, pinned by `test/unit/sidekiq_entrypoint_test.rb`).
+- On a standalone `Sidekiq::Web` mount (`/sidekiq/statuses`), in Rails or bare Rack, all of it works: list, detail, sorting, filter, "Retry Now", "Remove", styles.
+- Embedded in the dashboard's own tab, the list and the detail page render, unstyled. Sorting, the status filter and both buttons do not work. The gem writes page-relative URLs (`action="statuses"`), which the browser resolves against the dashboard's address instead of the embedded page's, serves its stylesheet from a `/assets` middleware that only a standalone mount reaches, and needs its script for the filter, which the dashboard never runs. Use the standalone page for those.
+
+Wurk's native `track:` (`Wurk::Status`) is a separate feature on separate keys ([job status](../job-status.md#coexistence-with-sidekiq-status)).
+
+## sidekiq-throttled
+
+Not supported, and not a target. Measured on v2.1.0 (`c799ca301876efef9dc76c870536df684d3ed53c`):
+
+- A job class that includes it raises `NoMethodError` for `sidekiq_class_attribute`, which upstream has and Wurk does not. Wurk leaves that gap open on purpose: a loud failure at boot is better than what follows it.
+- With a stand-in for that method, the gem does patch the fetcher (`Sidekiq::BasicFetch` is Wurk's reliable fetcher), and its default `requeue: { with: :enqueue }` pushes a throttled job back without taking it off the process's private list. It cleans up only for a unit of work whose class is `Sidekiq::Pro::SuperFetch::UnitOfWork`, by name. Twenty throttled jobs left 1,253 and 639 stale private-list entries in two runs. To the reaper each of those is an orphan once that process dies, and goes back on its queue: a job that already ran would run again (read from the reaper's rules, not run to that point).
+
+Use [`Sidekiq::Limiter`](../rate-limiting.md), or `config.global_concurrency` to cap a whole queue across processes. `wurk preflight` names the gem when a bundle holds it.
 
 ## sidekiq-unique-jobs
 

@@ -314,7 +314,7 @@ class ScheduledPollerTest < Wurk::Test::UnitCase
     assert_equal [job['jid']], queued_jids
   end
 
-  # The accepted cost: the job ran, its ZREM did not land, so it runs again.
+  # The accepted cost: the job ran, its removal did not land, so it runs again.
   def test_a_failed_settle_duplicates_rather_than_drops
     schedule_job(set: @schedule, at: Time.now.to_f - 5)
     @config[:scheduled_claim_lease] = 0.05
@@ -736,10 +736,12 @@ class ScheduledPollerTest < Wurk::Test::UnitCase
     end
   end
 
-  # Fails only the ZREM that settles a batch.
+  # Fails only the script that settles a batch: the claim's checkout may not be replayed.
   class SettleFailingConfig < PopFailingConfig
     def redis(idempotent: false, &block)
-      @real.redis(idempotent: idempotent) { |conn| block.call(FailingCommand.new(conn, 'ZREM')) }
+      return @real.redis(&block) unless idempotent
+
+      @real.redis(idempotent: true) { |conn| block.call(FailingCommand.new(conn, 'EVALSHA')) }
     end
   end
 

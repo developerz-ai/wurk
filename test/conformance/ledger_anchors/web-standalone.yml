@@ -12,12 +12,12 @@
   fragment: |-
     # Pro Fast API: Lua-backed Queue#delete_job / #delete_by_class, mixed into
 - entry: 'Search covers queue LISTs too, with explicit scan bounds'
-  anchor: 'lib/wurk/web/search.rb#L24-L35'
+  anchor: 'lib/wurk/web/search.rb#L28-L39'
   fragment: |-
     SCAN_LIMIT_PER_QUEUE = 5_000
-    SCAN_BUDGET = 20_000
+    SCAN_BUDGET = ScanBudget::ENTRIES
 - entry: 'Search covers queue LISTs too, with explicit scan bounds'
-  anchor: 'lib/wurk/web/search.rb#L52'
+  anchor: 'lib/wurk/web/search.rb#L56'
   fragment: |-
     def truncated? = @truncated
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'
@@ -25,13 +25,13 @@
   fragment: |-
     def expired         = @stats.fetch(:expired)
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'
-  anchor: 'lib/wurk/stats.rb#L104-L107'
+  anchor: 'lib/wurk/stats.rb#L99-L102'
   fragment: |-
     def reset(*stats)
       all      = %w[failed processed expired]
       to_clear = stats.empty? ? all : all & stats.flatten.map(&:to_s)
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'
-  anchor: 'lib/wurk/stats.rb#L297'
+  anchor: 'lib/wurk/stats.rb#L299'
   fragment: |-
     def expired   = date_stat_hash('expired')
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'
@@ -45,7 +45,7 @@
   fragment: |-
     unless SameOrigin.allowed?(env)
 - entry: '`Sidekiq::Web` outside Rails serves Wurk''s SPA dashboard, not upstream''s ERB pages'
-  anchor: 'lib/wurk/web/dashboard/routes.rb#L58-L69'
+  anchor: 'lib/wurk/web/dashboard/routes.rb#L60-L71'
   fragment: |-
     endpoint, action, params = match(verb, segments(path))
     return endpoint.call(env, action, params) if endpoint
@@ -90,9 +90,12 @@
       def config
         @config ||= Config.new
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/web.rb#L27-L28'
+  anchor: 'lib/wurk/web.rb#L25-L29'
   fragment: |-
-    class Web # rubocop:disable Lint/EmptyClass
+    class Web
+      # `run Sidekiq::Web.new` and `mount Sidekiq::Web.new`: the class-level app
+      # (web/rack_app.rb), which keeps all the state there is.
+      def call(env) = self.class.call(env)
     end
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
   anchor: 'lib/wurk/web/pool_scope.rb#L39-L43'
@@ -111,18 +114,18 @@
     def web_redis_pool
       @web_redis_pool ||= build_redis_pool(size: web_pool_size, name: 'web', pool_timeout: WEB_POOL_TIMEOUT)
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/configuration.rb#L1312-L1316'
+  anchor: 'lib/wurk/configuration.rb#L1324-L1328'
   fragment: |-
     def build_redis_pool(size:, name:, **overrides)
       RedisPool.new(size: size, name: name, on_error: method(:dispatch_redis_error),
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/swarm.rb#L401-L405'
+  anchor: 'lib/wurk/swarm.rb#L406-L410'
   fragment: |-
     # Step 3.
     def close_parent_sockets
       @config.reset_redis_pools!
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/swarm/child_boot.rb#L165-L166'
+  anchor: 'lib/wurk/swarm/child_boot.rb#L171-L172'
   fragment: |-
     def reconnect_after_fork
       @config.reset_redis_pools!

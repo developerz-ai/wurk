@@ -302,24 +302,24 @@ class TelemetryClientMiddlewareTest < Wurk::Test::UnitCase
   # --- drop-in: dispatched the way stock Sidekiq actually does it ----------
   #
   # `Sidekiq::Processor#dispatch` and `Sidekiq::JobLogger#prepare`, pinned at
-  # test/parity/.sidekiq_sha (e1f808a08645f9b8a194852a171b5667f5f877bd),
+  # test/parity/.sidekiq_sha (1b9e2c30c168a1733c748872fce813f0c7938d6d),
   # fetched verbatim rather than assumed:
   #
-  #   # lib/sidekiq/processor.rb:137,148-150
+  #   # lib/sidekiq/processor.rb:137,147-149
   #   @job_logger.prepare(job_hash) do
   #     ...
   #     klass = Object.const_get(job_hash["class"])
   #     instance = klass.new
   #     instance.jid = job_hash["jid"]
   #
-  #   # lib/sidekiq/job_logger.rb:26-33
+  #   # lib/sidekiq/job_logger.rb:30-40
   #   def prepare(job_hash, &block)
   #     h = { jid: job_hash["jid"], class: job_hash["wrapped"] || job_hash["class"] }
   #     @config[:logged_job_attributes].each do |attr|
   #       h[attr.to_sym] = job_hash[attr] if job_hash.has_key?(attr)
   #     end
   #
-  # `Sidekiq.load_json` is a bare `JSON.parse` (lib/sidekiq.rb:62) and every
+  # `Sidekiq.load_json` is a bare `JSON.parse` (lib/sidekiq.rb:61) and every
   # access above is `Hash#[]`/`#has_key?` by known key name — nothing
   # enumerates or validates the full key set. `stock_sidekiq_dispatch` below
   # reproduces that exact fragment; running it against a real traced Wurk

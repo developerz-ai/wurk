@@ -38,6 +38,7 @@ What it does **not** buy you:
   [caveat](#the-durability-caveat).
 - **Jobs killed as poison pills.** A job already recovered `3` times inside 72h
   is moved to the dead set on its 4th orphaning instead of re-queued. It's preserved, but it stops running.
+  A job with `dead: false` is discarded instead, as it is when its retries run out.
 
 ---
 
@@ -358,44 +359,47 @@ LINDEX  queue:default|dead-host|9182|b2c3d4e5f6a1|0  -1      # peek
 EVALSHA reclaim_orphan  <private list> queue:default dead super_fetch:recovered:<jid>
   # LPOS ... RANK -1                  still there? if not, touch nothing
   # GET counter, +1                   the poison-pill count
-  # RPUSH queue:default <job>         or, past the threshold, ZADD dead <now> <job>
+  # RPUSH queue:default <job>         or, past the threshold, ZADD dead <now> <job>;
+  #                                   with `dead: false`, neither
   # LREM <private list> -1 <job>
-  # SET counter <n> EX 259200
+  # SET counter <n> EX 259200         on a kill, PXAT a millisecond this call drew
 ```
 
 The verdict and the move are one script (`lib/wurk/lua/reclaim_orphan.lua`), so a job
 past the [poison-pill](#poison-pills) cap goes straight from the private list to the
-dead set and is never visible on its public queue. It pushes first and removes after:
-Dragonfly near `maxmemory` answers an `LMOVE` between shards having popped the job and
-dropped the push, and a refused write must leave the job where it was. The counter is
-written last, so a write refused part way through leaves the job in place, or at worst
-leaves it requeued with its count short. A crash mid-drain leaves every job either still
-in the private list or already moved — at-least-once, never lost. Death handlers,
-`super_fetch!` and `on_poison` fire after the script returns.
+dead set, or nowhere if it sets `dead: false`, and is never visible on its public queue.
+It pushes first and removes after: Dragonfly near `maxmemory` answers an `LMOVE` between
+shards having popped the job and dropped the push, and a refused write must leave the
+job where it was. The counter is written last, so a write refused part way through
+leaves the job in place, or at worst leaves it requeued with its count short. A discard
+writes the counter first, as it is the only trace the discard leaves. A crash mid-drain
+leaves every job either still in the private list or already moved — at-least-once,
+never lost. Death handlers, `super_fetch!` and `on_poison` fire after the script
+returns.
 
 The script is sent once: the client never re-sends it on a fresh socket, because a
-second run would find the job gone and report someone else's move. When the
-connection drops around it, the reaper reads back what happened (the payload's
-place in the private list and its dead-set score, which is the exact timestamp this
-call chose). A kill it made fires the notifications as usual. A job still in the
-private list is left for the next pass.
+second run would find the job gone and report someone else's move. When the connection
+drops around it, the reaper reads back what happened (the payload's place in the private
+list and the counter's expiry, which after a kill is the exact millisecond this call
+drew). A kill it made fires the notifications as usual. A job still in the private list
+is left for the next pass.
 
 **The notifications after a kill are at-most-once.** The kill and the notifications
 can't be one atomic step: the script runs in Redis, the handlers in Ruby. Two
-windows remain in which the job is in the dead set and no death handler, `:death`
-batch callback, unique-lock release, `super_fetch!` or `on_poison` ever runs for it:
+windows remain in which the job is in the dead set, or discarded, and no death handler,
+`:death` batch callback, unique-lock release, `super_fetch!` or `on_poison` ever runs for it:
 
 - the process running the reclaim dies between the script and the handlers, or
 - the connection drops around the script and Redis stays unreachable through the
   read-back (the pool's retries, a few seconds).
 
-The job is never lost: it sits in the dead set and can be retried from there. A
-batch holding it stays pending until someone does. A requeue whose reply was lost is
-not reported either (no `jobs.recovered.fetch`, no `super_fetch!` call), since it
-can't be told from another reaper's move; the job is on its queue. Closing these
-windows would take a durable record written by the same script, which is a new
-Redis key. Sidekiq Pro's spec (§3.2) defines no such key and says nothing about
-notifying on a poison kill at all.
+A job in the dead set can be retried from there, and a batch holding it stays pending
+until someone does. A `dead: false` job is gone, and its batch stays pending. A requeue
+whose reply was lost is not reported either (no `jobs.recovered.fetch`, no
+`super_fetch!` call), since it can't be told from another reaper's move; the job is on
+its queue. Closing these windows would take a durable record written by the same script,
+which is a new Redis key. Sidekiq Pro's spec (§3.2) defines no such key and says nothing
+about notifying on a poison kill at all.
 
 ### A live worker's own private list
 
@@ -463,8 +467,9 @@ job runs through `Wurk::Middleware::PoisonPill`:
 - Past `RECOVERY_THRESHOLD` (**3**) recoveries — the 4th orphaning, as in
   Sidekiq Pro — the same script that would have requeued the job moves it from
   the private list into the dead set instead. It never reaches its public queue,
-  so no worker can pick it up while it is being killed.
-- Once the script has returned, the kill fires **death handlers** (`ex` is a
+  so no worker can pick it up while it is being killed. A job with `dead: false`
+  leaves the private list and is stored nowhere.
+- Once the script has returned, the kill, a discard included, fires **death handlers** (`ex` is a
   `Wurk::Middleware::PoisonPill::Poisoned`), so `:death` batch callbacks and
   error services see it like any other exhaustion. Sidekiq Pro doesn't specify
   this either way — see [parity divergences](idea/parity-divergences.md).

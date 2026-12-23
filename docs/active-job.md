@@ -51,7 +51,9 @@ Active Job jobs are wrapped in `Sidekiq::ActiveJob::Wrapper` before they hit
 Redis — the canonical `class` string Sidekiq itself writes. That means:
 
 - Jobs enqueued by stock Sidekiq before the swap deserialize and run on Wurk.
-- A mixed pool of Sidekiq and Wurk workers can drain the same Active Job queue.
+- The payloads are the same in both directions, so jobs left on the queue by either one
+  run on the other. Running both kinds of worker at once is supported for stock Sidekiq 8
+  only ([rolling cutover](migrate-from-sidekiq.md#rolling-cutover-stock-sidekiq-8-only)).
 - The legacy `ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper` constant and
   the old `Wurk::ActiveJob::Wrapper` name both resolve to the same wrapper, so
   payloads written by any Rails version load on the gem swap.

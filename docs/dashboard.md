@@ -275,6 +275,10 @@ gates as the dashboard.
 
 The dashboard's own JSON (`/api/stats`) is a different, SPA-shaped payload.
 
+When Redis is unreachable, that JSON answers `503 {"error": "redis_unavailable"}` and the
+live stream sends an `error` event with the same body, so a script can branch on it instead
+of parsing an HTML error page.
+
 ## What the dashboard costs Redis
 
 The pages a dashboard polls read Redis in a fixed number of round trips, however deep

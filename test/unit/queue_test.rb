@@ -159,6 +159,30 @@ class QueueTest < Wurk::Test::UnitCase
     assert_nil Wurk::Queue.new(@qname).find_job('deadbeef' * 3)
   end
 
+  def test_find_job_parses_only_payloads_that_hold_the_jid
+    wanted = push_job
+    3.times { push_job }
+    decoy = push_job(args: [wanted])
+    record = nil
+    parsed = jids_parsed { record = Wurk::Queue.new(@qname).find_job(wanted) }
+
+    assert_equal wanted, record.jid
+    assert_equal [decoy, wanted], parsed, 'the walk is newest first'
+  end
+
+  # JSON escapes the quote, so the payload does not hold this jid's text.
+  def test_find_job_finds_a_jid_that_json_escapes
+    push_job(jid: 'order "7"')
+
+    assert_equal 'order "7"', Wurk::Queue.new(@qname).find_job('order "7"').jid
+  end
+
+  def test_find_job_of_nil_is_nil_even_beside_a_job_without_a_jid
+    push_job(jid: nil)
+
+    assert_nil Wurk::Queue.new(@qname).find_job(nil)
+  end
+
   # --- clear -------------------------------------------------------------
 
   def test_clear_returns_true_and_empties_queue
@@ -207,11 +231,20 @@ class QueueTest < Wurk::Test::UnitCase
 
   private
 
-  def push_job(enqueued_at: ms_now)
-    jid = SecureRandom.hex(12)
+  def jids_parsed
+    real = Wurk.method(:load_json)
+    jids = []
+    Wurk.define_singleton_method(:load_json) { |raw| real.call(raw).tap { |job| jids << job['jid'] } }
+    yield
+    jids
+  ensure
+    Wurk.define_singleton_method(:load_json, real)
+  end
+
+  def push_job(enqueued_at: ms_now, jid: SecureRandom.hex(12), args: [])
     payload = Wurk.dump_json(
       'class' => 'QueueTestJob',
-      'args' => [],
+      'args' => args,
       'queue' => @qname,
       'jid' => jid,
       'enqueued_at' => enqueued_at

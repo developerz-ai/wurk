@@ -87,6 +87,22 @@ module Wurk
       value.to_f if positive_seconds?(value)
     end
 
+    # A `retry_for` as the whole seconds a payload carries, or nil when it is no
+    # duration Wurk takes. The check at push and JobRetry share it, so that a retry
+    # is never booked with a value its promotion would refuse.
+    #
+    # The cap binds the COERCED value, not the raw one: 1_000_000_000.7 is
+    # valid and stores as 1_000_000_000 (§2.2 / §9: over 1_000_000_000 after
+    # coercion rejected; exactly 1_000_000_000 is valid).
+    def self.retry_for_seconds(value)
+      seconds = case (value = plain_seconds(value))
+                when Integer then value
+                when Numeric then (value.to_i if value.finite? && value.real?)
+                when String then (Integer(value, 10) if value.match?(/\A-?\d+\z/))
+                end
+      seconds if seconds && seconds <= RETRY_FOR_MAX
+    end
+
     # The exact bytes a job is stored as inside the `schedule` ZSET. `at` is
     # dropped because it *is* the score, and `enqueued_at` because it marks
     # arrival on an immediate queue — the promoter restamps it on the way out
@@ -122,13 +138,51 @@ module Wurk
       report_unsafe(item, offender, mode)
     end
 
+    # `args` as Redis would hold them right now, sharing nothing with the caller's
+    # objects. For a payload kept in memory before it is written.
+    #
+    # @raise [JSON::JSONError, EncodingError] when they would not serialize.
+    def self.snapshot(args)
+      return args.map { |arg| arg.frozen? ? arg : arg.dup } if args.all? { |arg| flat_json?(arg) }
+
+      Wurk.load_json(Wurk.dump_json(args))
+    end
+
+    # A value JSON hands back as it is, with nothing inside it to edit.
+    def self.flat_json?(value)
+      case value
+      when ::Integer, nil, true, false then true
+      when ::Float then value.finite?
+      when ::String
+        value.instance_of?(::String) && value.encoding == ::Encoding::UTF_8 && value.valid_encoding?
+      else false
+      end
+    end
+    private_class_method :flat_json?
+
     # Validate → merge class/default options → stringify → assign jid &
     # created_at → strip transient keys. Returns the canonical payload.
     def normalize_item(item)
       validate(item)
       normalized = defaults_for(item).merge(item)
+      normalized.instance_variable_set(:@wurk_repush, true) if repush?(item)
+      normalized.instance_variable_set(:@wurk_member_of, member_of(item)) if item['bid']
       stringify_identity!(normalized, item['class'])
       finalize(normalized)
+    end
+
+    # Whether `payload` was already accepted once and is being pushed again: a
+    # retry, a scheduled promotion, a dead-set re-run. Asked of what
+    # #normalize_item returned, where every payload has a `jid` and `created_at`.
+    # Kept off the JSON; survives #dup.
+    def self.repushed?(payload) = payload.instance_variable_get(:@wurk_repush) == true
+
+    # Whether `payload` is a stored job on its way back to the batch it was already a
+    # member of, which must not count it again. A stored job that a `Batch#jobs` block
+    # puts into another batch is a new member there, like any other.
+    def self.returning_to_batch?(payload)
+      bid = payload.instance_variable_get(:@wurk_member_of)
+      !bid.nil? && bid == payload['bid']
     end
 
     # An ActiveSupport::Duration (`48.hours`) unwrapped to the plain number it
@@ -172,31 +226,24 @@ module Wurk
     # they cannot use, so nothing downstream depends on the check.
     def repush?(item) = item.key?('jid') && item.key?('created_at')
 
+    # The batch `item` belonged to before this push. None for a job that is only now
+    # joining it: pushed inside that batch's own block, or handed to a middleware by
+    # its first push and pushed again by it, to put it off.
+    def member_of(item)
+      return item.instance_variable_get(:@wurk_member_of) if item.instance_variable_defined?(:@wurk_member_of)
+
+      item['bid'] if repush?(item) && item['bid'] != Thread.current[Batch::THREAD_KEY]&.bid
+    end
+
     def valid_shape?(item) = item.is_a?(Hash) && item.key?('class') && item.key?('args')
     def valid_class?(klass) = klass.is_a?(Class) || klass.is_a?(String)
     def valid_at?(item) = !item.key?('at') || item['at'].is_a?(Numeric)
-    def valid_tags?(item) = !item.key?('tags') || item['tags'].is_a?(Array)
+    # nil and false read as "not set", as in Sidekiq. A stored job can carry
+    # either (`sidekiq_options tags: nil`), and refusing it on promotion or retry
+    # would bury a job that never ran. The same goes for `retry_for`.
+    def valid_tags?(item) = !item['tags'] || item['tags'].is_a?(Array)
 
-    # The cap binds the COERCED value, not the raw one: 1_000_000_000.7 is
-    # valid and stores as 1_000_000_000 (§2.2 / §9: over 1_000_000_000 after
-    # coercion rejected; exactly 1_000_000_000 is valid).
-    def valid_retry_for?(item)
-      return true unless item.key?('retry_for')
-
-      value = item['retry_for']
-      parsed = numeric_retry_for(value)
-      return false if parsed.nil?
-
-      parsed <= RETRY_FOR_MAX
-    end
-
-    def numeric_retry_for(value)
-      case (value = JobUtil.plain_seconds(value))
-      when Integer then value
-      when Numeric then (value.to_i if value.finite? && value.real?)
-      when String then (Integer(value, 10) if value.match?(/\A-?\d+\z/))
-      end
-    end
+    def valid_retry_for?(item) = !item['retry_for'] || !JobUtil.retry_for_seconds(item['retry_for']).nil?
 
     # A String class name takes the global defaults; a Class must carry
     # `sidekiq_options`, since a bare Class can never run as a job (Sidekiq's
@@ -239,7 +286,7 @@ module Wurk
     end
 
     def coerce_seconds!(item)
-      item['retry_for'] = numeric_retry_for(item['retry_for']) if item.key?('retry_for')
+      item['retry_for'] = JobUtil.retry_for_seconds(item['retry_for']) if item['retry_for']
       BOUND_OPTIONS.each { |k| item[k] = JobUtil.plain_seconds(item[k]) if item.key?(k) }
     end
 
@@ -307,9 +354,12 @@ module Wurk
     # Sidekiq's behavior and the drop-in contract, not an oversight. Hash keys
     # are the one exception — they are checked with `is_a?`, so a String
     # subclass key is accepted, again matching Sidekiq.
+    #
+    # NaN and Infinity are Floats that JSON cannot write. Reported here they name
+    # the job; let through, the push fails on the serializer's bare error.
     RECURSIVE_JSON_UNSAFE = { # rubocop:disable Style/MutableConstant -- frozen below, after the two setup calls
       Integer => JSON_NATIVE,
-      Float => JSON_NATIVE,
+      Float => ->(val) { val unless val.finite? },
       TrueClass => JSON_NATIVE,
       FalseClass => JSON_NATIVE,
       NilClass => JSON_NATIVE,

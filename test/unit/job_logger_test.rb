@@ -58,6 +58,31 @@ class JobLoggerTest < Wurk::Test::UnitCase
     assert_match(/^INFO fail$/, @io.string)
   end
 
+  # Whoever raised the Skip has settled the job, by putting it back on its
+  # queue for one. Like Sidekiq 8.1.8, the run ends with no line of its own.
+  def test_call_logs_no_fail_for_a_skipped_job
+    Wurk::Context.with({}) do
+      assert_raises(Wurk::JobRetry::Skip) { @logger.call({}, 'default') { raise Wurk::JobRetry::Skip } }
+
+      assert_equal 'INFO start', @io.string.strip
+      assert_kind_of Float, Wurk::Context.current[:elapsed]
+    end
+  end
+
+  def test_call_logs_fail_for_an_over_limit_job_that_is_rescheduled
+    assert_raises(Wurk::Limiter::Rescheduled) do
+      @logger.call({}, 'default') { raise Wurk::Limiter::Rescheduled }
+    end
+
+    assert_match(/^INFO start\nINFO fail$/, @io.string.strip)
+  end
+
+  def test_call_logs_fail_for_a_job_sent_to_the_dead_set
+    assert_raises(Wurk::JobRetry::Dead) { @logger.call({}, 'default') { raise Wurk::JobRetry::Dead } }
+
+    assert_match(/^INFO start\nINFO fail$/, @io.string.strip)
+  end
+
   # --- elapsed pushed into context -----------------------------------
 
   def test_call_adds_elapsed_seconds_to_context_on_success

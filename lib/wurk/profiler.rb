@@ -114,11 +114,11 @@ module Wurk
       # `tempfile` (and the `tmpdir` it drags in) is ~19ms of `require "wurk"`,
       # spent only by an install that has vernier loaded AND profiling switched
       # on for a job. Everyone else was paying it at boot.
-      def profile_to_json(options, &)
+      def profile_to_json(options, &block)
         require 'tempfile'
 
         Tempfile.create(['wurk-profile', '.json']) do |file|
-          ::Vernier.profile(**options, out: file.path, &)
+          ::Vernier.profile(**options, out: file.path, &block)
           File.read(file.path)
         end
       end

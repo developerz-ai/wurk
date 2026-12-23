@@ -126,6 +126,77 @@ class ClientVerifyJsonTest < Wurk::Test::UnitCase
     assert_equal 2, log.scan('native JSON').size
   end
 
+  # --- NaN and Infinity ----------------------------------------------------
+  #
+  # Floats by type, but JSON has no way to write them. The strict check names the
+  # job; without it the push still fails, only with the serializer's bare error.
+
+  NON_FINITE = {
+    'nan' => [Float::NAN], 'infinity' => [Float::INFINITY], 'negative_infinity' => [-Float::INFINITY],
+    'one_in_an_array' => [[1, [2.5, Float::NAN]]], 'one_in_a_hash' => [{ 'a' => { 'b' => [Float::INFINITY] } }]
+  }.freeze
+
+  NON_FINITE.each do |name, args|
+    define_method("test_strict_mode_refuses_#{name}_and_names_the_job") do
+      with_strict_mode(:raise) do
+        pushed = assert_raises(ArgumentError) { client(RecordingMiddleware).push(item(args: args)) }
+        bulk = assert_raises(ArgumentError) do
+          client(RecordingMiddleware).push_bulk('class' => @class_name, 'queue' => @queue, 'args' => [[1], args])
+        end
+
+        [pushed, bulk].each do |error|
+          assert_includes error.message, @class_name
+          assert_match(/NaN|Infinity/, error.message)
+        end
+      end
+
+      assert_equal(0, queue_depth)
+    end
+  end
+
+  def test_warn_mode_names_the_job_before_the_push_fails_to_serialize
+    log = with_strict_mode(:warn) do
+      capture_log do
+        assert_raises(JSON::GeneratorError) { client(RecordingMiddleware).push(item(args: [Float::NAN])) }
+      end
+    end
+
+    assert_equal 1, log.scan('native JSON').size
+    assert_includes log, @class_name
+    assert_equal(0, queue_depth)
+  end
+
+  def test_without_the_strict_check_a_non_finite_float_fails_to_serialize
+    log = with_strict_mode(false) do
+      capture_log do
+        assert_raises(JSON::GeneratorError) { client(RecordingMiddleware).push(item(args: [Float::NAN])) }
+      end
+    end
+
+    assert_empty log
+    assert_equal(0, queue_depth)
+  end
+
+  # A middleware that digests the args, as unique and throttle do, trips over the
+  # value first. The caller still gets the error that names the job.
+  def test_a_middleware_that_serializes_the_args_does_not_hide_the_strict_error
+    with_strict_mode(:raise) do
+      error = assert_raises(ArgumentError) { client(DigestingMiddleware).push(item(args: [Float::NAN])) }
+
+      assert_includes error.message, @class_name
+      assert_raises(ArgumentError) do
+        client(DigestingMiddleware).push_bulk('class' => @class_name, 'queue' => @queue, 'args' => [[Float::NAN]])
+      end
+    end
+  end
+
+  def test_finite_floats_at_the_edges_are_accepted
+    args = [Float::MAX, -Float::MAX, Float::MIN, -0.0]
+    with_strict_mode(:raise) { client(RecordingMiddleware).push(item(args: args)) }
+
+    assert_equal(args, @pool.with { |conn| JSON.parse(conn.call('LINDEX', "queue:#{@queue}", 0))['args'] })
+  end
+
   private
 
   def client(middleware)
@@ -181,6 +252,15 @@ class ClientVerifyJsonTest < Wurk::Test::UnitCase
       result = yield
       @events << :after
       result
+    end
+  end
+
+  class DigestingMiddleware
+    def initialize(_events); end
+
+    def call(_worker, job, _queue, _redis)
+      JSON.generate(job['args'])
+      yield
     end
   end
 

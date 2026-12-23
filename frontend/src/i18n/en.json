@@ -43,10 +43,6 @@
     "docs": "Documentation",
     "active": "Active",
     "vs_last_hour": "vs last hour",
-    "stable_threshold": "Stable threshold",
-    "above_threshold": "Above threshold",
-    "system_idle": "System idle",
-    "processing": "Processing",
     "performance_insight": "Performance Insight",
     "perf_subtitle": "Jobs Processed vs Failed over {range}",
     "no_history": "No history yet — the chart fills in as jobs run.",
@@ -54,7 +50,10 @@
     "range_24h_desc": "the last 24 hours",
     "range_7d_desc": "the last 7 days",
     "range_30d_desc": "the last 30 days",
-    "viewAll": "View all"
+    "viewAll": "View all",
+    "expired_hint": "Dropped past their expiry",
+    "threads": "{busy} of {total} threads",
+    "in_last_hour": "{n} in the last hour"
   },
   "table": {
     "class": "Class",
@@ -66,7 +65,6 @@
     "failed_at": "Failed At",
     "scheduled_at": "Scheduled At",
     "enqueued_at": "Enqueued At",
-    "message": "Message",
     "count": "Count",
     "status": "Status",
     "total": "Total",
@@ -90,7 +88,9 @@
     "elapsed": "Elapsed",
     "schedule": "Schedule",
     "select_all": "Select all",
-    "select_row": "Select job"
+    "select_row": "Select job",
+    "actions": "Actions",
+    "trend": "Trend"
   },
   "summaries": {
     "queues": "Active queues with their depth and latency — click a queue to inspect its jobs.",
@@ -160,7 +160,9 @@
     "error": "Error",
     "backtrace": "Backtrace",
     "backtrace_loading": "Loading backtrace…",
-    "backtrace_unavailable": "Backtrace unavailable: the job is no longer in this set."
+    "backtrace_unavailable": "Backtrace unavailable: the job is no longer in this set.",
+    "first_failed": "First failed",
+    "last_retry": "Last retry"
   },
   "search": {
     "emptyTitle": "Search for a job",
@@ -214,7 +216,13 @@
     "matching": "{n} match the filter",
     "matching_suffix": "Matching",
     "scope_matching": "the {n} job(s) matching the filter, across every page",
-    "sweeping": "{n} done…"
+    "sweeping": "{n} done…",
+    "confirm_quiet_all": "Quiet all processes? They stop fetching jobs, and only a restart makes them fetch again.",
+    "scope_group": "the {n} job(s) in this error group",
+    "spread": "Spread retries",
+    "spread_now": "All at once",
+    "spread_over": "Over {time}",
+    "confirm_spread": "Retry {scope}, spread evenly over the next {time}? Jobs already due sooner keep their time."
   },
   "readonly": {
     "banner": "Read-only mode"
@@ -229,7 +237,9 @@
     "partial": "{count} applied, {failed} failed. The list has been refreshed.",
     "crossOrigin": "Refused as a cross-origin request. Open the dashboard at the same scheme, host and port the server sees (check your proxy's Host and X-Forwarded-* headers).",
     "swept": "{n} matching job(s) done.",
-    "swept_partial": "{n} matching job(s) done; more remain. Run it again to continue."
+    "swept_partial": "{n} matching job(s) done; more remain. Run it again to continue.",
+    "spread": "{n} job(s) rescheduled over the next {time}.",
+    "refused": "{n} refused: {reason}"
   },
   "common": {
     "loading": "Loading…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "Filter by class, JID or args…",
     "matching": "{n} matching",
     "close": "Close",
-    "filter_placeholder_errors": "Filter by class, JID, error or args…"
+    "filter_placeholder_errors": "Filter by class, JID, error or args…",
+    "scanned": "Searched entries {from}–{to} of {total}.",
+    "scan_next": "Search further",
+    "scan_restart": "Back to the start",
+    "none_scanned": "No match among the entries searched so far."
   },
   "limiters": {
     "exhausted": "exhausted",
@@ -257,7 +271,11 @@
     "job_count": "{n} jobs",
     "latency_label": "latency",
     "oldest_first": "Oldest first",
-    "newest_first": "Newest first"
+    "newest_first": "Newest first",
+    "growing": "+{n}/min",
+    "draining": "−{n}/min · empty in {time}",
+    "steady": "Steady",
+    "trend_hint": "Change in size over the last {n} minutes"
   },
   "batches": {
     "children": "Children",
@@ -301,14 +319,11 @@
     "total_processed": "Total Processed",
     "across_all_queues": "across all queues",
     "failed_jobs": "Failed Jobs",
-    "total_failures": "total failures",
-    "avg_latency": "Avg Latency",
-    "head_of_line": "head-of-line",
+    "worst_latency": "Longest Queue Wait",
     "active_workers": "Active Workers",
-    "stable": "Stable",
     "no_workers": "No workers",
     "throughput_failures": "Throughput & Failures",
-    "throughput_sub": "Jobs processed per bucket over the last {range}",
+    "throughput_sub": "Jobs processed and failed over the last {range}",
     "no_queue_history": "No queue history yet.",
     "queue_depth": "Queue Depth",
     "peak": "peak {n}",
@@ -317,7 +332,13 @@
     "pct_total": "% Total",
     "queue_latency_seconds": "Queue Latency (seconds)",
     "historical_snapshots": "Historical Snapshots",
-    "view_job_detail": "View job class detail"
+    "view_job_detail": "View job class detail",
+    "failed_hint": "every failed attempt counts",
+    "queues_empty": "Active queues are empty",
+    "per_1m": "Jobs per minute",
+    "per_5m": "Jobs per 5 minutes",
+    "per_10m": "Jobs per 10 minutes",
+    "per_1h": "Jobs per hour"
   },
   "timezone": {
     "title": "Timezone",
@@ -342,5 +363,20 @@
     "foreign": "Non-Wurk processes are live on this Redis: {names}.",
     "mixed": "Processes run different Wurk versions: {versions}.",
     "embedded": "{n} process(es) run embedded in a web server."
+  },
+  "groups": {
+    "view": "View",
+    "jobs": "Jobs",
+    "errors": "By error",
+    "job_classes": "Job classes",
+    "first_seen": "First seen",
+    "last_seen": "Last seen",
+    "show_jobs": "Show jobs",
+    "no_error": "No error recorded",
+    "partial": "Counts cover {n} of {total} entries so far.",
+    "continue": "Count further",
+    "folded": "Too many distinct errors to list: {n} more job(s) are not shown.",
+    "one": "One error group",
+    "show_all": "Show every job"
   }
 }

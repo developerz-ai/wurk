@@ -148,6 +148,15 @@ class WebRackAppTest < Wurk::Test::UnitCase
     assert_equal 404, result['unknown_api']
   end
 
+  # The dashboard has one pool, the configuration's. A mount handed another one
+  # has to fail: ignoring it would show the wrong Redis.
+  def test_an_instance_takes_no_pool
+    assert_raises(ArgumentError) { Sidekiq::Web.new(redis_pool: Object.new) }
+    # Active Support gives every object a `with`, which takes no pool either.
+    assert_raises(NoMethodError, ArgumentError) { Sidekiq::Web.with(Object.new) }
+    refute_respond_to Sidekiq::Web.new, :redis_pool
+  end
+
   # Upstream 8.1.5 denies these too, whatever c[:csrf] says. A gem's test posture
   # is not a reason to weaken the check: a browser on plain HTTP sends no header.
   def test_csrf_false_does_not_open_the_same_origin_gate

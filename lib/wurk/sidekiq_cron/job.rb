@@ -108,8 +108,11 @@ module Wurk
 
       # Saving an entry the first time also marks its latest past occurrence as
       # fired, so a job added a minute after its slot does not run at once.
-      def save # rubocop:disable Naming/PredicateMethod -- the gem's name; true or false as there
-        return false unless valid?
+      #
+      # An entry that does not validate is also logged: it will never run, and few
+      # callers read the errors a load returns.
+      def save # rubocop:disable Metrics/AbcSize -- the gem's steps, in its order
+        return self.class.refuse(self) unless valid?
 
         fields = to_hash.transform_values { |value| value || '' }.flatten
         redis do |conn|

@@ -254,6 +254,58 @@ class MiddlewarePoisonPillTest < Wurk::Test::UnitCase
     assert_equal ['job was orphaned 4 times without completing'], received
   end
 
+  # --- `dead: false` -------------------------------------------------------
+
+  def test_a_job_that_opted_out_of_the_dead_set_is_discarded
+    json = payload_json('dead' => false)
+    3.times { recover(json) }
+    @pool.with { |c| c.call('DEL', @public_q) }
+
+    assert recover(json), 'the discard is this call taking the job'
+
+    assert_empty public_jobs
+    assert_equal(0, @pool.with { |c| c.call('LLEN', @private_list) })
+    assert_equal 0, dead_for_jid_count
+    assert_equal 4, Wurk::Middleware::PoisonPill.recovery_count(@jid)
+  end
+
+  # JobRetry's contract for an exhausted `dead: false` job, `discarded_at`
+  # included; the poison notifications are the same as for any other kill.
+  def test_a_discard_notifies_like_any_other_kill
+    deaths = []
+    pills = []
+    Wurk.configuration.death_handlers << ->(job, ex) { deaths << [job, ex] }
+    Wurk::Middleware::PoisonPill.on_poison { |pill| pills << pill[:jid] }
+    calls = with_statsd_recorder { 4.times { recover(payload_json('dead' => false)) } }
+
+    assert_equal 1, deaths.size
+    job, error = deaths.first
+
+    assert_equal @jid, job['jid']
+    assert_kind_of Integer, job['discarded_at']
+    assert_instance_of Wurk::Middleware::PoisonPill::Poisoned, error
+    assert_equal [@jid], pills
+    assert_equal(1, calls.count { |metric, _| metric == 'jobs.poison' })
+  end
+
+  def test_a_raising_death_handler_does_not_keep_the_others_from_a_discard
+    deaths = []
+    Wurk.configuration.death_handlers << ->(_job, _ex) { raise 'handler' }
+    Wurk.configuration.death_handlers << ->(job, _ex) { deaths << job['jid'] }
+    4.times { recover(payload_json('dead' => false)) }
+
+    assert_equal [@jid], deaths
+  end
+
+  # A death leaves `pending` as it is; the batch completes and its callbacks go out.
+  def test_a_discard_settles_its_batch_as_a_kill_does
+    killed = batch_after_poison({})
+    discarded = batch_after_poison('dead' => false)
+
+    assert_equal killed, discarded
+    assert_equal({ pending: 1, complete: true, died: 1, callbacks: %w[complete death] }, discarded)
+  end
+
   # --- callback hooks -----------------------------------------------------
 
   # One test pinning the entire callback contract — splitting would
@@ -411,6 +463,34 @@ class MiddlewarePoisonPillTest < Wurk::Test::UnitCase
   def recover(payload, config: Wurk.configuration)
     @pool.with { |c| c.call('RPUSH', @private_list, payload) }
     Wurk::Fetcher::OrphanReclaim.new(config).call(@private_list, @public_q, payload)
+  end
+
+  def batch_after_poison(options)
+    batch = Wurk::Batch.new
+    %i[death complete].each { |event| batch.on(event, 'PoisonPillTestCallback') }
+    batch.jobs { Wurk::Client.push({ 'class' => 'PoisonPillTestJob', 'args' => [], 'queue' => @queue }.merge(options)) }
+    json = public_jobs.first
+    @pool.with { |c| c.call('DEL', @public_q) }
+    4.times { recover(json) }
+    batch_outcome(batch.bid)
+  ensure
+    forget_batch(batch.bid, json)
+  end
+
+  def batch_outcome(bid)
+    status = Wurk::Batch::Status.new(bid)
+    @pool.with do |c|
+      { pending: status.pending, complete: status.complete?, died: c.call('SCARD', "b-#{bid}-died"),
+        callbacks: %w[complete death].select { |event| c.call('EXISTS', "b-#{bid}-#{event}") == 1 } }
+    end
+  end
+
+  def forget_batch(bid, json)
+    Wurk::Batch::Status.new(bid).delete
+    @pool.with do |c|
+      c.call('ZREM', Wurk::Keys::DEAD, json)
+      c.call('DEL', Wurk::Middleware::PoisonPill.counter_key(Wurk.load_json(json)['jid']))
+    end
   end
 
   def public_jobs

@@ -13,7 +13,7 @@ module Wurk
       # digest: the jobs are read once into a set of the digests they carry, and
       # read again after the candidates are picked, so a job that moved between
       # two reads (a retry going back to the retry set) is still seen. At most
-      # `reaper_count` digests per run, and the run stops at `reaper_timeout`.
+      # `reaper_count` orphans per run, and the run stops at `reaper_timeout`.
       class Reaper
         BEAT_PAUSE = 10
         # Above this many queued jobs the run is skipped, as the gem skips it.
@@ -55,13 +55,13 @@ module Wurk
         end
 
         def orphans
-          candidates = candidate_digests
-          return [] if candidates.empty?
+          first_page = digest_page(0)
+          return [] if first_page.empty?
 
           live = LiveDigests.new.call
           return [] if live.busy_since?(max_score)
 
-          candidates.reject! { |digest| live.holds?(digest) }
+          candidates = unheld_digests(first_page, live)
           return [] if candidates.empty?
 
           again = LiveDigests.new.call
@@ -72,19 +72,30 @@ module Wurk
 
         private
 
-        def candidate_digests
+        # Up to `reaper_count` digests nothing in `live` carries, oldest first.
+        # Pages past the live ones, as the gem does: taking the oldest
+        # `reaper_count` digests and then dropping the live ones never reached an
+        # orphan behind that many older locks. The first page is judged whatever
+        # the clock says, since reading `live` can use up the deadline by itself.
+        def unheld_digests(page, live)
+          limit = @config.reaper_count.to_i
           picked = []
           offset = 0
-          until picked.size >= @config.reaper_count.to_i || timed_out?
-            page = UniqueJobs.redis do |conn|
-              conn.call('ZRANGE', DIGESTS, 0, max_score, 'BYSCORE', 'LIMIT', offset, PAGE)
-            end
-            break if page.empty?
-
-            picked.concat(page.first(@config.reaper_count.to_i - picked.size))
+          loop do
+            picked.concat(page.reject { |digest| live.holds?(digest) }.first(limit - picked.size))
             offset += PAGE
+            break if picked.size >= limit || timed_out?
+
+            page = digest_page(offset)
+            break if page.empty?
           end
           picked
+        end
+
+        # By score on every page, not by rank: a lock taken while the run pages
+        # must never be judged, its job may not have landed yet.
+        def digest_page(offset)
+          UniqueJobs.redis { |conn| conn.call('ZRANGE', DIGESTS, 0, max_score, 'BYSCORE', 'LIMIT', offset, PAGE) }
         end
 
         def timed_out? = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) >= @deadline

@@ -31,4 +31,4 @@ To bump the Sidekiq SHA:
 2. Review the behaviour changes in the interval; update `docs/target/*.md` where the documented surface moved.
 3. Update `sha` and `date` in `.sidekiq_sha`.
 4. Run `bin/rake test:parity` to verify the oracles still pass.
-5. Commit with a message like "pin parity oracle: sidekiq@e1f808a".
+5. Commit with a message like "pin parity oracle: sidekiq@1b9e2c3".

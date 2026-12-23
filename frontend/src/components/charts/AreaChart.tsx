@@ -14,6 +14,7 @@ import {
   useSize,
   nearestPoint,
   localXY,
+  LTR,
   CURSOR,
   DOT_STROKE,
 } from './util';
@@ -38,8 +39,8 @@ export interface AreaChartProps {
   series: AreaSeries[];
   /** Total container height in px. */
   height: number;
-  /** Reserve this many px for a Y axis; omit to hide it. */
-  yAxisWidth?: number;
+  /** What the y axis counts, such as "Jobs per minute". */
+  unit?: string;
   yDecimals?: boolean;
   xMinTickGap?: number;
 }
@@ -52,7 +53,7 @@ export function AreaChart(props: AreaChartProps): JSX.Element {
   const gid = createUniqueId();
   let svg: SVGSVGElement | undefined;
 
-  const g = createMemo(() => geometry(size().w, size().h, props.yAxisWidth ?? 0));
+  const g = createMemo(() => geometry(size().w, size().h, props.unit));
   const maxY = createMemo(() => {
     let m = 0;
     for (const d of props.data) for (const s of props.series) m = Math.max(m, Number(d[s.key]) || 0);
@@ -85,6 +86,7 @@ export function AreaChart(props: AreaChartProps): JSX.Element {
             ref={svg}
             width={size().w}
             height={size().h}
+            style={LTR}
             onMouseMove={onMove}
             onMouseLeave={() => setHover(null)}
           >
@@ -101,7 +103,7 @@ export function AreaChart(props: AreaChartProps): JSX.Element {
               </For>
             </defs>
 
-            <Frame geo={g()} yTicks={scale().ticks} yAt={py} showY={props.yAxisWidth != null} xTicks={xTicks()} xAt={px} labels={labels()} />
+            <Frame geo={g()} yTicks={scale().ticks} yAt={py} unit={props.unit} xTicks={xTicks()} xAt={px} labels={labels()} />
 
             <For each={props.series}>
               {(s) => {

@@ -73,6 +73,8 @@ export default function Batches() {
           tag() ? `&tag=${encodeURIComponent(tag())}` : ''
         }`,
       ),
+    // One round trip a page; a tag walks its index, which is not worth repeating.
+    refetchInterval: tag() ? false : 5000,
   }));
 
   const controls = (

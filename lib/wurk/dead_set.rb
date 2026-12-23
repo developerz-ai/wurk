@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'job_set'
+require_relative 'lua'
 require_relative 'metrics/deaths'
 
 module Wurk
@@ -72,7 +73,50 @@ module Wurk
       true
     end
 
+    # #kill for up to a page of a set's jobs, in four round trips rather than
+    # four a job. A job is moved in one step (`lua/kill_page.lua`), so a crash
+    # leaves it in one set or the other, and one that already left `source` is
+    # skipped. The trim runs once, after the whole page: `max_jobs` holds even
+    # when the page is larger. Wurk-only, behind JobSet#kill_all and
+    # JobSet#bulk; Sidekiq::DeadSet has no such method.
+    #
+    # @api private
+    # @param source [String] name of the set the jobs are in
+    # @param messages [Array<String>] payloads, as read from it
+    # @return [Integer] the jobs this call killed
+    def kill_page(source, messages, opts = {})
+      killed = move_from(source, messages)
+      return 0 if killed.empty?
+
+      count_deaths(killed)
+      trim(max_jobs: opts[:max_jobs], timeout: opts[:timeout])
+      if opts.fetch(:notify_failure, true)
+        killed.each { |message| fire_death_handlers(message, opts[:ex] || api_kill_error) }
+      end
+      killed.size
+    end
+
     private
+
+    def move_from(source, messages)
+      return [] if messages.empty?
+
+      argv = messages.flat_map { |message| [::Process.clock_gettime(::Process::CLOCK_REALTIME).to_s, message] }
+      Wurk.redis { |conn| Lua::Loader.eval_cached(conn, :kill_page, keys: [source, @name], argv: argv) }
+    end
+
+    # The first on its own, because only that can load the counting script into
+    # a server that lost it; a pipeline would fail whole. Reported, not raised,
+    # as Metrics::Deaths.record does and for its reason.
+    def count_deaths(messages)
+      first, *rest = messages
+      Wurk.redis do |conn|
+        Metrics::Deaths.record(conn, first)
+        conn.pipelined { |pipe| rest.each { |message| Metrics::Deaths.record(pipe, message) } } unless rest.empty?
+      end
+    rescue RedisClient::Error => e
+      Wurk.configuration.handle_exception(e, context: 'dead-set death counter')
+    end
 
     def add(message)
       now = ::Process.clock_gettime(::Process::CLOCK_REALTIME)

@@ -77,14 +77,25 @@ sees. A mismatch — usually a proxy that rewrites `Host` — is refused with
 | Page | Path | What it shows and does |
 |---|---|---|
 | Dashboard | `/` | Totals, throughput over 1h/24h/7d/30d, queue table, and a health-notices strip. `?days=N` (1..180, Sidekiq's link) opens the narrowest range covering N days; history is kept 30 days, so a longer N opens 30d. |
-| Queues | `/queues`, `/queues/:name` | Depth, latency, consumers; pause, clear, delete one job. A queue's jobs list newest first, or oldest first (the next to be fetched) with the toggle or `?direction=asc`. |
-| Retries, Scheduled, Dead | `/retries`, `/scheduled`, `/dead` (`/morgue`) | Paged sets with a filter over class, JID, error class, error message and args. Act on selected rows, on the whole set ("All"), or, while a filter is active, on every match across all pages ("Matching"). |
+| Queues | `/queues`, `/queues/:name` | Depth, latency, consumers, and whether each queue has grown or drained over the last ten minutes, with the time left at that rate; pause, clear, delete one job. A queue's jobs list newest first, or oldest first (the next to be fetched) with the toggle or `?direction=asc`. |
+| Retries, Scheduled, Dead | `/retries`, `/scheduled`, `/dead` (`/morgue`) | Paged sets with a filter over class, JID, error class, error message and args. Act on selected rows, on the whole set ("All"), or, while a filter is active, on every match across all pages ("Matching"). Retries and Dead also list [by error](#by-error). |
 | Busy | `/busy` | Live processes and their running jobs; quiet and stop. |
 | Batches | `/batches`, `/batches/:bid` | Live batches and the Dead tab (`?dead=1`, batches with a job that died), filtered by tag (`?tag=`). |
 | Flows | `/flows`, `/flows/:fid` | Job DAGs; abandon a stuck flow. |
-| Limiters, Cron, Metrics, Search | `/limiters`, `/cron`, `/metrics`, `/search` | Rate limiters, periodic jobs, per-class execution stats, cross-set search. |
+| Limiters, Cron, Metrics, Search | `/limiters`, `/cron`, `/metrics`, `/search` | Rate limiters, periodic jobs, per-class execution stats, cross-set search (any case; open a hit to retry, kill or delete it). |
 | Profiles | `/profiles` | Captured profiles. **Open** uploads one to the public Firefox profiler with a `POST` ([profile uploads](authentication.md#profile-uploads)). |
 | Extensions | `/ext/:tab` | Tabs registered by Sidekiq Web extensions. |
+
+### Queue trends
+
+The Queues page compares each queue's depth over the last ten minutes: a
+draining queue shows its rate and the time left at that rate, a growing one the
+jobs it gains a minute.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-queues-dark.png">
+  <img src="assets/dashboard-queues-light.png" alt="The Queues page: each queue with its size, latency, status and trend, such as 68 fewer jobs a minute and empty in 19 minutes" width="860">
+</picture>
 
 ### Health notices
 
@@ -107,7 +118,42 @@ With a filter active, the "All" buttons on Retries, Scheduled and Dead become
 most 1,000 matches, examining at most the filter's scan budget of entries, and
 answers a cursor; the page follows the cursor until the server reports the end
 of the set, showing a running count. After 100 requests it stops and says more
-remain.
+remain. The count in the confirmation covers every match in the entries read;
+past the scan budget (20,000 entries or 32 MB of payloads, whichever comes
+first) it ends in `+`, and the page says how far it read and offers to search
+further. A job the client refuses is put back and the rest carries on; the
+closing message counts both and gives the first reason.
+
+A filter is part of the URL (`?substr=`, at most 500 characters), so a narrowed
+list can be shared.
+
+A kill of selected or matching jobs runs the death handlers of each one, as a
+single kill does. "Kill all" without a filter runs none, which is Sidekiq's
+default for `kill_all`.
+
+### By error
+
+The "By error" view of Retries and Dead (`?view=errors`) shows one row per
+error: its class, its message with ids and numbers masked, how many jobs it
+hit, when it was first and last seen, and the job classes behind it. Each row
+can be retried, killed or deleted as a whole, or opened as a list of its jobs.
+Large sets are read a scan budget at a time; counts end in `+` until the whole
+set has been read. The 100 most frequent errors are listed, and the jobs of the
+others counted below the table.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-error-groups-dark.png">
+  <img src="assets/dashboard-error-groups-light.png" alt="The Retries page by error: one row per error with its masked message, number of jobs, when it was last and first seen, the job classes behind it, and buttons to retry, kill or delete them all" width="860">
+</picture>
+
+### Spreading retries
+
+After an outage, retrying everything at once can bring the service down again.
+On Retries, choose "Over 5 minutes", "Over 15 minutes" or "Over 60 minutes" beside
+the actions, then retry all, the filter's matches or one error group: the jobs
+get retry times spread evenly over that time. A job already due sooner keeps
+its time. Jobs stay in the retry set until their time comes, and each run counts
+as the scheduled retry it already was.
 
 ## Bundle size
 

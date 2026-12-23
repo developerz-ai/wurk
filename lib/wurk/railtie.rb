@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'rails/railtie'
-require 'active_support/ordered_options'
+require_relative 'rails_config'
 
 module Wurk
   # Rails integration surface only: register the host-facing `config.wurk`
@@ -10,12 +10,7 @@ module Wurk
   # class exists solely to invoke the coordinator from the Rails lifecycle.
   # See docs/idea/03-process-model.md for the exact ordering.
   class Railtie < ::Rails::Railtie
-    # Host-facing config namespace. Pre-created so a host can write
-    # `config.wurk.embed_in_web = true` in config/application.rb without a
-    # NoMethodError — the setter needs the OrderedOptions to already exist.
-    # Shared with the application config via Rails' Railtie::Configuration
-    # @@options, so `Rails.application.config.wurk` reads back the same object.
-    config.wurk = ::ActiveSupport::OrderedOptions.new
+    RailsConfig.define
 
     # The gemspec ships no .rake files, so the railtie loads Wurk's
     # host-facing rake tasks itself for `bin/rails wurk:import:cron` to exist.

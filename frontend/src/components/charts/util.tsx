@@ -1,6 +1,6 @@
 import { createSignal, onSettled, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { formatNumber } from '../../utils';
+import { formatCompact, formatNumber } from '../../utils';
 
 // Shared primitives for the hand-rolled SVG charts that replace recharts. No
 // deps beyond Solid + SVG. Every value below is a token reference, never a
@@ -17,14 +17,26 @@ const TOOLTIP_BORDER = 'var(--border)';
 const TOOLTIP_FG = 'var(--text)';
 const TOOLTIP_LABEL = 'var(--text-muted)';
 export const DOT_STROKE = 'var(--bg)';
+// Time runs to the right in every locale. Under `rtl` a text-anchor of "end" is
+// the left edge, which put the labels inside the plot.
+export const LTR = { direction: 'ltr' } as const;
 
 export interface Datum {
   label: string;
   [key: string]: string | number;
 }
 
-// Plot geometry in pixels. `left` reserves room for the optional Y axis; the
-// other margins mirror recharts' defaults (top/right 8, bottom for x labels).
+// Axis text is 11px mono, and a CJK character is a full em.
+const CHAR_PX = 6.6;
+const textWidth = (text: string) => [...text].reduce((w, c) => w + (c >= '\u2e80' ? 11 : CHAR_PX), 0);
+
+// Room for the longest label the locale gives a y tick, whatever the data, so
+// that a refresh with larger counts does not move the plot sideways.
+const Y_AXIS_WIDTH = 8 + Math.ceil(Math.max(...[0.002, 500, 500_000, 1_500_000, 20_000_000].map((n) => textWidth(formatCompact(n)))));
+const UNIT_HEIGHT = 18;
+
+// Plot geometry in pixels. `left` holds the y labels, `top` the unit when the
+// chart names one; the other margins mirror recharts' defaults.
 export interface Geo {
   width: number;
   height: number;
@@ -36,10 +48,10 @@ export interface Geo {
   plotH: number;
 }
 
-export function geometry(width: number, height: number, yAxisWidth = 0): Geo {
-  const left = yAxisWidth;
+export function geometry(width: number, height: number, unit?: string): Geo {
+  const left = Y_AXIS_WIDTH;
   const right = 8;
-  const top = 8;
+  const top = unit ? 8 + UNIT_HEIGHT : 8;
   const bottom = 22;
   return {
     width,
@@ -67,25 +79,34 @@ export function yAt(v: number, maxY: number, g: Geo): number {
   return bottom - (v / maxY) * g.plotH;
 }
 
-// Catmull-Rom → cubic bézier: the "monotone"-ish smooth recharts draws with
-// type="monotone". Endpoints duplicate their neighbour so the curve starts/ends
-// flat instead of flaring.
+// Monotone cubic interpolation (Fritsch-Carlson, as in d3's curveMonotoneX):
+// smooth, but between two points the curve never leaves their range. A plain
+// Catmull-Rom spline overshoots around a spike and drew job counts below zero.
 export function smoothPath(pts: Array<[number, number]>): string {
   if (pts.length === 0) return '';
-  if (pts.length === 1) return `M${pts[0][0]},${pts[0][1]}`;
   let d = `M${pts[0][0]},${pts[0][1]}`;
+  const m = tangents(pts);
   for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] ?? pts[i];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[i + 2] ?? p2;
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
-    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
-    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
-    d += ` C${c1x},${c1y} ${c2x},${c2y} ${p2[0]},${p2[1]}`;
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[i + 1];
+    const third = (x2 - x1) / 3;
+    d += ` C${x1 + third},${y1 + third * m[i]} ${x2 - third},${y2 - third * m[i + 1]} ${x2},${y2}`;
   }
   return d;
+}
+
+// The curve's slope at each point: 0 at a peak, a trough or a flat run, and
+// elsewhere at most three times the gentler neighbouring segment, which is the
+// bound that keeps each segment monotone.
+function tangents(pts: Array<[number, number]>): number[] {
+  const slopes = pts.slice(1).map(([x, y], i) => (x === pts[i][0] ? 0 : (y - pts[i][1]) / (x - pts[i][0])));
+  return pts.map((_, i) => {
+    const before = slopes[i - 1] ?? slopes[i] ?? 0;
+    const after = slopes[i] ?? before;
+    if (before * after <= 0) return 0;
+    const limit = 3 * Math.min(Math.abs(before), Math.abs(after));
+    return Math.sign(before) * Math.min(Math.abs((before + after) / 2), limit);
+  });
 }
 
 function niceNum(range: number, round: boolean): number {
@@ -119,17 +140,13 @@ export function yScale(maxVal: number, allowDecimals = true): { max: number; tic
   return { max, ticks };
 }
 
-function fmtTick(v: number): string {
-  return Number.isInteger(v) ? formatNumber(v) : v.toFixed(v < 10 ? 2 : 1);
-}
-
 // preserveStartEnd + minTickGap: keep both endpoints and thin the interior to
 // whatever fits without overlapping, estimating label width from char count at
 // 11px monospace.
 export function pickXTicks(labels: string[], plotW: number, minGap: number): number[] {
   const n = labels.length;
   if (n <= 1) return n === 1 ? [0] : [];
-  const maxLabelPx = Math.max(...labels.map((l) => l.length)) * 6.6;
+  const maxLabelPx = Math.max(...labels.map((l) => l.length)) * CHAR_PX;
   const slot = maxLabelPx + minGap;
   const maxTicks = Math.max(2, Math.floor(plotW / slot));
   if (maxTicks >= n) return labels.map((_, i) => i);
@@ -161,13 +178,14 @@ export function useSize(): { setRef: (el: HTMLDivElement) => void; size: () => {
   return { setRef, size };
 }
 
-// Grid (faint dashed horizontals at each y tick) + axis ticks. axisLine/tickLine
+// Grid (faint dashed horizontals at each y tick) + axis ticks, and above them
+// what the y axis counts. axisLine/tickLine
 // are always off (design), matching every recharts axis on these pages.
 export function Frame(props: {
   geo: Geo;
   yTicks: number[];
   yAt: (v: number) => number;
-  showY: boolean;
+  unit?: string;
   xTicks: number[];
   xAt: (i: number) => number;
   labels: string[];
@@ -187,23 +205,26 @@ export function Frame(props: {
           />
         )}
       </For>
-      <Show when={props.showY}>
-        <For each={props.yTicks}>
-          {(v) => (
-            <text
-              x={props.geo.left - 6}
-              y={props.yAt(v)}
-              text-anchor="end"
-              dominant-baseline="middle"
-              fill={AXIS_TICK}
-              font-size="11"
-              font-family={MONO}
-            >
-              {fmtTick(v)}
-            </text>
-          )}
-        </For>
+      <Show when={props.unit}>
+        <text x={0} y={11} text-anchor="start" fill={AXIS_TICK} font-size="11" font-family={MONO}>
+          {props.unit}
+        </text>
       </Show>
+      <For each={props.yTicks}>
+        {(v) => (
+          <text
+            x={props.geo.left - 6}
+            y={props.yAt(v)}
+            text-anchor="end"
+            dominant-baseline="middle"
+            fill={AXIS_TICK}
+            font-size="11"
+            font-family={MONO}
+          >
+            {formatCompact(v)}
+          </text>
+        )}
+      </For>
       <For each={props.xTicks}>
         {(i) => (
           <text
@@ -228,9 +249,7 @@ export interface TooltipRow {
   color: string;
 }
 
-function fmtVal(v: number): string {
-  return Number.isInteger(v) ? formatNumber(v) : v.toFixed(2);
-}
+const fmtVal = (v: number) => formatNumber(Math.round(v * 100) / 100);
 
 // HTML overlay tooltip (crisp text, unlike SVG <text>). Flips to the other side
 // of the cursor near the right edge so it never spills out of the plot.

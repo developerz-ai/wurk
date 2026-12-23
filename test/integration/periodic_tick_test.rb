@@ -117,6 +117,8 @@ class PeriodicTickTest < Wurk::Test::UnitCase
   # tick on the stale mark cost a minute at every leader change, and under churn
   # that was every minute: a leader that lives under two ticks fired nothing.
   def test_a_stale_slot_does_not_spend_the_tick_on_the_occurrence_due_now
+    # Both ticks and the clock read below have to fall into one minute.
+    sleep 5 if ::Time.now.sec > 55
     queue = queue_named('stale')
     lp = register(PeriodicTickPlainWorker.name, queue: queue)
     stale = ((::Time.now.to_i - 3600) / 60) * 60

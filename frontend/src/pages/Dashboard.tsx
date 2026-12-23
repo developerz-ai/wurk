@@ -6,7 +6,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Skeleton, SkeletonCards, SkeletonTable } from '../components/Skeleton';
 import { t } from '../i18n';
 import { useSSE } from '../hooks/useSSE';
-import { formatBucket, formatDuration, formatNumber } from '../utils';
+import { formatBucket, formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse } from '../utils';
 import { timeZone } from '../tz';
 import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
@@ -24,6 +24,7 @@ interface StatsData {
   scheduled: number;
   dead: number;
   processes: number;
+  concurrency: number;
   latency: number;
   queues: Array<{ name: string; size: number; latency: number; paused: boolean }>;
 }
@@ -38,21 +39,6 @@ interface HistoryResponse {
   bucket: string;
   window: number;
   series: HistoryPoint[];
-}
-
-// Throughput change over the trailing hour vs the hour before it, derived from
-// the same buckets the chart plots — no extra request, no fabricated number.
-function hourlyDeltaPct(series: HistoryPoint[], key: 'processed' | 'failed'): number | null {
-  if (series.length < 2) return null;
-  const now = series[series.length - 1].at;
-  let cur = 0;
-  let prev = 0;
-  for (const p of series) {
-    if (p.at > now - 3600) cur += p[key];
-    else if (p.at > now - 7200) prev += p[key];
-  }
-  if (prev === 0) return cur === 0 ? null : 100;
-  return Math.round(((cur - prev) / prev) * 100);
 }
 
 // Range buttons → rollup bucket + retention window, matching the Metrics page.
@@ -75,22 +61,24 @@ export function rangeIndexForDays(days: string | undefined): number {
   return n === 1 ? 1 : n <= 7 ? 2 : 3;
 }
 
-function DeltaSub(props: { pct: number | null; goodWhenUp: boolean }) {
+// The last hour against the one before it. With no job in that one there is
+// nothing to compare, and the count says what is known.
+function DeltaSub(props: { minutes: HistoryPoint[] | undefined; stat: 'processed' | 'failed'; goodWhenUp: boolean }) {
+  const hours = createMemo(() => (props.minutes ? lastTwoHours(props.minutes, props.stat) : null));
+  const pct = () => (hours() ? hourlyChange(hours()!) : null);
+  const tone = () => (pct() === 0 ? '' : pct()! > 0 === props.goodWhenUp ? 'up' : 'down');
   return (
-    <Show when={props.pct !== null} fallback={<span class="obs-metric__sub">{t('dashboard.vs_last_hour')}</span>}>
-      {(() => {
-        const up = () => props.pct! >= 0;
-        const good = () => up() === props.goodWhenUp;
-        return (
-          <span class="obs-metric__sub">
-            <span class={good() ? 'up' : 'down'}>
-              {up() ? '▲' : '▼'} {up() ? '+' : ''}{props.pct}%
-            </span>{' '}
-            {t('dashboard.vs_last_hour')}
-          </span>
-        );
-      })()}
-    </Show>
+    <span class="obs-metric__sub">
+      <Show
+        when={pct() !== null}
+        fallback={hours() ? t('dashboard.in_last_hour', { n: formatNumber(hours()!.last) }) : '—'}
+      >
+        <span class={tone()}>
+          {pct()! > 0 ? '▲ +' : pct()! < 0 ? '▼ ' : ''}{pct()}%
+        </span>{' '}
+        {t('dashboard.vs_last_hour')}
+      </Show>
+    </span>
   );
 }
 
@@ -120,6 +108,14 @@ export default function Dashboard() {
     refetchInterval: 30000,
   }));
 
+  // The minute buckets of the last day, whatever range the chart is on (the 1h
+  // and 24h ranges plot these same ones).
+  const minutesQuery = useQuery(() => ({
+    queryKey: ['history', '1m', '24h'],
+    queryFn: () => getJSON<HistoryResponse>(`${basePath()}/api/history/1m?window=24h`),
+    refetchInterval: 30000,
+  }));
+
   // Newest wins. The stream's last snapshot outlives the stream — Nav holds it
   // open for the app's lifetime — so once it drops, a poll that landed after
   // that snapshot has to replace it, or the cards freeze at the moment it died.
@@ -129,16 +125,10 @@ export default function Dashboard() {
     if (!live || !polled) return live ?? polled ?? null;
     return statsQuery.dataUpdatedAt > sse.statsAt() ? polled : live;
   };
-  // Delta math needs the prior-hour buckets, so keep the full history for
-  // hourlyDeltaPct() and slice only for chart rendering. Slicing first would
-  // drop the comparison window on the 1h tab and force the 100% fallback.
-  const fullSeries = createMemo(() =>
-    (historyQuery.data?.series ?? []).map((p) => ({ ...p, label: formatBucket(p.at, range().bucket, timeZone) })),
-  );
   const series = createMemo(() => {
     const r = range();
-    const sliceN = 'slice' in r ? r.slice : undefined;
-    return sliceN ? fullSeries().slice(-sliceN) : fullSeries();
+    const points = rolledUp(historyQuery.data?.series ?? []);
+    return ('slice' in r ? points.slice(-r.slice) : points).map((p) => ({ ...p, label: formatBucket(p.at, r.bucket, timeZone) }));
   });
   const hasHistory = createMemo(() => series().some((p) => p.processed > 0 || p.failed > 0));
 
@@ -185,7 +175,7 @@ export default function Dashboard() {
                 <span class="obs-metric__value">
                   {formatNumber(s().processed)}
                 </span>
-                <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'processed')} goodWhenUp />
+                <DeltaSub minutes={minutesQuery.data?.series} stat="processed" goodWhenUp />
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
               <a class="obs-card obs-metric obs-card--link" href={appHref('/retries')}>
@@ -196,7 +186,7 @@ export default function Dashboard() {
                 <span class="obs-metric__value">
                   {formatNumber(s().failed)}
                 </span>
-                <DeltaSub pct={hourlyDeltaPct(fullSeries(), 'failed')} goodWhenUp={false} />
+                <DeltaSub minutes={minutesQuery.data?.series} stat="failed" goodWhenUp={false} />
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
               <a class="obs-card obs-metric obs-card--link" href={appHref('/dead')}>
@@ -207,7 +197,7 @@ export default function Dashboard() {
                 <span class="obs-metric__value">
                   {formatNumber(s().expired)}
                 </span>
-                <span class="obs-metric__sub">{s().expired === 0 ? t('dashboard.stable_threshold') : t('dashboard.above_threshold')}</span>
+                <span class="obs-metric__sub">{t('dashboard.expired_hint')}</span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
               <a class="obs-card obs-metric obs-card--link" href={appHref('/busy')}>
@@ -218,7 +208,7 @@ export default function Dashboard() {
                 <span class="obs-metric__value">
                   {formatNumber(s().busy)}
                 </span>
-                <span class="obs-metric__sub">{s().busy === 0 ? t('dashboard.system_idle') : t('dashboard.processing')}</span>
+                <span class="obs-metric__sub">{threadsInUse(s())}</span>
                 <Icon name="arrow-right" class="obs-card__go" />
               </a>
             </div>
@@ -273,6 +263,8 @@ export default function Dashboard() {
                     <AreaChart
                       data={series()}
                       height={320}
+                      unit={t(`metrics.per_${range().bucket}`)}
+                      yDecimals={false}
                       xMinTickGap={64}
                       series={[
                         { key: 'processed', name: t('dashboard.processed'), stroke: 'var(--mono-1)', strokeWidth: 2, fill: 'gradient' },
@@ -326,7 +318,7 @@ export default function Dashboard() {
                 when={s().queues.length > 0}
                 fallback={<div class="empty-state">{t('common.empty')}</div>}
               >
-                <div class="obs-tablescroll">
+                <div class="obs-tablescroll" role="region" aria-label={t('table.queues')} tabindex="0">
                   <table>
                     <thead>
                       <tr>

@@ -74,7 +74,14 @@ else
   redis.call("ZREM", digests, digest)
 end
 
-redis.call("LPUSH", queued, "1")
+-- Wurk's: no more signals than the lock has slots, since no more waiters could use
+-- one. The gem pushes on every unlock, and as each renews the TTL, a lock in steady
+-- use kept one "1" for every job it had run. A blocked waiter is no entry of this
+-- list (it takes its signal as it lands), so it is always woken.
+local slots = math.max(limit or 1, 1)
+if #redis.call("LPOS", queued, "1", "COUNT", slots) < slots then
+  redis.call("LPUSH", queued, "1")
+end
 redis.call("PEXPIRE", queued, 5000)
 
 log("Unlocked")

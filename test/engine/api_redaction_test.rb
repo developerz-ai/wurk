@@ -56,6 +56,57 @@ class ApiRedactionTest < Wurk::Test::EngineCase
     assert_equal ['user-1', '[FILTERED]'], entry['args']
   end
 
+  # A search that found the job by a value the hook hides would confirm the
+  # guess, however the row is then shown.
+  def test_search_and_filters_cannot_find_a_job_by_a_hidden_value
+    push('queue')
+    push('retry')
+    { 's3cret' => 0, 'password' => 0, 'user-1' => 2, 'redactjob' => 2 }.each do |typed, found|
+      get '/wurk/api/search', { substr: typed }
+      hits = JSON.parse(last_response.body)['hits'].count { |hit| hit['jid'] == 'redact-jid' }
+
+      assert_equal found, hits, "search for #{typed}"
+      get '/wurk/api/retries', { substr: typed }
+      entries = JSON.parse(last_response.body)['entries'].count { |entry| entry['jid'] == 'redact-jid' }
+
+      assert_equal found / 2, entries, "filter by #{typed}"
+    end
+  end
+
+  # A payload carries its arguments more than once: a unique lock's copy, its
+  # digest, current attributes. Only what the page shows may answer.
+  def test_search_does_not_confirm_a_hidden_value_through_another_field
+    copies = { 'lock_args' => ['s3cret'], 'unique_digest' => 'uniq:s3cret', 'cattr' => { 'token' => 's3cret' },
+               'tags' => ['s3cret'] }
+    push('retry', copies)
+    [{ substr: 's3cret' }, { substr: 'uniq:' }, { substr: 's3cretZ' }].each do |params|
+      get '/wurk/api/search', params
+
+      assert_equal 0, JSON.parse(last_response.body)['total'], params.inspect
+    end
+  end
+
+  # Encryption hides the last argument with no hook installed.
+  def test_search_does_not_confirm_an_encrypted_argument_through_another_field
+    @options[:redact_args] = nil
+    push('retry', 'encrypt' => true, 'lock_args' => ['s3cret'], 'args' => %w[user-1 sealed])
+    { 's3cret' => 0, 'sealed' => 0, 'user-1' => 1, 'encrypted data' => 0 }.each do |typed, found|
+      get '/wurk/api/search', { substr: typed }
+
+      assert_equal found, JSON.parse(last_response.body)['total'], typed
+    end
+  end
+
+  # A refused job quotes its arguments in the error.
+  def test_a_refused_job_does_not_show_its_arguments
+    push('retry', 'class' => nil)
+    header 'Sec-Fetch-Site', 'same-origin'
+    post '/wurk/api/retries/all/retry?substr=redact-jid'
+
+    assert_equal 422, last_response.status
+    assert_equal(['ArgumentError'], JSON.parse(last_response.body)['failed'].map { |failure| failure['error'] })
+  end
+
   def test_raising_hook_fails_closed
     @options[:redact_args] = ->(_job) { raise 'boom' }
     push('queue')
@@ -69,10 +120,10 @@ class ApiRedactionTest < Wurk::Test::EngineCase
 
   private
 
-  def push(where)
-    raw = ::Wurk.dump_json('class' => 'RedactJob', 'queue' => @queue, 'jid' => 'redact-jid',
-                           'args' => ['user-1', { 'password' => 's3cret' }],
-                           'created_at' => Time.now.to_f, 'enqueued_at' => Time.now.to_f)
+  def push(where, extra = {})
+    raw = ::Wurk.dump_json({ 'class' => 'RedactJob', 'queue' => @queue, 'jid' => 'redact-jid',
+                             'args' => ['user-1', { 'password' => 's3cret' }],
+                             'created_at' => Time.now.to_f, 'enqueued_at' => Time.now.to_f }.merge(extra))
     ::Wurk.redis do |c|
       if where == 'queue'
         c.call('SADD', 'queues', @queue)

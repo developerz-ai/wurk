@@ -26,8 +26,25 @@ module Interop
     '0 9 * * 1-5 America/Caracas', '0 0,6,12,18 * * * America/Caracas', '37 */4 * * * America/Caracas',
     '15,45 * * * * America/Caracas', '0 3 * * 0 America/Caracas', '0 3 * * * America/Bogota',
     '5 * * * * America/New_York', '30 1 * * * America/New_York', '0 8 * * mon-fri', '0 0 1 jan,jul *',
-    '@daily', '@hourly America/Caracas', '0 3 1 * *', '* * * * *', '30 2 * * * America/New_York'
+    '@daily', '@hourly America/Caracas', '0 3 1 * *', '* * * * *', '30 2 * * * America/New_York',
+    '00 09 * * * America/New_York', '0 0 9 * * *', '0 0 L * * America/New_York', '0 0 -7-L * *', '0 9 1,L * *',
+    '0 5 * * mon#1 America/New_York', '0 7 * * fri#-1', '0 7 * * 5#L', '0 23 * * mon#2,tue', '0 12 15 * 1#1'
   ].freeze
+  # Pools a random schedule is drawn from, field by field. Left out, because fugit
+  # does something its documentation does not say and wurk does not copy: a day of the
+  # month written as all of them (EVERY_DAY_SPELLED_OUT), a weekday
+  # `a/b` (`1/2` is read as `1`), the 31st beside a month and a weekday (the 30-day
+  # months lose their weekdays too), and Lord Howe, whose half-hour clock change
+  # costs fugit the first runs of the day after.
+  EVERY_DAY_SPELLED_OUT = %w[*/1 1-31 1/1].freeze
+  FIELDS = [
+    %w[* 0 30 */5 */15 05 7 0,30 10-20 5/20 1-59/7], %w[* * 0 1 02 3 1,2 */2 */6 9-17 0-3 23 8/4],
+    %w[* * * * * 1 15 1,15 */2 1-7 28-31 L -7-L 1,L], %w[* * * * * * jan 3,11 */3 mar-nov],
+    %w[* * * * * 1-5 mon sun 0 7 5-7 sat,sun */2 1#1 mon#2 fri#-1 5#L mon#2,tue]
+  ].freeze
+  ZONES = %w[America/New_York Europe/Berlin UTC Asia/Kolkata Australia/Adelaide Pacific/Auckland].freeze
+  RANDOM_CRONS = 60
+  TIMES_PER_CRON = 2
   # Around both 2026 US clock changes (America/New_York), and ordinary offsets.
   TIMES = [Time.utc(2026, 3, 8, 6), Time.utc(2026, 11, 1, 4)].flat_map do |base|
     [0, 0.5, 1, 59, 61, 3599, 3600.7, 5400, 7200, 9000, 26 * 3600, 40 * 86_400].map { |offset| base.to_i + offset }
@@ -110,12 +127,40 @@ module Interop
 
   def slots
     CRONS.each do |cron|
-      gem_entry = Sidekiq::Cron::Job.new('name' => 'slots', 'cron' => cron, 'class' => 'InteropTick')
-      expected = TIMES.map do |t|
-        at = Time.at(t).utc
-        [gem_entry.formatted_last_time(at), gem_entry.formatted_enqueue_time(at)]
-      end
+      expected = gem_slots(cron, TIMES)
       check("same occurrence as fugit for #{cron.inspect}", expected, native(:slots, cron: cron, times: TIMES))
+    end
+  end
+
+  def gem_slots(cron, times)
+    gem_entry = Sidekiq::Cron::Job.new('name' => 'slots', 'cron' => cron, 'class' => 'InteropTick')
+    times.map do |t|
+      at = Time.at(t).utc
+      [gem_entry.formatted_last_time(at), gem_entry.formatted_enqueue_time(at)]
+    end
+  end
+
+  # The same comparison over schedules nobody picked, seeded so a failure repeats.
+  # One fugit refuses (31 February) has no gem behaviour to match.
+  def random_slots
+    random = Random.new(20_261_223)
+    crons = Array.new(RANDOM_CRONS) { [*FIELDS, ZONES].map { |pool| pool.sample(random: random) }.join(' ') }.uniq
+    crons.select! { |cron| Fugit.parse_cron(cron) }
+    mismatches = crons.reject do |cron|
+      times = TIMES.sample(TIMES_PER_CRON, random: random)
+      gem_slots(cron, times) == native(:slots, cron: cron, times: times)
+    end
+    check("same occurrences as fugit for #{crons.size} random schedules", [], mismatches)
+  end
+
+  # The documented difference: beside a weekday, fugit reads a day of the month that
+  # covers them all as no restriction, and wurk as one, so either day matches.
+  def every_day_spelled_out
+    EVERY_DAY_SPELLED_OUT.each do |days|
+      cron = "0 0 #{days} * 1 UTC"
+      check("fugit runs #{cron.inspect} on Mondays", gem_slots('0 0 * * 1 UTC', TIMES), gem_slots(cron, TIMES))
+      check("native runs #{cron.inspect} every day", native(:slots, cron: '0 0 * * * UTC', times: TIMES),
+            native(:slots, cron: cron, times: TIMES))
     end
   end
 
@@ -156,7 +201,7 @@ module Interop
     stands_down
     BootCheck.flush_harness_db
     native(:ready)
-    %i[keyspace status slots fires_once pollers_fire_once].each { |step| send(step) }
+    %i[keyspace status slots random_slots every_day_spelled_out fires_once pollers_fire_once].each { |step| send(step) }
     puts 'sidekiq-cron interop: passed'
   rescue Failure => e
     warn "sidekiq-cron interop FAILED: #{e.message}"

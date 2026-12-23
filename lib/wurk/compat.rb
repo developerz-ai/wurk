@@ -42,7 +42,7 @@ module Sidekiq
   # upstream Sidekiq major bumps and Wurk has matching surface.
   NAME    = 'Sidekiq'
   LICENSE = 'See LICENSE'
-  VERSION = '8.1.5'
+  VERSION = '8.1.8'
   MAJOR   = 8
 
   # Namespace sentinels for Pro/Ent feature subclasses (Sidekiq::Pro::Web,

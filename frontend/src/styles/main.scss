@@ -51,6 +51,7 @@
 @use 'pages/search';
 @use 'pages/obsidian';
 @use 'pages/busy';
+@use 'pages/queues';
 
 // — Motion policy last: revokes the transitions declared above for users who
 //   asked for reduced motion (single source of the carve-out). —

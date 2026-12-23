@@ -1,7 +1,10 @@
 # Every test that reads docs, policy or workflow files. `bin/rake test:guards` runs
 test/integration/ecosystem_watcher_test.rb
+test/integration/rails_config_runners_test.rb
+test/integration/runner_app_kinds_test.rb
 test/unit/ai_config_test.rb
 test/unit/anchor_repin_test.rb
+test/unit/api_job_values_test.rb
 test/unit/api_openapi_parity_test.rb
 test/unit/bin_check_frontend_parity_test.rb
 test/unit/bin_doctor_test.rb

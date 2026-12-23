@@ -175,6 +175,13 @@ class CLITest < Wurk::Test::UnitCase
     assert_equal 60, @cli.config[:timeout]
   end
 
+  # Stock refuses anything under 3 since 8.1.8 (docs/idea/parity-divergences.md).
+  def test_a_timeout_below_three_seconds_is_accepted
+    with_require_set { @cli.parse(%w[-t 1 -q default]) }
+
+    assert_equal 1, @cli.config[:timeout]
+  end
+
   # The long form must parse identically to -t.
   def test_parse_timeout_long_flag
     with_require_set { @cli.parse(%w[--timeout 60 --queue default]) }
@@ -348,16 +355,16 @@ class CLITest < Wurk::Test::UnitCase
     end
   end
 
-  # line 247 else — an Integer key does not respond to #to_sym, so
-  # symbolize_keys_deep! leaves it as-is.
-  def test_symbolize_keys_deep_leaves_non_symbolizable_keys
-    refute_respond_to(1, :to_sym)
-    hash = { 1 => 'value', 'nested' => { 2 => 'x' } }
+  # An Integer key does not respond to #to_sym and is left as it is.
+  def test_parse_config_leaves_non_symbolizable_keys
+    Tempfile.create(['wurk', '.yml']) do |f|
+      f.write("1: value\nnested:\n  2: x\n")
+      f.flush
+      opts = @cli.send(:parse_config, f.path)
 
-    @cli.send(:symbolize_keys_deep!, hash)
-
-    assert_equal 'value', hash[1]
-    assert_equal 'x', hash[:nested][2]
+      assert_equal 'value', opts[1]
+      assert_equal 'x', opts[:nested][2]
+    end
   end
 
   def test_missing_config_file_raises
@@ -462,6 +469,23 @@ class CLITest < Wurk::Test::UnitCase
 
   def test_handle_signal_term_raises_interrupt
     assert_raises(Interrupt) { @cli.handle_signal('TERM') }
+  end
+
+  # A failed dump is reported and the next signal still answered: neither may
+  # reach the main thread, where it would change the exit code of the drain.
+  def test_a_signal_that_fails_during_the_drain_does_not_end_it
+    reported = Thread::Queue.new
+    answered = Thread::Queue.new
+    @cli.config.error_handlers << ->(error, _context, _config) { reported << error.message }
+    @cli.define_singleton_method(:handle_signal) { |sig| sig == 'TTIN' ? raise('dump failed') : answered << sig }
+    reader, writer = IO.pipe
+    writer.write("TTIN\nTERM\nUSR2\n")
+
+    result = @cli.send(:answering_signals, reader) { [reported.pop(timeout: 5), answered.pop(timeout: 5), :drained] }
+
+    assert_equal ['dump failed', 'USR2', :drained], result
+  ensure
+    [reader, writer].compact.each(&:close)
   end
 
   def test_handle_signal_unknown_logs_and_does_not_raise
@@ -745,16 +769,22 @@ class CLITest < Wurk::Test::UnitCase
   # dispatches to boot_rails_application. We stub that tail because actually
   # booting Rails (require 'rails' + config/environment.rb) mutates global
   # process state irreversibly and is exercised in the engine suite instead.
+  # Both shapes of a Rails `-r`: the app directory and its environment file.
   def test_boot_application_dispatches_to_rails_for_directory
     Dir.mktmpdir do |dir|
-      @cli.config[:require] = dir
+      FileUtils.mkdir_p(File.join(dir, 'config'))
+      File.write(File.join(dir, 'config/application.rb'), "class App < Rails::Application\nend\n")
+      environment_file = File.join(dir, 'config/environment.rb')
       @cli.instance_variable_set(:@environment, 'test')
       dispatched = []
-      @cli.define_singleton_method(:boot_rails_application) { |path| dispatched << path }
+      @cli.define_singleton_method(:boot_rails_application) { |file| dispatched << file }
 
-      @cli.send(:boot_application)
+      [dir, environment_file].each do |target|
+        @cli.config[:require] = target
+        @cli.send(:boot_application)
+      end
 
-      assert_equal [dir], dispatched
+      assert_equal [environment_file, environment_file], dispatched
     end
   end
 
@@ -923,6 +953,29 @@ class CLITest < Wurk::Test::UnitCase
     assert_equal %i[preload_bundler_groups boot_application eager_load_application supervise shutdown], order
   end
 
+  # `wurk` used to log that it was up, then die on this with a trace.
+  def test_run_rejects_a_bad_health_port_before_it_says_anything
+    stub_swarm_preamble
+    log = StringIO.new
+    @cli.config.logger = Logger.new(log)
+    error = with_env('WURK_HEALTH_PORT' => 'nope') do
+      assert_raises(Wurk::CLI::StartupError) { @cli.run(boot_app: false, warmup: false) }
+    end
+
+    assert_equal 'WURK_HEALTH_PORT must be a port number (got "nope")', error.message
+    assert_empty log.string
+  end
+
+  def test_run_ignores_the_health_port_when_the_app_configured_its_own
+    stub_swarm_preamble
+    @cli.config.health_check(port: 0)
+    launched = false
+    @cli.define_singleton_method(:launch) { |_pipe| launched = true }
+    with_env('WURK_HEALTH_PORT' => 'nope') { @cli.run(boot_app: false, warmup: false) }
+
+    assert launched
+  end
+
   # A11 — a fork failure partway through `boot` leaves live children with no
   # supervisor unless the CLI drains them on the way out.
   # Only the children read it, so a typo otherwise crash-loops the whole fleet
@@ -933,7 +986,7 @@ class CLITest < Wurk::Test::UnitCase
     ENV['WURK_HEALTH_PORT'] = 'nope'
 
     with_stub_swarm(fake_swarm) do
-      assert_raises(ArgumentError) { @cli.run_swarm(boot_app: false) }
+      assert_raises(Wurk::CLI::StartupError) { @cli.run_swarm(boot_app: false) }
     end
   ensure
     ENV.delete('WURK_HEALTH_PORT')
@@ -955,10 +1008,10 @@ class CLITest < Wurk::Test::UnitCase
   def test_load_rails_framework_requires_the_app_before_the_group_preload
     Dir.mktmpdir do |root|
       FileUtils.mkdir_p(File.join(root, 'config'))
-      File.write(File.join(root, 'config/application.rb'), '')
+      File.write(File.join(root, 'config/application.rb'), "class App < Rails::Application\nend\n")
       required = []
       @cli.define_singleton_method(:require) { |path| required << path }
-      @cli.define_singleton_method(:define_active_job_adapter) { required << :adapter }
+      @cli.define_singleton_method(:prepare_rails) { required << :rails }
       [root, File.join(root, 'config/environment.rb')].each do |target|
         required.clear
         @cli.config[:require] = target
@@ -966,8 +1019,27 @@ class CLITest < Wurk::Test::UnitCase
 
         resolved = required.map { |r| r.is_a?(String) && r.start_with?('/') ? File.realpath(r) : r }
 
-        assert_equal ['rails', :adapter, File.join(File.realpath(root), 'config/application.rb')], resolved
+        assert_equal [:rails, File.join(File.realpath(root), 'config/application.rb')], resolved
       end
+    end
+  end
+
+  def test_an_environment_file_is_rails_only_when_its_application_rb_says_so
+    rails = ["class App < Rails::Application\n", "  class App < ::Rails::Application\n",
+             "App = Class.new(Rails::Application) do\n", "# \xE9\nclass App<Rails::Application\n"]
+    other = ['', "# class App < Rails::Application\n", "class App < Grape::API # Rails::Application\n",
+             "class App < Rails::ApplicationThing\n"]
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, 'config'))
+      taken_for_rails = (rails + other).select do |source|
+        File.binwrite(File.join(root, 'config/application.rb'), source)
+
+        assert_equal root, @cli.send(:rails_app_root, root), 'a directory is always a Rails app'
+        assert_nil @cli.send(:rails_app_root, File.join(root, 'script/environment.rb'))
+        @cli.send(:rails_app_root, File.join(root, 'config/environment.rb')) == root
+      end
+
+      assert_equal rails, taken_for_rails
     end
   end
 
@@ -1125,7 +1197,8 @@ class CLITest < Wurk::Test::UnitCase
   def test_help_lists_the_public_commands_and_ends_with_the_docs_link
     out, = capture_io { assert_raises(SystemExit) { @cli.parse(['-h']) } }
 
-    %w[health preflight verify].each { |command| assert_match(/^\s+#{command}\s/, out) }
+    # `preflight` and `verify` are answered by the binary, before the CLI.
+    (Wurk::CLI::COMMANDS + %w[preflight verify]).each { |command| assert_match(/^\s+#{command}\s/, out) }
     assert_includes out, 'REDIS_URL'
     assert_includes out, 'github.com/developerz-ai/wurk'
   end

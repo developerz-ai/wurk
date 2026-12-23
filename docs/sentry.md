@@ -83,11 +83,28 @@ doubles a report.
 
 A failing job is reported on its **last** attempt, about 21 days after the first
 failure on the default 25-retry schedule. To also hear about it early, pass
-`report_after_attempts:` ([Hearing about it sooner](#hearing-about-it-sooner)):
+`report_after_attempts:` ([Hearing about it sooner](#hearing-about-it-sooner)). `1` reports
+the first failure:
 
 ```ruby
-Wurk::Sentry.install!(config, report_after_attempts: 3)
+Wurk::Sentry.install!(config, report_after_attempts: 1)
 ```
+
+### Upgrading to 1.25.0 from an earlier Wurk
+
+If you use `sentry-rails` and Active Job, a failing job goes quiet after this upgrade. Before
+1.25.0, `sentry-rails` reported every failed attempt of an Active Job class by itself, next to
+`Wurk::Sentry`. Since 1.25.0, `install!` adds Wurk's adapters to the list `sentry-rails` skips,
+so `Wurk::Sentry` is the only reporter for those jobs and its rule applies: one report, on the
+last attempt, about 21 days after the first failure with default retries.
+
+| `ActiveJob` failing on every attempt | 1.24.0 | 1.25.0 and later |
+|---|---|---|
+| `install!(config)` | an event per attempt, as `DailyJob` | one event, on the last attempt, as `Wurk/DailyJob` |
+| `install!(config, report_after_attempts: 1)` | an event per attempt, as `DailyJob` | the first attempt and the last, as `Wurk/DailyJob` |
+
+To keep hearing about a failure the day it starts, pass `report_after_attempts: 1`. An alert
+rule that matches the transaction name needs the `Wurk/` prefix.
 
 ---
 
@@ -175,8 +192,9 @@ after it first fails. To also hear about one early attempt:
 Wurk::Sentry.install!(config, report_after_attempts: 3)
 ```
 
-That reports the failure of attempt 3 (1 is the first run) as well as the terminal
-one, so a job produces at most two reports, not one per attempt.
+That reports the failure of attempt 3 as well as the terminal one, so a job produces at
+most two reports, not one per attempt. `1` is the first run: use it to hear about every
+failing job right away.
 
 ### Deaths that never raised
 

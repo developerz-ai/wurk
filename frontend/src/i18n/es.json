@@ -43,10 +43,6 @@
     "docs": "Documentación",
     "active": "Activo",
     "vs_last_hour": "vs. la última hora",
-    "stable_threshold": "Umbral estable",
-    "above_threshold": "Sobre el umbral",
-    "system_idle": "Sistema inactivo",
-    "processing": "Procesando",
     "performance_insight": "Análisis de rendimiento",
     "perf_subtitle": "Trabajos procesados frente a fallidos durante {range}",
     "no_history": "Aún no hay historial — el gráfico se completa a medida que se ejecutan los trabajos.",
@@ -54,7 +50,10 @@
     "range_24h_desc": "las últimas 24 horas",
     "range_7d_desc": "los últimos 7 días",
     "range_30d_desc": "los últimos 30 días",
-    "viewAll": "Ver todo"
+    "viewAll": "Ver todo",
+    "expired_hint": "Descartados al caducar",
+    "threads": "{busy} de {total} hilos",
+    "in_last_hour": "{n} en la última hora"
   },
   "table": {
     "class": "Clase",
@@ -66,7 +65,6 @@
     "failed_at": "Falló en",
     "scheduled_at": "Programado en",
     "enqueued_at": "Encolado en",
-    "message": "Mensaje",
     "count": "Recuento",
     "status": "Estado",
     "total": "Total",
@@ -90,7 +88,9 @@
     "elapsed": "Transcurrido",
     "schedule": "Programación",
     "select_all": "Seleccionar todo",
-    "select_row": "Seleccionar trabajo"
+    "select_row": "Seleccionar trabajo",
+    "actions": "Acciones",
+    "trend": "Tendencia"
   },
   "summaries": {
     "queues": "Colas activas con su profundidad y latencia — haz clic en una cola para inspeccionar sus trabajos.",
@@ -160,7 +160,9 @@
     "error": "Error",
     "backtrace": "Backtrace",
     "backtrace_loading": "Cargando backtrace…",
-    "backtrace_unavailable": "Backtrace no disponible: el trabajo ya no está en este conjunto."
+    "backtrace_unavailable": "Backtrace no disponible: el trabajo ya no está en este conjunto.",
+    "first_failed": "Primer fallo",
+    "last_retry": "Último reintento"
   },
   "search": {
     "emptyTitle": "Buscar un trabajo",
@@ -214,7 +216,13 @@
     "matching": "{n} coinciden con el filtro",
     "matching_suffix": "coincidentes",
     "scope_matching": "los {n} trabajo(s) que coinciden con el filtro, en todas las páginas",
-    "sweeping": "{n} procesados…"
+    "sweeping": "{n} procesados…",
+    "confirm_quiet_all": "¿Silenciar todos los procesos? Dejarán de tomar trabajos y solo un reinicio hará que vuelvan a tomarlos.",
+    "scope_group": "los {n} trabajo(s) de este grupo de errores",
+    "spread": "Repartir reintentos",
+    "spread_now": "Todos a la vez",
+    "spread_over": "En {time}",
+    "confirm_spread": "¿Reintentar {scope}, repartidos en los próximos {time}? Los que ya vencen antes conservan su hora."
   },
   "readonly": {
     "banner": "Modo de solo lectura"
@@ -229,7 +237,9 @@
     "partial": "{count} aplicados, {failed} fallidos. La lista se ha actualizado.",
     "crossOrigin": "Rechazada como petición de origen cruzado. Abre el panel con el mismo esquema, host y puerto que ve el servidor (revisa las cabeceras Host y X-Forwarded-* de tu proxy).",
     "swept": "{n} trabajo(s) coincidente(s) procesado(s).",
-    "swept_partial": "{n} trabajo(s) coincidente(s) procesado(s); quedan más. Vuelve a ejecutarlo para continuar."
+    "swept_partial": "{n} trabajo(s) coincidente(s) procesado(s); quedan más. Vuelve a ejecutarlo para continuar.",
+    "spread": "{n} trabajo(s) reprogramado(s) en los próximos {time}.",
+    "refused": "{n} rechazados: {reason}"
   },
   "common": {
     "loading": "Cargando…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "Filtrar por clase, JID o argumentos…",
     "matching": "{n} coincidencias",
     "close": "Cerrar",
-    "filter_placeholder_errors": "Filtrar por clase, JID, error o argumentos…"
+    "filter_placeholder_errors": "Filtrar por clase, JID, error o argumentos…",
+    "scanned": "Buscado en las entradas {from}–{to} de {total}.",
+    "scan_next": "Seguir buscando",
+    "scan_restart": "Volver al principio",
+    "none_scanned": "Sin coincidencias en las entradas buscadas hasta ahora."
   },
   "limiters": {
     "exhausted": "agotado",
@@ -257,7 +271,11 @@
     "job_count": "{n} trabajos",
     "latency_label": "latencia",
     "oldest_first": "Más antiguos primero",
-    "newest_first": "Más recientes primero"
+    "newest_first": "Más recientes primero",
+    "growing": "+{n}/min",
+    "draining": "−{n}/min · vacía en {time}",
+    "steady": "Estable",
+    "trend_hint": "Cambio de tamaño en los últimos {n} minutos"
   },
   "batches": {
     "children": "Hijos",
@@ -301,14 +319,11 @@
     "total_processed": "Total procesados",
     "across_all_queues": "en todas las colas",
     "failed_jobs": "Trabajos fallidos",
-    "total_failures": "fallos totales",
-    "avg_latency": "Latencia media",
-    "head_of_line": "cabeza de línea",
+    "worst_latency": "Mayor espera en cola",
     "active_workers": "Workers activos",
-    "stable": "Estable",
     "no_workers": "Sin workers",
     "throughput_failures": "Rendimiento y fallos",
-    "throughput_sub": "Trabajos procesados por intervalo durante {range}",
+    "throughput_sub": "Trabajos procesados y fallidos durante {range}",
     "no_queue_history": "Aún no hay historial de colas.",
     "queue_depth": "Profundidad de cola",
     "peak": "pico {n}",
@@ -317,7 +332,13 @@
     "pct_total": "% del total",
     "queue_latency_seconds": "Latencia de cola (segundos)",
     "historical_snapshots": "Instantáneas históricas",
-    "view_job_detail": "Ver detalle de la clase de trabajo"
+    "view_job_detail": "Ver detalle de la clase de trabajo",
+    "failed_hint": "cuenta cada intento fallido",
+    "queues_empty": "Las colas activas están vacías",
+    "per_1m": "Trabajos por minuto",
+    "per_5m": "Trabajos cada 5 minutos",
+    "per_10m": "Trabajos cada 10 minutos",
+    "per_1h": "Trabajos por hora"
   },
   "timezone": {
     "title": "Zona horaria",
@@ -342,5 +363,20 @@
     "foreign": "Hay procesos que no son Wurk activos en este Redis: {names}.",
     "mixed": "Los procesos ejecutan versiones distintas de Wurk: {versions}.",
     "embedded": "{n} proceso(s) se ejecutan integrados en un servidor web."
+  },
+  "groups": {
+    "view": "Vista",
+    "jobs": "Trabajos",
+    "errors": "Por error",
+    "job_classes": "Clases de trabajo",
+    "first_seen": "Visto por primera vez",
+    "last_seen": "Visto por última vez",
+    "show_jobs": "Ver trabajos",
+    "no_error": "Sin error registrado",
+    "partial": "Los recuentos cubren {n} de {total} entradas por ahora.",
+    "continue": "Seguir contando",
+    "folded": "Demasiados errores distintos para mostrarlos: faltan {n} trabajo(s).",
+    "one": "Un grupo de errores",
+    "show_all": "Ver todos los trabajos"
   }
 }

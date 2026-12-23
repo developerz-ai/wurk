@@ -5,6 +5,7 @@ require 'securerandom'
 require_relative 'lua'
 require_relative 'batch/buffer'
 require_relative 'batch/callbacks'
+require_relative 'batch/repush'
 require_relative 'batch/callback_recovery'
 
 module Wurk
@@ -147,6 +148,22 @@ module Wurk
       end
     end
 
+    # For a job that is gone although nothing it did ended it: client middleware
+    # halted the push that would have put it back on its queue (a retry, a
+    # scheduled job, a limiter reschedule). It leaves its batch as `#remove_jobs`
+    # takes one out, or the batch would wait for it until it expires. So does a hold
+    # an earlier run of it was killed with. A no-op for a job without a batch.
+    #
+    # Re-driven like an ack, and raises when that did not help: safe to call again,
+    # and has to be, or the callbacks this release owes never fire.
+    def self.release_dropped(job, outage_budget: 0)
+      bid, jid = job.values_at('bid', 'jid')
+      return if bid.nil? || jid.nil?
+
+      Callbacks.retrying(outage_budget: outage_budget) { new(bid).remove_jobs(jid, "hold:#{jid}") }
+      nil
+    end
+
     # Two-axis trim of a batch index ZSET (`batches`, `dead-batches`), in the
     # shape of the morgue trim (`DeadSet#trim`): `ZREMRANGEBYSCORE` evicts
     # entries older than `timeout`, `ZREMRANGEBYRANK 0 -max` caps the member
@@ -253,7 +270,9 @@ module Wurk
     # Remove jobs from the batch. Decrements pending/total by exactly the
     # count of jids actually removed (idempotent for repeated calls), in one
     # atomic script. Removing the last live jid drains the batch like an ack
-    # would, so the callbacks fire here rather than never.
+    # would, so the callbacks fire here rather than never. The gate is asked even
+    # when nothing was left to remove: an earlier call may have failed between the
+    # two, and what already fired is not fired again.
     def remove_jobs(*jids)
       return 0 if jids.empty?
 
@@ -263,7 +282,7 @@ module Wurk
           keys: ["b-#{@bid}", "b-#{@bid}-jids", "b-#{@bid}-failed", "b-#{@bid}-pkids"], argv: jids
         )
       end.map(&:to_i)
-      Callbacks.maybe_fire(@bid, pending: pending, live: live, kids: kids) if removed.positive?
+      Callbacks.maybe_fire(@bid, pending: pending, live: live, kids: kids)
       removed
     end
 

@@ -18,6 +18,8 @@ module Wurk
 
       CLAIM_LOOKUP_BATCH = 100
 
+      class InvalidEntry < Wurk::Error; end
+
       def initialize(config)
         @config = config
         @timer = TimerLoop.new(SidekiqCron.configuration.cron_poll_interval.to_i)
@@ -25,6 +27,7 @@ module Wurk
         @wake_mutex = ::Mutex.new
         @recheck_leader = false
         @missed_slots = {}
+        @invalid_reported = {}
         @observation_mutex = ::Mutex.new
       end
 
@@ -71,11 +74,12 @@ module Wurk
       # entry, so one that raises on every poll cannot starve the rest.
       def enqueue(now = ::Time.now.utc)
         jobs = Job.all('*')
-        prune_missed(jobs)
+        prune_observations(jobs)
         valid_jobs = []
         jobs.each do |job|
-          next unless job.valid?
+          next report_invalid(job) unless job.valid?
 
+          @invalid_reported.delete([job.namespace, job.name])
           valid_jobs << job
           job.test_and_enqueue_for_time!(now)
         rescue StandardError => e
@@ -87,9 +91,24 @@ module Wurk
 
       private
 
-      def prune_missed(jobs)
+      def prune_observations(jobs)
         keys = jobs.to_h { |job| [[job.namespace, job.name], true] }
+        @invalid_reported.keep_if { |key, _| keys.key?(key) }
         @observation_mutex.synchronize { @missed_slots.keep_if { |key, _| keys.key?(key) } }
+      end
+
+      # An enabled entry the gem may run and this cannot, most often a `cron` only
+      # fugit reads. Said once per process for each problem, not on every poll.
+      def report_invalid(job)
+        key = [job.namespace, job.name]
+        problem = job.errors.join('; ')
+        return if job.disabled? || @invalid_reported[key] == problem
+
+        @invalid_reported[key] = problem
+        namespace, name = key
+        message = "[sidekiq-cron] entry=#{name.inspect} namespace=#{namespace.inspect} will not run: #{problem}"
+        logger.warn(message)
+        handle_exception(InvalidEntry.new(message), { context: 'sidekiq-cron-poller', name:, namespace: })
       end
 
       def observe_missed(jobs, now)

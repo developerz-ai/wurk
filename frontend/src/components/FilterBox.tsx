@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createSignal, untrack } from 'solid-js';
 import { t } from '../i18n';
 
 interface FilterBoxProps {
@@ -8,6 +8,8 @@ interface FilterBoxProps {
 }
 
 const DEBOUNCE_MS = 250;
+// The server refuses a longer one (Wurk::Api::Pagination::MAX_SUBSTR).
+const MAX_LENGTH = 500;
 
 // Debounced text filter wired to the backend `?substr=` param shared by every
 // job-set listing endpoint (Wurk::Api::Pagination#match?). Local `input` state
@@ -15,10 +17,11 @@ const DEBOUNCE_MS = 250;
 // only fires after the user pauses, so a fast typer doesn't fire one request
 // per keystroke.
 export function FilterBox(props: FilterBoxProps) {
-  const [input, setInput] = createSignal(props.value);
+  const initial = untrack(() => props.value);
+  const [input, setInput] = createSignal(initial);
   // The last value this box and its owner agreed on: what it emitted, or what
   // the owner last pushed in.
-  let settled = props.value;
+  let settled = initial;
 
   // Adopt a value changed from outside (browser Back on `?tag=`, a cleared
   // filter). The debounced emit below echoes back as props.value === settled
@@ -43,15 +46,15 @@ export function FilterBox(props: FilterBoxProps) {
   });
 
   return (
-    <div class="filter-box" style={{ 'margin-bottom': '1rem', display: 'flex' }}>
+    <div class="filter-box">
       <input
         class="input"
         type="search"
+        maxlength={MAX_LENGTH}
         value={input()}
         onInput={(e) => setInput(e.currentTarget.value)}
         placeholder={props.placeholder ?? t('common.filter_placeholder')}
         aria-label={props.placeholder ?? t('common.filter_placeholder')}
-        style={{ flex: 1, 'max-width': '360px' }}
       />
     </div>
   );

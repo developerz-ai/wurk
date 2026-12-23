@@ -130,7 +130,7 @@ function Field(props: { label: string; children: JSX.Element }) {
 function FlowGraph(props: { nodes: FlowNodeData[] }) {
   const graph = () => layoutFlow(props.nodes);
   return (
-    <div class="table-wrapper" style={{ 'overflow-x': 'auto', padding: '0.5rem' }}>
+    <div class="table-wrapper" role="region" aria-label={t('flows.graph')} tabindex="0" style={{ 'overflow-x': 'auto', padding: '0.5rem' }}>
       <svg
         width={graph().width}
         height={graph().height}
@@ -188,7 +188,7 @@ function FlowGraph(props: { nodes: FlowNodeData[] }) {
 
 function NodeTable(props: { nodes: FlowNodeData[] }) {
   return (
-    <div class="table-wrapper">
+    <div class="table-wrapper" role="region" aria-label={t('flows.nodes')} tabindex="0">
       <table>
         <thead>
           <tr>

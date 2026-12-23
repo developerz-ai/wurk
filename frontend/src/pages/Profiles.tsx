@@ -3,6 +3,7 @@ import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { SkeletonTable } from '../components/Skeleton';
 import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
+import { ActionsTh } from '../components/ActionsTh';
 import { absoluteTime, formatNumber, hoverTime } from '../utils';
 import { timeZone } from '../tz';
 import { basePath } from '../basePath';
@@ -76,7 +77,7 @@ export default function Profiles() {
                         <th>{t('busy.started')}</th>
                         <th>{t('table.elapsed')}</th>
                         <th>{t('table.size')}</th>
-                        <th />
+                        <ActionsTh />
                       </tr>
                     </thead>
                     <tbody>

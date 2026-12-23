@@ -144,7 +144,7 @@ module Wurk
 
       def abandon_enqueue(token)
         UniqueJobs.redis do |conn|
-          Script.call(:unique_jobs_abandon_enqueue, conn, keys: key.to_a, argv: [job_id, token]) == 1
+          Script.call(:unique_jobs_abandon_enqueue, conn, keys: key.to_a, argv: [job_id, token, config.limit.to_i]) == 1
         end
       end
 

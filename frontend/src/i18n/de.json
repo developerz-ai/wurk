@@ -43,10 +43,6 @@
     "docs": "Dokumentation",
     "active": "Aktiv",
     "vs_last_hour": "vs. letzte Stunde",
-    "stable_threshold": "Stabiler Schwellenwert",
-    "above_threshold": "Über Schwellenwert",
-    "system_idle": "System inaktiv",
-    "processing": "Verarbeitung",
     "performance_insight": "Leistungsanalyse",
     "perf_subtitle": "Verarbeitete vs. fehlgeschlagene Jobs über {range}",
     "no_history": "Noch kein Verlauf — das Diagramm füllt sich, sobald Jobs laufen.",
@@ -54,7 +50,10 @@
     "range_24h_desc": "die letzten 24 Stunden",
     "range_7d_desc": "die letzten 7 Tage",
     "range_30d_desc": "die letzten 30 Tage",
-    "viewAll": "Alle anzeigen"
+    "viewAll": "Alle anzeigen",
+    "expired_hint": "Nach Ablauf verworfen",
+    "threads": "{busy} von {total} Threads",
+    "in_last_hour": "{n} in der letzten Stunde"
   },
   "table": {
     "class": "Klasse",
@@ -66,7 +65,6 @@
     "failed_at": "Fehlgeschlagen um",
     "scheduled_at": "Geplant um",
     "enqueued_at": "Eingereiht um",
-    "message": "Nachricht",
     "count": "Anzahl",
     "status": "Status",
     "total": "Gesamt",
@@ -90,7 +88,9 @@
     "elapsed": "Verstrichen",
     "schedule": "Zeitplan",
     "select_all": "Alle auswählen",
-    "select_row": "Job auswählen"
+    "select_row": "Job auswählen",
+    "actions": "Aktionen",
+    "trend": "Trend"
   },
   "summaries": {
     "queues": "Aktive Warteschlangen mit Tiefe und Latenz — klicke auf eine Warteschlange, um ihre Jobs zu prüfen.",
@@ -160,7 +160,9 @@
     "error": "Fehler",
     "backtrace": "Backtrace",
     "backtrace_loading": "Backtrace wird geladen…",
-    "backtrace_unavailable": "Backtrace nicht verfügbar: Der Job ist nicht mehr in dieser Liste."
+    "backtrace_unavailable": "Backtrace nicht verfügbar: Der Job ist nicht mehr in dieser Liste.",
+    "first_failed": "Erster Fehler",
+    "last_retry": "Letzte Wiederholung"
   },
   "search": {
     "emptyTitle": "Nach einem Job suchen",
@@ -214,7 +216,13 @@
     "matching": "{n} passen zum Filter",
     "matching_suffix": "Treffer",
     "scope_matching": "die {n} zum Filter passenden Job(s) auf allen Seiten",
-    "sweeping": "{n} erledigt…"
+    "sweeping": "{n} erledigt…",
+    "confirm_quiet_all": "Alle Prozesse ruhig stellen? Sie holen keine Jobs mehr ab, bis sie neu gestartet werden.",
+    "scope_group": "die {n} Job(s) dieser Fehlergruppe",
+    "spread": "Wiederholungen verteilen",
+    "spread_now": "Alle sofort",
+    "spread_over": "Über {time}",
+    "confirm_spread": "{scope} wiederholen, gleichmäßig über die nächsten {time} verteilt? Früher fällige Jobs behalten ihre Zeit."
   },
   "readonly": {
     "banner": "Nur-Lese-Modus"
@@ -229,7 +237,9 @@
     "partial": "{count} angewendet, {failed} fehlgeschlagen. Die Liste wurde aktualisiert.",
     "crossOrigin": "Als Cross-Origin-Anfrage abgelehnt. Öffne das Dashboard mit demselben Schema, Host und Port, den der Server sieht (prüfe die Host- und X-Forwarded-*-Header deines Proxys).",
     "swept": "{n} passende(r) Job(s) erledigt.",
-    "swept_partial": "{n} passende(r) Job(s) erledigt; es sind noch weitere übrig. Erneut ausführen, um fortzufahren."
+    "swept_partial": "{n} passende(r) Job(s) erledigt; es sind noch weitere übrig. Erneut ausführen, um fortzufahren.",
+    "spread": "{n} Job(s) über die nächsten {time} neu geplant.",
+    "refused": "{n} abgelehnt: {reason}"
   },
   "common": {
     "loading": "Lädt…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "Nach Klasse, JID oder Argumenten filtern…",
     "matching": "{n} Treffer",
     "close": "Schließen",
-    "filter_placeholder_errors": "Nach Klasse, JID, Fehler oder Argumenten filtern…"
+    "filter_placeholder_errors": "Nach Klasse, JID, Fehler oder Argumenten filtern…",
+    "scanned": "Einträge {from}–{to} von {total} durchsucht.",
+    "scan_next": "Weitersuchen",
+    "scan_restart": "Zurück zum Anfang",
+    "none_scanned": "Bisher kein Treffer in den durchsuchten Einträgen."
   },
   "limiters": {
     "exhausted": "erschöpft",
@@ -257,7 +271,11 @@
     "job_count": "{n} Jobs",
     "latency_label": "Latenz",
     "oldest_first": "Älteste zuerst",
-    "newest_first": "Neueste zuerst"
+    "newest_first": "Neueste zuerst",
+    "growing": "+{n}/Min.",
+    "draining": "−{n}/Min. · leer in {time}",
+    "steady": "Stabil",
+    "trend_hint": "Größenänderung der letzten {n} Minuten"
   },
   "batches": {
     "children": "Kinder",
@@ -301,14 +319,11 @@
     "total_processed": "Gesamt verarbeitet",
     "across_all_queues": "über alle Warteschlangen",
     "failed_jobs": "Fehlgeschlagene Jobs",
-    "total_failures": "Fehlschläge gesamt",
-    "avg_latency": "Durchschn. Latenz",
-    "head_of_line": "Head-of-Line",
+    "worst_latency": "Längste Wartezeit",
     "active_workers": "Aktive Worker",
-    "stable": "Stabil",
     "no_workers": "Keine Worker",
     "throughput_failures": "Durchsatz & Fehlschläge",
-    "throughput_sub": "Verarbeitete Jobs pro Intervall über {range}",
+    "throughput_sub": "Verarbeitete und fehlgeschlagene Jobs über {range}",
     "no_queue_history": "Noch kein Warteschlangenverlauf.",
     "queue_depth": "Warteschlangentiefe",
     "peak": "Spitze {n}",
@@ -317,7 +332,13 @@
     "pct_total": "% Gesamt",
     "queue_latency_seconds": "Warteschlangen-Latenz (Sekunden)",
     "historical_snapshots": "Historische Snapshots",
-    "view_job_detail": "Job-Klassendetail anzeigen"
+    "view_job_detail": "Job-Klassendetail anzeigen",
+    "failed_hint": "jeder Fehlversuch zählt",
+    "queues_empty": "Aktive Warteschlangen sind leer",
+    "per_1m": "Jobs pro Minute",
+    "per_5m": "Jobs pro 5 Minuten",
+    "per_10m": "Jobs pro 10 Minuten",
+    "per_1h": "Jobs pro Stunde"
   },
   "timezone": {
     "title": "Zeitzone",
@@ -342,5 +363,20 @@
     "foreign": "Nicht-Wurk-Prozesse laufen auf diesem Redis: {names}.",
     "mixed": "Prozesse laufen mit unterschiedlichen Wurk-Versionen: {versions}.",
     "embedded": "{n} Prozess(e) laufen eingebettet in einem Webserver."
+  },
+  "groups": {
+    "view": "Ansicht",
+    "jobs": "Jobs",
+    "errors": "Nach Fehler",
+    "job_classes": "Job-Klassen",
+    "first_seen": "Zuerst gesehen",
+    "last_seen": "Zuletzt gesehen",
+    "show_jobs": "Jobs anzeigen",
+    "no_error": "Kein Fehler erfasst",
+    "partial": "Die Zahlen umfassen bisher {n} von {total} Einträgen.",
+    "continue": "Weiterzählen",
+    "folded": "Zu viele verschiedene Fehler: {n} weitere Job(s) werden nicht angezeigt.",
+    "one": "Eine Fehlergruppe",
+    "show_all": "Alle Jobs anzeigen"
   }
 }

@@ -41,7 +41,7 @@ class CompatAliasesTest < Wurk::Test::UnitCase
   end
 
   def test_version
-    assert_equal '8.1.5', Sidekiq::VERSION
+    assert_equal '8.1.8', Sidekiq::VERSION
   end
 
   def test_major

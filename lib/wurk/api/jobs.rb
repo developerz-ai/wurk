@@ -98,6 +98,9 @@ module Wurk
         yield
       rescue Validation::Invalid => e
         problem(request, e)
+      rescue ::JSON::GeneratorError
+        # `1e400` parses as Infinity, which JSON has no way to write.
+        invalid_request(request, 'The job holds a number too large to store as JSON.')
       rescue ::ArgumentError => e
         invalid_request(request, e.message)
       end

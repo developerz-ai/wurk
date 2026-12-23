@@ -2,27 +2,59 @@ import { useQueryClient } from '@tanstack/solid-query';
 import { useMutation } from '../query';
 import { createSignal } from 'solid-js';
 import { basePath } from '../basePath';
-import { partialFailure, post } from '../http';
+import { partialFailure, post, type PartialFailure } from '../http';
 import { notifyError, pushToast } from '../toast';
 import { t } from '../i18n';
+import { formatMinutes, formatNumber } from '../utils';
 import { optimistic, statsPatch, type OptimisticContext, type Patch } from '../optimistic';
 
 // The three mutable sorted-set views. The string doubles as the API path
 // segment (`<mount>/api/<set>`) and the query key the pages cache under.
 export type JobSetName = 'retries' | 'scheduled' | 'dead';
 
-// One page of a filtered `<set>/all/:cmd?substr=` sweep (ApiController#sweep_matching).
+// One page of a sweep: `<set>/all/:cmd?substr=` or `<set>/groups/:group/:cmd`
+// (ApiController#sweep_matching).
 interface SweepResponse {
   ok: boolean;
   count: number;
   matched: number;
   done: boolean;
   cursor: number;
+  // `spread` only: the epoch its window ends at, to send back unchanged.
+  until?: number;
+}
+
+interface SweepResult {
+  applied: number;
+  refused: number;
+  // Why the first refused job was.
+  reason: string;
+  done: boolean;
+}
+
+export interface Sweep {
+  cmd: string;
+  substr?: string;
+  group?: string;
+  // `spread` only: how long to spread the retries over.
+  minutes?: number;
 }
 
 // A sweep stops after this many requests (up to 1,000 entries each) and says
 // so, rather than holding the page in a loop on a set that keeps growing.
 const SWEEP_MAX_REQUESTS = 100;
+
+// One request of a sweep. A 422 is an answer too: the jobs it lists were refused
+// and put back, the rest is done, and its cursor is past both.
+async function sweepStep(url: string): Promise<{ body: SweepResponse; failed: { error: string }[] }> {
+  try {
+    return { body: (await (await post(url)).json()) as SweepResponse, failed: [] };
+  } catch (err) {
+    const partial = partialFailure(err) as (PartialFailure & SweepResponse) | null;
+    if (typeof partial?.cursor !== 'number') throw err;
+    return { body: partial, failed: partial.failed };
+  }
+}
 
 // Re-targets the exact (score, jid) pair server-side. Mirrors
 // Wurk::SortedEntry#id ("<score>|<jid>"); the controller splits it back apart
@@ -138,38 +170,67 @@ export function useJobSetActions(set: JobSetName) {
     };
   });
 
-  // `cmd` over every entry the filter matches: each POST applies at most
-  // 1,000 matches within the server's scan budget and hands back a cursor, so
-  // the sweep follows it until the server reports the end of the set.
-  // `swept` is the running count for the action bar while it goes.
+  // `cmd` over every entry the filter or error group matches: each POST applies
+  // at most 1,000 matches within the server's scan budget and hands back a
+  // cursor, so the sweep follows it until the server reports the end of the
+  // set. `swept` is the running count for the action bar while it goes.
+  //
+  // A group and a spread have paths of their own rather than a parameter on
+  // `all/<cmd>`: a server that predates them ignores the parameter, and would
+  // apply `cmd` to the whole set at once. It refuses the unknown path.
   const [swept, setSwept] = createSignal<number | null>(null);
   const sweep = useMutation(() => ({
-    mutationFn: async ({ cmd, substr }: { cmd: string; substr: string }) => {
-      let applied = 0;
-      let cursor = 0;
+    mutationFn: async ({ cmd, substr, group, minutes }: Sweep) => {
+      const path = `${basePath()}/api/${set}/${group ? `groups/${encodeURIComponent(group)}` : 'all'}/${cmd}`;
+      const query = new URLSearchParams({ ...(substr ? { substr } : {}), ...(minutes ? { minutes: String(minutes) } : {}) });
+      const result: SweepResult = { applied: 0, refused: 0, reason: '', done: false };
+      query.set('cursor', '0');
       setSwept(0);
       for (let i = 0; i < SWEEP_MAX_REQUESTS; i += 1) {
-        const url = `${basePath()}/api/${set}/all/${cmd}?substr=${encodeURIComponent(substr)}&cursor=${cursor}`;
-        const body = (await (await post(url)).json()) as SweepResponse;
-        applied += body.count;
-        setSwept(applied);
-        if (body.done) return { applied, done: true };
-        cursor = body.cursor;
+        const { body, failed } = await sweepStep(`${path}?${query}`);
+        result.applied += body.count;
+        result.refused += failed.length;
+        result.reason ||= String(failed[0]?.error ?? '');
+        setSwept(result.applied);
+        if (body.done) return { ...result, done: true };
+        query.set('cursor', String(body.cursor));
+        // The end of a spread's window is fixed by its first request.
+        if (body.until !== undefined) query.set('until', String(body.until));
       }
-      return { applied, done: false };
+      return result;
     },
-    onSuccess: ({ applied, done }: { applied: number; done: boolean }) => {
-      pushToast(t(done ? 'toast.swept' : 'toast.swept_partial', { n: applied }), 'success');
+    onSuccess: ({ applied, refused, reason, done }: SweepResult, { minutes }: Sweep) => {
+      const n = formatNumber(applied);
+      const summary = !done
+        ? t('toast.swept_partial', { n })
+        : minutes
+          ? t('toast.spread', { n, time: formatMinutes(minutes) })
+          : t('toast.swept', { n });
+      if (refused === 0) pushToast(summary, 'success');
+      else pushToast(`${summary}\n${t('toast.refused', { n: formatNumber(refused), reason })}`, 'error');
       invalidate();
     },
     // Earlier pages may already have applied before a later one failed, so
     // the list is stale either way.
     onError: (err: unknown) => {
       onError(err);
+      if (swept()) pushToast(t('toast.swept_partial', { n: formatNumber(swept()!) }), 'error');
       invalidate();
     },
     onSettled: () => setSwept(null),
   }));
 
-  return { single, bulk, all, sweep, swept };
+  // What an "all" button does: the whole set in one request, or a sweep when a
+  // filter or a group narrows it, or when the retries are to be spread out.
+  const runAll = (cmd: string, narrow: { substr?: string; group?: string }, minutes: number, onDone: () => void) => {
+    // Done or failed: a sweep that failed has changed the set up to there.
+    if (cmd === 'retry' && minutes > 0) void sweep.mutate({ cmd: 'spread', ...narrow, minutes }, { onSettled: onDone });
+    else if (narrow.substr || narrow.group) void sweep.mutate({ cmd, ...narrow }, { onSettled: onDone });
+    else {
+      void all.mutate(cmd);
+      onDone();
+    }
+  };
+
+  return { single, bulk, all, sweep, swept, runAll };
 }

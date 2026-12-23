@@ -532,8 +532,8 @@ components:
       name: name
       in: path
       required: true
-      description: Percent-encode `/` and other reserved characters; the router unescapes per segment.
-      schema: { type: string, maxLength: 255 }
+      description: Percent-encode spaces, `/` and other reserved characters; the router unescapes per segment.
+      schema: { type: string }
     Identity:
       name: identity
       in: path
@@ -626,6 +626,11 @@ components:
     Token:
       type: string
       pattern: '^[A-Za-z0-9_-]{1,255}$'
+    ClassName:
+      type: string
+      maxLength: 255
+      description: A Ruby class name, such as `Billing::Charge`.
+      pattern: '^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$'
     Problem:
       type: object
       required: [type, title, status]
@@ -670,17 +675,18 @@ components:
           properties:
             limit: { type: integer }
             interval_seconds: { type: number }
-    JobRequest:
+    JobOptions:
       type: object
-      description: The Sidekiq job hash (docs/job-format.md). Unknown top-level keys are refused.
-      required: [class]
+      description: |
+        The optional job keys `POST /jobs` and `POST /jobs/bulk` share. Durations are
+        in seconds. An unknown top-level key is refused.
+
+        The types are the ones Wurk's workers act on. Most are not checked here: a value of
+        another type is stored as it came, as it is from Ruby, and the worker decides what
+        it means.
       properties:
-        class: { type: string }
-        args: { type: array }
-        queue: { type: string, default: default }
-        at: { type: number, description: Epoch seconds to run at. }
+        queue: { type: string, minLength: 1, default: default }
         retry: { type: [boolean, integer] }
-        jid: { $ref: '#/components/schemas/Token' }
         backtrace: { type: [boolean, integer] }
         tags: { type: array, items: { type: string } }
         dead: { type: boolean }
@@ -688,26 +694,59 @@ components:
         retry_queue: { type: string }
         expires_in: { type: number }
         track: { type: boolean }
-        timeout: { type: number }
-        deadline: { type: number }
+        timeout: { type: number, exclusiveMinimum: 0 }
+        deadline: { type: number, exclusiveMinimum: 0 }
         encrypt: { type: boolean }
-        unique_for: { type: number }
-        unique_until: { type: string }
-        collapse: { type: string }
-        log_level: { type: string }
+        unique_for:
+          type: [number, boolean]
+          description: |
+            Seconds the lock is held; `false` turns uniqueness off for this push. With unique
+            jobs on, a number below 1 is refused.
+        unique_until: { type: string, description: '`success` (the default) or `start`.' }
+        log_level: { type: string, description: 'Such as `debug`, `info`, `warn` or `error`.' }
         locale: { type: string }
         wrapped: { type: string }
-    BulkRequest:
+    JobRequest:
+      description: The Sidekiq job hash (docs/job-format.md).
       allOf:
-        - { $ref: '#/components/schemas/JobRequest' }
+        - { $ref: '#/components/schemas/JobOptions' }
         - type: object
-          required: [args]
+          required: [class, args]
           properties:
+            class: { $ref: '#/components/schemas/ClassName' }
+            args: { type: array, items: {} }
+            jid: { $ref: '#/components/schemas/Token' }
+            at: { type: number, description: Epoch seconds to run at. }
+            collapse:
+              type: object
+              description: |
+                A burst policy (docs/unique-jobs.md), as `{policy: debounce, wait: 5}` or
+                `{policy: throttle, slot: 60}`. Refused next to `unique_for`.
+              required: [policy]
+              properties:
+                policy: { type: string, enum: [debounce, throttle] }
+                wait: { type: number, description: Debounce. Seconds of quiet before the job runs. }
+                max_wait: { type: number, description: Debounce. Longest a burst may hold the job back. }
+                slot: { type: integer, description: Throttle. Length of one slot in seconds. }
+    BulkRequest:
+      description: The `push_bulk` shape, one job per entry of `args`.
+      allOf:
+        - { $ref: '#/components/schemas/JobOptions' }
+        - type: object
+          required: [class, args]
+          properties:
+            class: { $ref: '#/components/schemas/ClassName' }
             args:
               type: array
-              items: { type: array }
-            batch_size: { type: integer }
-            spread_interval: { type: number }
+              items: { type: array, items: {} }
+            jid: { $ref: '#/components/schemas/Token' }
+            at:
+              description: Epoch seconds to run at. One time for every job, or one per entry of `args`.
+              oneOf:
+                - { type: number }
+                - { type: array, items: { type: number } }
+            batch_size: { type: integer, minimum: 1, description: Jobs written to Redis per round trip. }
+            spread_interval: { type: number, exclusiveMinimum: 0, description: Seconds to spread the jobs over. }
     Jid:
       type: object
       required: [jid]
@@ -775,7 +814,7 @@ components:
       properties:
         jid: { type: string }
         class: { type: string }
-        args: { type: array }
+        args: { type: array, items: {} }
         queue: { type: string }
         enqueued_at: { type: [number, 'null'] }
         created_at: { type: [number, 'null'] }
@@ -784,7 +823,7 @@ components:
         - { $ref: '#/components/schemas/JobRecord' }
         - type: object
           properties:
-            at: { type: number, description: The member's score; pass it back as `?score=`. }
+            at: { type: number, description: The member score. Pass it back in the score parameter. }
             retry_count: { type: [integer, 'null'] }
             error_class: { type: [string, 'null'] }
             error_message: { type: [string, 'null'] }
@@ -818,11 +857,18 @@ components:
         total: { type: integer }
         pending: { type: integer }
         failures: { type: integer }
+        created_at: { type: [number, 'null'] }
+        complete_at: { type: [number, 'null'] }
+        success_at: { type: [number, 'null'] }
+        death_at: { type: [number, 'null'] }
         complete: { type: boolean }
+        invalidated: { type: boolean }
+        description: { type: [string, 'null'] }
+        parent_bid: { type: [string, 'null'] }
+        tags: { type: array, items: { type: string } }
         failed_jids: { type: array, items: { type: string } }
         dead_jids: { type: array, items: { type: string } }
         child_count: { type: integer }
-      additionalProperties: true
     Flow:
       type: object
       properties:
@@ -887,7 +933,7 @@ components:
         queue: { type: string }
         jid: { type: string }
         class: { type: string }
-        args: { type: array }
+        args: { type: array, items: {} }
         run_at: { type: number }
         elapsed_seconds: { type: number }
     Cluster:
@@ -949,7 +995,7 @@ components:
         schedule: { type: string }
         class: { type: string }
         queue: { type: string }
-        args: { type: array }
+        args: { type: array, items: {} }
         tz: { type: [string, 'null'] }
         paused: { type: boolean }
         last_fired_at: { type: [number, 'null'] }

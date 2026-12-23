@@ -385,10 +385,10 @@ a reverse-proxy rule in front of `/wurk-assets` — don't rely on the engine.
 
 ## The standalone `Sidekiq::Web` mount
 
-`mount Sidekiq::Web => "/sidekiq"`, `run Sidekiq::Web` and `Sidekiq::Web.call(env)`
-reach a smaller Rack app than the engine: it serves registered third-party
-extension routes (sidekiq-cron's `/cron`, …) at their own paths and 404s
-everything else — the full dashboard is the engine mount.
+`mount Sidekiq::Web => "/sidekiq"` in a Rails app and `run Sidekiq::Web` outside Rails
+serve the same dashboard as the engine mount, plus registered third-party extension
+routes (sidekiq-cron's `/cron`, …) at their own paths
+([details](dashboard.md#mount-sidekiqweb)). The machine API (`/v1`) is not served here.
 
 It is gated exactly like the engine. Sidekiq Enterprise puts `authorization`
 and read-only in front of `mount Sidekiq::Web`, and Wurk ships Enterprise, so an

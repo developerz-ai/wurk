@@ -5,8 +5,8 @@
 # "wurk and ultimate should be full ai maintained"). For everyone, org members and collaborators
 # included, and for the dependency bots, the agent handles issues, pull requests and updates end to
 # end: it triages, answers or stays silent, reviews, declines with a reason, merges on green, and
-# closes what has stalled on its reporter or author. `escalate` names only `breaking_change`, so a human
-# is asked for a breaking change (owner, 2026-11-02) and for the platform's hardcoded categories
+# closes what has stalled on its reporter or author. `escalate.ask_before_acting` is empty (owner
+# ruling 2026-12-05), so a human is asked only for the platform's hardcoded categories
 # (security, license, CLA). Each week the `release-due` checkup judges whether a release is needed and files the bump when so, and release.yml publishes;
 # `release.manager` stays `none`.
 #

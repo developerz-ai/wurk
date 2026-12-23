@@ -174,9 +174,10 @@ module Wurk
         raise ArgumentError, "Job arguments to #{name || self} must have string keys" if symbol_keyed?(item)
 
         # `pool` is a transient enqueue-time attribute: a per-call `set(pool:)`
-        # overrides the class-level option, then it's deleted so it never reaches
-        # the wire (normalize_item strips any class-level pool re-merged below).
-        pool = item.delete('pool') || get_sidekiq_options['pool']
+        # wins, then an enclosing `Client.via`, then the class-level option. It is
+        # deleted so it never reaches the wire (normalize_item strips any
+        # class-level pool re-merged below).
+        pool = item.delete('pool') || Wurk::Client.via_pool || get_sidekiq_options['pool']
         build_client(pool, client_class: item.delete('client_class')).push(item)
       end
 
@@ -186,7 +187,7 @@ module Wurk
       # The default_job_options fallback keeps a global `transactional_push!`
       # order-independent: a class whose options memoized before the opt-in (its
       # inherited copy is a stale dup) still routes through the new client.
-      def build_client(pool = get_sidekiq_options['pool'], client_class: nil)
+      def build_client(pool = Wurk::Client.via_pool || get_sidekiq_options['pool'], client_class: nil)
         klass = client_class || get_sidekiq_options['client_class'] ||
                 Wurk.default_job_options['client_class'] || Wurk::Client
         klass.new(pool: pool)

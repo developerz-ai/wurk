@@ -21,9 +21,10 @@ module Wurk
   # Wurk ships every Pro/Ent web feature free. Loading this file is enough
   # to make `Wurk::Web.configure` available — no separate require needed.
   #
-  # The class body is intentionally empty — every concern lives in a sibling
-  # file already required above. Rubocop's Lint/EmptyClass is disabled
-  # because this is a namespace anchor, not a missing-implementation bug.
-  class Web # rubocop:disable Lint/EmptyClass
+  # Every concern lives in a sibling file already required above.
+  class Web
+    # `run Sidekiq::Web.new` and `mount Sidekiq::Web.new`: the class-level app
+    # (web/rack_app.rb), which keeps all the state there is.
+    def call(env) = self.class.call(env)
   end
 end

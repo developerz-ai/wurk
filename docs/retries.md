@@ -478,7 +478,10 @@ an attempt acks). Once a jid has been recovered **3** times, the next recovery
 (its 4th orphaning) is treated as a poison pill: the reclaim script moves the
 payload from the private list straight into the dead set, so it never reaches
 its public queue, then a `jobs.poison` statsd counter fires, death handlers run,
-and any registered poison callbacks are invoked.
+and any registered poison callbacks are invoked. A job with `dead: false` is
+discarded instead of entering the dead set, and the rest is the same: its death
+handlers and batch callbacks still run. If the process reclaiming it dies right after
+the discard, none of them do ([why](reliability.md#what-reclaim-actually-does)).
 
 ```ruby
 # config/initializers/wurk.rb

@@ -43,12 +43,21 @@ Wurk::Engine.routes.draw do
     # Listings answer `{ total, page, count, max_page, entries }`; `page` is
     # the page actually served (clamped to `max_page`), and a `?substr=`
     # listing adds `filtered_total` + `filtered_total_exact` (false: lower
-    # bound). Listing rows leave out `error_backtrace`; `GET <set>/:key`
-    # answers one entry with it, or 404 `{ error: 'unknown job' }`.
+    # bound) and the stretch of the set it read: `cursor`, `scanned` and
+    # `next_cursor`, the `?cursor=` that reads on. `<set>/groups` answers a
+    # stretch by error, `<set>/groups/:group` lists one error's jobs and
+    # `<set>/groups/:group/:cmd` applies a cmd to them. They are paths of their
+    # own because a server that predates them would ignore a parameter, list or
+    # change the whole set, and say it was the group; during a rolling deploy it
+    # answers 404 instead. Listing rows leave out `error_backtrace`;
+    # `GET <set>/:key` answers one entry with it, or 404 `{ error: 'unknown job' }`.
     get  'retries',          to: 'api#retries'
     post 'retries',          to: 'api#retries_bulk',   as: :api_retries_bulk
     post 'retries/all/:cmd', to: 'api#retries_all',    as: :api_retries_all
-    post 'retries/:key',     to: 'api#retry_job',      as: :api_retry_job, constraints: { key: %r{[^/]+} }
+    get  'retries/groups',   to: 'api#retry_groups',   as: :api_retry_groups
+    get  'retries/groups/:group', to: 'api#retries', as: :api_retry_group_jobs
+    post 'retries/groups/:group/:cmd', to: 'api#retries_group', as: :api_retries_group
+    post 'retries/:key',     to: 'api#retry_job', as: :api_retry_job, constraints: { key: %r{[^/]+} }
     get  'retries/:key',     to: 'api#retry_entry', as: :api_retry_entry, constraints: { key: %r{[^/]+} }
     get  'scheduled',        to: 'api#scheduled'
     post 'scheduled',          to: 'api#scheduled_bulk', as: :api_scheduled_bulk
@@ -58,6 +67,9 @@ Wurk::Engine.routes.draw do
     get  'dead',             to: 'api#dead'
     post 'dead',             to: 'api#dead_bulk',      as: :api_dead_bulk
     post 'dead/all/:cmd',    to: 'api#dead_all',       as: :api_dead_all
+    get  'dead/groups',      to: 'api#dead_groups',    as: :api_dead_groups
+    get  'dead/groups/:group', to: 'api#dead', as: :api_dead_group_jobs
+    post 'dead/groups/:group/:cmd', to: 'api#dead_group', as: :api_dead_group
     post 'dead/:key',        to: 'api#dead_job',       as: :api_dead_job, constraints: { key: %r{[^/]+} }
     get  'dead/:key',        to: 'api#dead_entry', as: :api_dead_entry, constraints: { key: %r{[^/]+} }
     get  'processes',        to: 'api#processes'

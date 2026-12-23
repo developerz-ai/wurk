@@ -250,6 +250,18 @@ run_frontend_stage() {
   )
 }
 
+# The same commands as test.yml's `typescript-client` job.
+run_typescript_stage() {
+  (
+    cd clients/typescript
+    bun install --frozen-lockfile \
+      && bun run typecheck \
+      && bun test \
+      && bun run build \
+      && bun run test:node
+  )
+}
+
 lint_lane() {
   if [ -z "${SKIP_LINT:-}" ]; then stage "rubocop" bundle exec rubocop --parallel; fi
   # A lib/ edit moves the line ranges the ledger and test/conformance/ pin. One
@@ -286,7 +298,7 @@ changed_stages() {
     echo "bin/check: nothing changed since main."
     return
   fi
-  if grep -q '^frontend' <<< "$plan"; then require_bun; fi
+  if grep -qE '^(frontend|typescript)' <<< "$plan"; then require_bun; fi
   stage "ledger anchors" bundle exec bin/repin-anchors --check
   while IFS= read -r line; do
     IFS=$'\t' read -r -a files <<< "$line"
@@ -300,6 +312,7 @@ changed_stages() {
       parity) stage "parity oracles" bundle exec rake test:parity < /dev/null ;;
       frontend) stage "frontend" run_frontend_stage < /dev/null ;;
       python) stage "python-client tests" python3 -m unittest discover -s clients/python/tests < /dev/null ;;
+      typescript) stage "typescript-client" run_typescript_stage < /dev/null ;;
     esac
   done <<< "$plan"
   echo

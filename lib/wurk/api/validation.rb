@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative '../unique'
 require_relative 'problem'
 
 module Wurk
@@ -56,21 +57,13 @@ module Wurk
       # refuse the rest at the door.
       JID_FORMAT = /\A[A-Za-z0-9_-]{1,255}\z/
 
-      # A queue name arrives as one path segment (percent-decoded by the
-      # router, so a name containing '/' is reachable) and reaches Redis as
-      # `queue:<name>`. The Sidekiq schema bounds it nowhere, so this door
-      # does: whitespace and control characters are out because a name
-      # carrying them is one no operator can type back into the dashboard or a
-      # CLI flag, and the length cap exists for the same reason a jid's does —
-      # it is echoed back on every listing.
-      QUEUE_NAME_FORMAT = /\A[^[:space:][:cntrl:]]{1,255}\z/
+      # Redis keeps an expiry as epoch milliseconds in a signed 64-bit integer.
+      LAST_SECOND = (2**63) / 1000
 
       # A process identity is `<hostname>:<pid>:<nonce>` and is itself a Redis
       # key — the heartbeat HASH, `<identity>:work` and `<identity>-signals`
-      # are all built by interpolating it. The same shape as a queue name for
-      # the same reason, spelled separately because the two doors are
-      # independent: bounding what may be addressed as a queue says nothing
-      # about what may be addressed as a process.
+      # are all built by interpolating it. No hostname carries whitespace, a
+      # control character or this many characters.
       IDENTITY_FORMAT = /\A[^[:space:][:cntrl:]]{1,255}\z/
 
       # Same word the router uses for "any scope": here it turns the class
@@ -129,7 +122,10 @@ module Wurk
       # insists it is a JSON object at all — everything downstream indexes it
       # by key.
       def object!(raw)
-        parsed = ::JSON.parse(raw)
+        text = raw.dup.force_encoding(::Encoding::UTF_8)
+        raise Invalid, 'The request body must be UTF-8 text.' unless text.valid_encoding?
+
+        parsed = ::JSON.parse(text)
         raise Invalid, 'The request body must be a JSON object.' unless parsed.is_a?(::Hash)
 
         parsed
@@ -143,6 +139,8 @@ module Wurk
       # One job hash, for `POST /jobs`.
       def job!(payload, principal:, config:)
         known_keys!(payload, JOB_KEYS)
+        schedule!(payload)
+        lock!(payload)
         jid!(payload['jid']) if payload.key?('jid')
         allowed!(class!(payload), principal, config) if payload.key?('class')
         args_size!(payload['args'], config.api_max_args_bytes)
@@ -154,10 +152,44 @@ module Wurk
       # job rather than one array of arguments.
       def bulk!(payload, principal:, config:)
         known_keys!(payload, JOB_KEYS + BULK_KEYS)
+        schedule!(payload)
+        lock!(payload)
+        batch_size!(payload['batch_size'])
         jid!(payload['jid']) if payload.key?('jid')
         allowed!(class!(payload), principal, config) if payload.key?('class')
         bulk_args_size!(payload['args'], config.api_max_args_bytes)
         payload
+      end
+
+      # `1e400` parses as Infinity, and a job due then never is.
+      def schedule!(payload)
+        return unless [*payload['at'], payload['spread_interval']].include?(::Float::INFINITY)
+
+        raise Invalid, "A job's 'at' or 'spread_interval' is too large to be a time."
+      end
+
+      # With unique jobs on, `unique_for` is the lifetime of a Redis key, and
+      # Redis refuses one below a second or past the end of its clock.
+      def lock!(payload)
+        return unless ::Wurk::Unique.enabled?
+
+        seconds = payload['unique_for']
+        seconds = 0 if seconds.is_a?(::Float) && seconds.infinite?
+        ttl = ::Wurk::Unique.coerce_ttl(seconds)
+        return if ttl.nil?
+
+        starts = [::Time.now.to_f, *payload['at']].grep(::Numeric).max
+        return if ttl >= 1 && starts + ttl < LAST_SECOND
+
+        raise Invalid.new("Job 'unique_for' must be from 1 second to a time Redis can hold.", key: 'unique_for')
+      end
+
+      # What Array#each_slice takes, which is where it ends up. The client names
+      # a size below 1; null and false mean the default.
+      def batch_size!(size)
+        return if !size || (size.is_a?(::Numeric) && size.finite? && size < 2**63)
+
+        raise Invalid.new("Job 'batch_size' must be a number of jobs.", key: 'batch_size')
       end
 
       # @raise [Invalid] unless `jid` is a URL-safe token of a sane length.
@@ -194,25 +226,34 @@ module Wurk
       end
 
       def url_safe!(value, label)
-        return value if value.is_a?(::String) && JID_FORMAT.match?(value)
+        return value if fits?(value, JID_FORMAT)
 
         raise Invalid, "A #{label} is a URL-safe token of up to 255 characters."
       end
 
-      # @raise [Invalid] unless `name` fits {QUEUE_NAME_FORMAT}.
+      # Any text: a worker can be given a queue called `two words`, and jobs
+      # reach one from here and from Ruby, so it has to be readable, pausable
+      # and clearable too.
+      # @raise [Invalid] unless `name` is UTF-8.
       # @return [String] the queue name.
       def queue_name!(name)
-        return name if name.is_a?(::String) && QUEUE_NAME_FORMAT.match?(name)
+        return name if name.valid_encoding?
 
-        raise Invalid, 'A queue name is up to 255 characters with no whitespace or control characters.'
+        raise Invalid, 'A queue name is UTF-8 text.'
       end
 
       # @raise [Invalid] unless `identity` fits {IDENTITY_FORMAT}.
       # @return [String] the process identity.
       def identity!(identity)
-        return identity if identity.is_a?(::String) && IDENTITY_FORMAT.match?(identity)
+        return identity if fits?(identity, IDENTITY_FORMAT)
 
         raise Invalid, 'A process identity is up to 255 characters with no whitespace or control characters.'
+      end
+
+      # Matching a String that is not valid in its encoding raises, so that is
+      # asked first: `%ff` in a path is a bad request, not a crash.
+      def fits?(value, format)
+        value.is_a?(::String) && value.valid_encoding? && format.match?(value)
       end
 
       # Validates the allow-list where it is declared, so a typo'd class name

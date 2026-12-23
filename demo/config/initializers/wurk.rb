@@ -53,8 +53,8 @@ if ENV["WURK_DEMO"] == "1"
 
   # DemoProducer registers cron jobs onto `high` (ThrottledApiJob) and `low`
   # (DailyReportJob), but the default capsule fetches `default` only — so those
-  # two queues were produced into and never consumed. The hourly demo:reset
-  # FLUSHDB hid it; when that CronJob started failing, `low` reached 598 jobs at
+  # two queues were produced into and never consumed. The demo:reset FLUSHDB,
+  # hourly at the time (now daily), hid it; when that CronJob started failing, `low` reached 598 jobs at
   # ~10h latency on the public dashboard. Set before the swarm is built: the
   # worker's `rails runner` reads Wurk.configuration.topology, which derives
   # from this capsule's queue_specs, and initializers run first.

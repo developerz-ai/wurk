@@ -131,6 +131,26 @@ class WorkSetTest < Wurk::Test::UnitCase
     assert_equal jid, work_set.find_work_by_jid(jid).job.jid
   end
 
+  def test_find_work_finds_a_jid_that_json_escapes
+    push_work(@identity, 't1', jid: 'order "7"')
+
+    assert_equal 'order "7"', work_set.find_work('order "7"').job.jid
+  end
+
+  # A requeued job can show up twice until the first process's hash expires.
+  def test_find_work_returns_the_oldest_of_two_runs
+    push_work(@identity, 't1', jid: 'twice', run_at: 200)
+    push_work(@identity, 't2', jid: 'twice', run_at: 100)
+
+    assert_equal 't2', work_set.find_work('twice').thread_id
+  end
+
+  def test_find_work_of_nil_is_nil
+    push_work(@identity, 't1')
+
+    assert_nil work_set.find_work(nil)
+  end
+
   # --- Wurk::Work --------------------------------------------------------
 
   def test_work_exposes_queue

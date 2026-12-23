@@ -1,0 +1,6 @@
+# Upstream checkout this suite runs from: the maintained fork, as the original repo
+# (utgarda) is archived and drives Sidekiq 5 APIs. Bump sha only after re-running
+# `bin/rake test:ecosystem` green against the new tag.
+repo: https://github.com/kenaniah/sidekiq-status
+ref: v4.0.0
+sha: af8e633d5771901f5ef4eedafe7a239a2209b115

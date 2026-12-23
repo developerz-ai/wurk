@@ -3,6 +3,7 @@ import { screen, waitFor, fireEvent } from '@solidjs/testing-library';
 import Metrics from './Metrics';
 import { renderPage } from '../test-page';
 import { t } from '../i18n';
+import { formatDuration } from '../utils';
 
 // Stub the hand-rolled SVG charts so chart logic (one series per queue/field,
 // pivoted rows) is observable without a real layout — the charts need a measured
@@ -104,8 +105,28 @@ describe('Metrics page', () => {
     renderMetrics();
     expect(await screen.findByText('Total Processed')).toBeInTheDocument();
     expect(screen.getByText('Failed Jobs')).toBeInTheDocument();
-    expect(screen.getByText('Avg Latency')).toBeInTheDocument();
+    expect(screen.getByText(t('metrics.worst_latency'))).toBeInTheDocument();
     expect(screen.getByText('Active Workers')).toBeInTheDocument();
+  });
+
+  // `stats.latency` is the `default` queue's alone, so it can read 0 while
+  // another queue has waited an hour. A paused queue waits on purpose.
+  it('shows the longest wait among the queues that are running, and names it', async () => {
+    const queue = (name: string, latency: number, paused = false) => ({ name, size: 1, latency, paused });
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        stats: {
+          processed: 100, failed: 5, latency: 0, processes: 4,
+          queues: [queue('default', 0), queue('critical', 1187), queue('mailers', 40), queue('thumbnails', 90_000, true)],
+        },
+      }),
+    );
+    renderMetrics();
+
+    const tile = (await screen.findByText(t('metrics.worst_latency'))).closest('.obs-metric')!;
+    await waitFor(() => expect(tile).toHaveTextContent(formatDuration(1187)));
+    expect(tile).toHaveTextContent('critical');
   });
 
   it('renders the throughput, queue depth, and top-job sections', async () => {
@@ -221,6 +242,7 @@ describe('Metrics — requested API URLs', () => {
         bucket: '5m',
         window: 604_800,
         queues: [{ name: 'default', points: [{ at, size: 5, latency: 1.2 }] }],
+        totals: [{ at, size: 5 }],
       },
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -240,6 +262,7 @@ describe('Metrics — requested API URLs', () => {
     ]);
     // Nothing else the default range requests may drift either.
     expect([...new Set(urls)].sort()).toEqual([
+      '/wurk/api/history/1m?window=24h',
       '/wurk/api/history/5m?window=7d',
       '/wurk/api/history/snapshots?limit=1000',
       '/wurk/api/metrics?hours=168',
@@ -282,5 +305,29 @@ describe('Metrics when the API is failing', () => {
     expect(screen.queryByText('0')).toBeNull();
     // processed, failed, latency, workers
     expect(screen.getAllByText('—')).toHaveLength(4);
+  });
+});
+
+describe('Metrics queue depth', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // The per-queue series name the first 25 queues only; the 26th held the jobs.
+  it('charts the total over all queues, not over the ones listed', async () => {
+    const points = [0, 300, 600].map((at) => ({ at, size: 0, latency: 0 }));
+    const totals = [40, 50, 0].map((size, i) => ({ at: i * 300, size }));
+    vi.stubGlobal('fetch', mockFetch({ queueHistory: { bucket: '5m', window: 604800, queues: [{ name: 'a', points }], totals } }));
+    renderMetrics();
+    expect(await screen.findByText('peak 50')).toBeInTheDocument();
+  });
+});
+
+describe('Metrics tile captions', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says how many threads are in use and that no job is waiting', async () => {
+    vi.stubGlobal('fetch', mockFetch({ stats: { processed: 1, failed: 0, processes: 3, busy: 24, concurrency: 60, queues: [] } }));
+    renderMetrics();
+    expect(await screen.findByText('24 of 60 threads')).toBeInTheDocument();
+    expect(screen.getByText('Active queues are empty')).toBeInTheDocument();
   });
 });

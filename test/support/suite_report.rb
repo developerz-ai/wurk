@@ -16,7 +16,6 @@ module Wurk
         /\Aopt-in native Docker lane: WURK_TEST_DRAGONFLY_NATIVE=1/ => 'the `dragonfly-native` job of test.yml',
         /\Aneeds SimpleCov and minitest-parallel_fork \(COVERAGE=1\)/ => 'the coverage shards of test.yml',
         /\ADragonfly keeps serving LMOVE at maxmemory/ => 'every leg on Redis or Valkey',
-        /\Aflat ZPOPMIN shape not produced by supported redis-client/ => 'resp2_reply_shapes_test.rb',
         # Bad luck in one run, not a test nothing runs: the next run has the answer.
         /\Acould not read the published Node release index / => 'any run that reaches nodejs.org',
         /\Adear-leader populated by parallel sibling/ => 'any run without that overlap',

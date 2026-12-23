@@ -43,10 +43,6 @@
     "docs": "Documentation",
     "active": "Actif",
     "vs_last_hour": "vs dernière heure",
-    "stable_threshold": "Seuil stable",
-    "above_threshold": "Au-dessus du seuil",
-    "system_idle": "Système inactif",
-    "processing": "Traitement",
     "performance_insight": "Analyse de performance",
     "perf_subtitle": "Tâches traitées vs échouées sur {range}",
     "no_history": "Pas encore d'historique — le graphique se remplit au fur et à mesure de l'exécution des tâches.",
@@ -54,7 +50,10 @@
     "range_24h_desc": "les dernières 24 heures",
     "range_7d_desc": "les 7 derniers jours",
     "range_30d_desc": "les 30 derniers jours",
-    "viewAll": "Tout voir"
+    "viewAll": "Tout voir",
+    "expired_hint": "Abandonnés après expiration",
+    "threads": "{busy} threads sur {total}",
+    "in_last_hour": "{n} sur la dernière heure"
   },
   "table": {
     "class": "Classe",
@@ -66,7 +65,6 @@
     "failed_at": "Échoué à",
     "scheduled_at": "Planifié à",
     "enqueued_at": "Mis en file à",
-    "message": "Message",
     "count": "Nombre",
     "status": "Statut",
     "total": "Total",
@@ -90,7 +88,9 @@
     "elapsed": "Écoulé",
     "schedule": "Planification",
     "select_all": "Tout sélectionner",
-    "select_row": "Sélectionner la tâche"
+    "select_row": "Sélectionner la tâche",
+    "actions": "Actions",
+    "trend": "Tendance"
   },
   "summaries": {
     "queues": "Files actives avec leur profondeur et latence — cliquez sur une file pour inspecter ses tâches.",
@@ -160,7 +160,9 @@
     "error": "Erreur",
     "backtrace": "Trace",
     "backtrace_loading": "Chargement de la backtrace…",
-    "backtrace_unavailable": "Backtrace indisponible : la tâche n’est plus dans cet ensemble."
+    "backtrace_unavailable": "Backtrace indisponible : la tâche n’est plus dans cet ensemble.",
+    "first_failed": "Premier échec",
+    "last_retry": "Dernière relance"
   },
   "search": {
     "emptyTitle": "Rechercher une tâche",
@@ -214,7 +216,13 @@
     "matching": "{n} correspondent au filtre",
     "matching_suffix": "correspondants",
     "scope_matching": "les {n} tâche(s) correspondant au filtre, sur toutes les pages",
-    "sweeping": "{n} traitées…"
+    "sweeping": "{n} traitées…",
+    "confirm_quiet_all": "Mettre tous les processus en silencieux ? Ils ne prendront plus de tâches, et seul un redémarrage les fera reprendre.",
+    "scope_group": "les {n} tâche(s) de ce groupe d’erreurs",
+    "spread": "Étaler les relances",
+    "spread_now": "Toutes d’un coup",
+    "spread_over": "Sur {time}",
+    "confirm_spread": "Relancer {scope}, réparties sur les prochaines {time} ? Celles déjà prévues plus tôt gardent leur horaire."
   },
   "readonly": {
     "banner": "Mode lecture seule"
@@ -229,7 +237,9 @@
     "partial": "{count} appliqués, {failed} en échec. La liste a été actualisée.",
     "crossOrigin": "Refusée comme requête cross-origin. Ouvrez le tableau de bord avec le schéma, l’hôte et le port que voit le serveur (vérifiez les en-têtes Host et X-Forwarded-* de votre proxy).",
     "swept": "{n} tâche(s) correspondante(s) traitée(s).",
-    "swept_partial": "{n} tâche(s) correspondante(s) traitée(s) ; il en reste. Relancez pour continuer."
+    "swept_partial": "{n} tâche(s) correspondante(s) traitée(s) ; il en reste. Relancez pour continuer.",
+    "spread": "{n} tâche(s) replanifiée(s) sur les prochaines {time}.",
+    "refused": "{n} refusées : {reason}"
   },
   "common": {
     "loading": "Chargement…",
@@ -245,7 +255,11 @@
     "filter_placeholder": "Filtrer par classe, JID ou arguments…",
     "matching": "{n} correspondances",
     "close": "Fermer",
-    "filter_placeholder_errors": "Filtrer par classe, JID, erreur ou arguments…"
+    "filter_placeholder_errors": "Filtrer par classe, JID, erreur ou arguments…",
+    "scanned": "Entrées {from}–{to} sur {total} parcourues.",
+    "scan_next": "Chercher plus loin",
+    "scan_restart": "Revenir au début",
+    "none_scanned": "Aucune correspondance dans les entrées parcourues."
   },
   "limiters": {
     "exhausted": "épuisé",
@@ -257,7 +271,11 @@
     "job_count": "{n} tâches",
     "latency_label": "latence",
     "oldest_first": "Plus anciennes d’abord",
-    "newest_first": "Plus récentes d’abord"
+    "newest_first": "Plus récentes d’abord",
+    "growing": "+{n}/min",
+    "draining": "−{n}/min · vide dans {time}",
+    "steady": "Stable",
+    "trend_hint": "Évolution de la taille sur les {n} dernières minutes"
   },
   "batches": {
     "children": "Enfants",
@@ -301,14 +319,11 @@
     "total_processed": "Total traité",
     "across_all_queues": "toutes files confondues",
     "failed_jobs": "Tâches échouées",
-    "total_failures": "total des échecs",
-    "avg_latency": "Latence moyenne",
-    "head_of_line": "tête de ligne",
+    "worst_latency": "Plus longue attente",
     "active_workers": "Workers actifs",
-    "stable": "Stable",
     "no_workers": "Aucun worker",
     "throughput_failures": "Débit et échecs",
-    "throughput_sub": "Tâches traitées par intervalle sur {range}",
+    "throughput_sub": "Tâches traitées et échouées sur {range}",
     "no_queue_history": "Pas encore d'historique de file.",
     "queue_depth": "Profondeur de file",
     "peak": "pic {n}",
@@ -317,7 +332,13 @@
     "pct_total": "% du total",
     "queue_latency_seconds": "Latence de file (secondes)",
     "historical_snapshots": "Instantanés historiques",
-    "view_job_detail": "Voir le détail de la classe de tâche"
+    "view_job_detail": "Voir le détail de la classe de tâche",
+    "failed_hint": "chaque tentative échouée compte",
+    "queues_empty": "Les files actives sont vides",
+    "per_1m": "Tâches par minute",
+    "per_5m": "Tâches par 5 minutes",
+    "per_10m": "Tâches par 10 minutes",
+    "per_1h": "Tâches par heure"
   },
   "timezone": {
     "title": "Fuseau horaire",
@@ -342,5 +363,20 @@
     "foreign": "Des processus non-Wurk sont actifs sur ce Redis : {names}.",
     "mixed": "Les processus exécutent des versions différentes de Wurk : {versions}.",
     "embedded": "{n} processus tourne(nt) intégré(s) à un serveur web."
+  },
+  "groups": {
+    "view": "Affichage",
+    "jobs": "Tâches",
+    "errors": "Par erreur",
+    "job_classes": "Classes de tâche",
+    "first_seen": "Première apparition",
+    "last_seen": "Dernière apparition",
+    "show_jobs": "Voir les tâches",
+    "no_error": "Aucune erreur enregistrée",
+    "partial": "Les totaux couvrent {n} entrées sur {total} pour l’instant.",
+    "continue": "Continuer le décompte",
+    "folded": "Trop d’erreurs distinctes à afficher : {n} tâche(s) ne sont pas listées.",
+    "one": "Un groupe d’erreurs",
+    "show_all": "Voir toutes les tâches"
   }
 }

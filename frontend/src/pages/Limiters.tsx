@@ -4,6 +4,7 @@ import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
 import { SortableTh } from '../components/SortableTh';
+import { ActionsTh } from '../components/ActionsTh';
 import { useSort, type Accessors } from '../hooks/useSort';
 import { usePageParam } from '../hooks/usePageParam';
 import { useResetPageOnEmpty } from '../hooks/useResetPageOnEmpty';
@@ -126,7 +127,7 @@ export default function Limiters() {
                       <SortableTh label={t('table.limit')} sortKey="limit" sort={sort()} onSort={toggle} />
                       <SortableTh label={t('table.usage')} sortKey="usage" sort={sort()} onSort={toggle} />
                       <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={toggle} />
-                      <Show when={!readOnly()}><th /></Show>
+                      <Show when={!readOnly()}><ActionsTh /></Show>
                     </tr>
                   </thead>
                   <tbody>

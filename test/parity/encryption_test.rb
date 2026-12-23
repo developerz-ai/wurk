@@ -197,6 +197,17 @@ class EncryptionParityTest < Wurk::Test::UnitCase
     refute_includes entry.value, SECRET
   end
 
+  # A lost key can send a whole backlog there, and the failed total has to show it.
+  def test_a_job_that_cannot_be_decrypted_counts_as_failed
+    push('clear', { 'card' => SECRET })
+    tamper_tag
+    counters = [Sidekiq::Processor::PROCESSED, Sidekiq::Processor::FAILURE].each(&:reset)
+
+    run_one
+
+    assert_equal [1, 1], counters.map(&:reset)
+  end
+
   private
 
   def enable(version, keys: KEYS)

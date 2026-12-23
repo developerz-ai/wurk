@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../job_fields'
+
 module Wurk
   module Api
     # Pure mapping from inspector objects → JSON-shaped Hashes for the
@@ -25,6 +27,7 @@ module Wurk
           retries: stats.retry_size,
           dead: stats.dead_size,
           processes: stats.processes_size,
+          concurrency: stats.total_concurrency,
           latency: stats.default_queue_latency,
           queues: stats.queue_summaries.map { |q| queue_summary(q) }
         }
@@ -40,14 +43,11 @@ module Wurk
       # Divergence: wurk evaluates these during job-list serialization — the SPA
       # renders job detail client-side — not in a dedicated server detail view.
       def job_record(record)
-        base = {
-          jid: record.jid,
-          klass: record.display_class,
-          args: record.display_args,
-          queue: record.queue,
-          enqueued_at: record.enqueued_at&.to_f,
-          created_at: record.created_at&.to_f
-        }
+        ::Wurk::Web::JobFields.encodable(job_fields(record))
+      end
+
+      def job_fields(record)
+        base = ::Wurk::Web::JobFields.job(record)
         rows = ::Wurk::Web.config.job_info_pairs(record)
         rows.empty? ? base : base.merge(custom_rows: rows)
       end
@@ -56,17 +56,23 @@ module Wurk
       # inflating it for every row of a page served a field only the detail
       # view (#sorted_entry_detail) shows.
       def sorted_entry(entry)
-        job_record(entry).merge(
-          score: entry.score,
-          at: entry.at.to_f,
-          error_class: entry['error_class'].to_s,
-          error_message: entry['error_message'].to_s,
-          retry_count: entry['retry_count']
+        fields = ::Wurk::Web::JobFields
+        fields.encodable(
+          job_fields(entry).merge(
+            score: entry.score,
+            at: fields.epoch { entry.at },
+            error_class: entry['error_class'].to_s,
+            error_message: entry['error_message'].to_s,
+            retry_count: entry['retry_count'],
+            failed_at: fields.epoch { entry.failed_at },
+            retried_at: fields.epoch { entry.retried_at }
+          )
         )
       end
 
       def sorted_entry_detail(entry)
-        sorted_entry(entry).merge(error_backtrace: entry.error_backtrace)
+        fields = ::Wurk::Web::JobFields
+        fields.encodable(sorted_entry(entry).merge(error_backtrace: fields.read { entry.error_backtrace }))
       end
 
       # `leader_identity` is the cluster's `dear-leader` value (ProcessSet#leader,
@@ -102,16 +108,10 @@ module Wurk
 
       # One in-flight job (WorkSet row) for the Busy page's process detail.
       def work_row(process_id, thread_id, work)
-        record = work.job
-        {
-          process_id: process_id,
-          thread_id: thread_id,
-          queue: work.queue,
-          klass: record.display_class,
-          args: record.display_args,
-          jid: record.jid,
-          run_at: work.run_at.to_f
-        }
+        fields = ::Wurk::Web::JobFields
+        job = fields.job(work.job).slice(:klass, :args, :jid)
+        fields.encodable(process_id: process_id, thread_id: thread_id, queue: work.queue, **job,
+                         run_at: fields.epoch { work.run_at })
       end
 
       def limiter_row(name, meta)

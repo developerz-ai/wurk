@@ -228,6 +228,15 @@ class SetterTest < Wurk::Test::UnitCase
     end
   end
 
+  # `sync` means "run it here, now", whichever enqueue method follows.
+  def test_sync_true_runs_perform_in_inline
+    result = SpyWorker.set(sync: true).perform_in(60, 'now')
+
+    assert_equal [['now']], SpyWorker.inline_calls
+    assert_nil SpyWorker.captured_item, 'nothing may be scheduled'
+    assert result
+  end
+
   # --- perform_bulk ---------------------------------------------------
 
   def test_perform_bulk_constructs_single_payload_with_args_array
@@ -252,5 +261,33 @@ class SetterTest < Wurk::Test::UnitCase
     result = SpyWorker.set(queue: 'bulk').perform_bulk([[1], [2]])
 
     assert_equal %w[jid-a jid-b], result
+  end
+
+  class PickedClient < Wurk::Client
+    class << self
+      attr_accessor :bulks
+    end
+
+    def push_bulk(items)
+      self.class.bulks << items
+      []
+    end
+  end
+
+  class PlainWorker
+    include Wurk::Worker
+
+    def perform(*); end
+  end
+
+  # #perform_async honours a per-call `client_class`; the bulk door has to too,
+  # or `set(client_class:)` silently pushes through the default client.
+  def test_perform_bulk_uses_the_per_call_client_class
+    PickedClient.bulks = []
+    PlainWorker.set(client_class: PickedClient, queue: 'picked').perform_bulk([[1]])
+
+    assert_equal 1, PickedClient.bulks.size
+    assert_equal [[1]], PickedClient.bulks.first['args']
+    refute PickedClient.bulks.first.key?('client_class'), 'the option picks the client and is not a job field'
   end
 end

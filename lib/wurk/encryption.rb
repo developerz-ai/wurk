@@ -224,7 +224,7 @@ module Wurk
       # ciphertext is bad — neither heals with time, so retrying 25× over
       # ~21 days is a pointless crash loop. Instead the server middleware
       # routes the job straight to the dead set, tagged `encryption_error`,
-      # and ACKs it (raises JobRetry::Skip). Done in <1s, death handlers fire
+      # and ACKs it (raises JobRetry::Dead). Done in <1s, death handlers fire
       # so operators get paged. The still-encrypted envelope is kept on the
       # record; earlier plaintext args stay visible for triage (§4.6).
       def route_to_dead(job, cause)
@@ -330,7 +330,7 @@ module Wurk
     # failure (missing/rotated key, bad tag, a last argument that is no envelope)
     # is terminal and non-retryable, so rather than let it bubble into the 25× retry pipeline we route the
     # job straight to the dead set tagged `encryption_error` and ACK it via
-    # JobRetry::Skip — see Wurk::Encryption.route_to_dead. Plaintext args
+    # JobRetry::Dead — see Wurk::Encryption.route_to_dead. Plaintext args
     # remain visible for triage per §4.6.
     class ServerMiddleware
       include Wurk::Middleware::ServerMiddleware
@@ -372,7 +372,7 @@ module Wurk
         # JSON::ParserError → ciphertext decrypts to non-JSON (different key, but auth tag is gone via GCM → rare,
         # but cheap to cover so malformed payloads never re-enter the 25× retry loop).
         Wurk::Encryption.route_to_dead(job, e)
-        raise Wurk::JobRetry::Skip, "#{Wurk::Encryption::DEAD_REASON}: #{e.class}"
+        raise Wurk::JobRetry::Dead, "#{Wurk::Encryption::DEAD_REASON}: #{e.class}"
       end
     end
   end

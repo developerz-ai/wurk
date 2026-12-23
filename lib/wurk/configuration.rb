@@ -822,6 +822,12 @@ module Wurk
       end
     end
 
+    # Whether log lines go through the logger made here, onto today's $stdout:
+    # false once a host assigned its own, or redirected $stdout to another object.
+    def default_logger_on_stdout?
+      logger.equal?(@default_logger) && @default_log_io.equal?($stdout)
+    end
+
     def handle_exception(ex, ctx = {})
       ctx = redact_jobstr(ctx)
       if error_handlers.empty?
@@ -1082,12 +1088,14 @@ module Wurk
     # Pools read the hash once, when built, so the later assignment silently does
     # nothing to this process's connections until something rebuilds them.
     def warn_on_late_redis_assignment
-      return unless @capsules.each_value.any?(&:redis_pools_built?)
+      built = @capsules.each_value.find(&:redis_pools_built?)
+      return unless built
 
+      builder = built.redis_pool_builder
       logger.warn do
-        'config.redis= called after a Redis pool was already built; existing connections keep the old ' \
-          'settings until the pools are rebuilt (a swarm child rebuilds them, a single process does not). ' \
-          'Set config.redis before anything uses Redis.'
+        "config.redis= called after a Redis pool was already built#{", by #{builder}" if builder}; existing " \
+          'connections keep the old settings until the pools are rebuilt (a swarm child rebuilds them, a single ' \
+          'process does not). Set config.redis before anything uses Redis.'
       end
     end
 
@@ -1157,27 +1165,31 @@ module Wurk
     # a pod that forks the wrong number of children is otherwise only visible
     # as throttling or memory pressure.
     def default_child_count
-      count, source = child_count_and_source
-      logger.info { "Wurk swarm size: #{count} #{count == 1 ? 'child' : 'children'} (#{source})" }
+      count, source, invalid = child_count_and_source
+      logger.public_send(invalid ? :warn : :info) do
+        "Wurk swarm size: #{count} #{count == 1 ? 'child' : 'children'} (#{source})"
+      end
       count
     end
 
+    # The count, where it came from, and whether the variable that should have
+    # set it was unusable.
     def child_count_and_source
       name = ENV['WURK_COUNT'] ? 'WURK_COUNT' : 'SIDEKIQ_COUNT'
       raw = ENV.fetch(name, nil)
       cpus = Wurk::CpuCount.detect
-      return [cpus.count, cpus.source] if raw.nil? || raw.strip.empty?
+      return [cpus.count, cpus.source, false] if raw.nil? || raw.strip.empty?
 
       env_child_count(name, raw, cpus)
     end
 
     def env_child_count(name, raw, cpus)
       value = Float(raw)
-      return [[value.to_i, 1].max, "#{name}=#{raw}"] if (value % 1).zero?
+      return [[value.to_i, 1].max, "#{name}=#{raw}", false] if (value % 1).zero?
 
-      [[(value * cpus.count).round, 1].max, "#{name}=#{raw} x #{cpus.count} CPUs from #{cpus.source}"]
+      [[(value * cpus.count).round, 1].max, "#{name}=#{raw} x #{cpus.count} CPUs from #{cpus.source}", false]
     rescue ArgumentError, TypeError
-      [cpus.count, "#{cpus.source}; #{name}=#{raw.inspect} is not a number"]
+      [cpus.count, "#{cpus.source}; #{name}=#{raw.inspect} is not a number", true]
     end
 
     def health_check_metrics(value)
@@ -1301,9 +1313,9 @@ module Wurk
     end
 
     def default_logger
-      logger = Wurk::Logger.new($stdout)
+      logger = Wurk::Logger.new(@default_log_io = $stdout)
       logger.level = ::Logger::INFO
-      logger
+      @default_logger = logger
     end
 
     # `size` and the pool label are structural (the caller owns them); every

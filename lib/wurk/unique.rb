@@ -49,6 +49,11 @@ module Wurk
     DEFAULT_UNTIL = :success
     VALID_UNTIL = %i[success start].freeze
 
+    # On a payload whose push took a lock: [pool, key], read by .release_refused.
+    # An ivar, so it never reaches the job JSON.
+    CLAIM_IVAR = :@wurk_unique_claim
+    private_constant :CLAIM_IVAR
+
     # Class names that carry an ActiveJob payload as their single arg. The
     # canonical one Wurk writes is `Sidekiq::ActiveJob::Wrapper`; the others
     # appear in payloads enqueued by older Sidekiq/Rails versions still sitting
@@ -93,6 +98,8 @@ module Wurk
     # always loaded (so worker `sidekiq_options unique_for:` is a no-op
     # without `unique!`) — only when the flag is set does the client
     # middleware actually compute and SETNX the digest.
+    @unknown_until = Set.new
+
     class << self
       def enabled?
         @enabled == true
@@ -112,6 +119,44 @@ module Wurk
       def disable!
         @enabled = false
         nil
+      end
+
+      # Hands back the lock `payload`'s push took, for a push that was then
+      # refused for good after the middleware chain: arguments that do not
+      # serialize, a write Redis answered with an error, a `Batch#jobs` block that
+      # raised before its flush. No job was written, and nothing else would release
+      # the lock before its TTL. {Wurk::Client} calls it, and does not when the
+      # outcome is unknown.
+      #
+      # Only a lock this push took: a re-push that found its own jid holding it
+      # leaves it to the job still in its set. Never raises, the caller has the
+      # push's own error to raise. Safe to call twice.
+      def release_refused(payload)
+        pool, key = payload.instance_variable_get(CLAIM_IVAR)
+        return if key.nil?
+
+        payload.remove_instance_variable(CLAIM_IVAR)
+        release(pool, key, payload['jid'])
+      end
+
+      # The mode of a job whose `unique_until` is none of VALID_UNTIL, said once per
+      # class: the option is on the class, and a line per job would bury the rest.
+      def default_until(job, value)
+        job_class = job['wrapped'] || job['class']
+        if @unknown_until.add?(job_class)
+          Wurk.logger&.warn do
+            "#{job_class}: unique_until: #{value.inspect} is not :success or :start; using #{DEFAULT_UNTIL.inspect}"
+          end
+        end
+        DEFAULT_UNTIL
+      end
+
+      # Compare-and-delete that reports a failure instead of raising it: the TTL
+      # bounds a lock left behind.
+      def release(pool, key, jid)
+        pool.with { |conn| release_if_owner(conn, key, jid) }
+      rescue StandardError => e
+        Wurk.logger&.warn { "Wurk::Unique release failed: #{e.class}: #{e.message}" }
       end
 
       # Compute the lock key for an arbitrary `(queue, klass, args)` triple,
@@ -312,13 +357,13 @@ module Wurk
 
       def acquire_or_drop(pool, job, key, ttl, &)
         case claim(pool, job, key, ttl)
-        when :acquired then push_or_release(pool, key, job['jid'], &)
+        when :acquired then push_or_release(pool, job, key, &)
         when :held then yield
         end
       end
 
-      # :acquired when this push took the lock, :held when the job's own jid
-      # already holds it, nil for a duplicate.
+      # :acquired when this push took the lock, :held when it needs none (the job's
+      # own jid holds it, or the job was accepted before), nil for a duplicate.
       def claim(pool, job, key, ttl)
         pool.with do |conn|
           next :acquired if conn.call('SET', key, job['jid'], 'NX', 'EX', ttl) == 'OK'
@@ -332,6 +377,12 @@ module Wurk
           # nil holder: the lock expired between the failed SET NX and the
           # GET — re-acquire instead of dropping.
           next :acquired if holder.nil? && conn.call('SET', key, job['jid'], 'NX', 'EX', ttl) == 'OK'
+          # Someone else holds it, and this job was accepted before: it lost its
+          # lock while it waited (`unique_until: :start`, a TTL shorter than the
+          # wait). Uniqueness refuses a second enqueue, not a job whose caller
+          # already has a jid. It runs without a lock, and releases none: the
+          # compare-and-delete is by jid.
+          next :held if JobUtil.repushed?(job)
 
           log_duplicate(job, holder)
           nil
@@ -342,17 +393,13 @@ module Wurk
       # middleware halts the push or raises, no job exists to release it, and
       # every enqueue of the same args would be dropped as a duplicate until
       # the TTL. Only a lock this call took is handed back: a re-push finding
-      # its own jid leaves the original enqueue's lock alone.
-      def push_or_release(pool, key, jid)
+      # its own jid leaves the original enqueue's lock alone. The claim stays on
+      # the payload for a refusal that comes after the chain (.release_refused).
+      def push_or_release(pool, job, key)
+        job.instance_variable_set(CLAIM_IVAR, [pool, key])
         pushed = yield
       ensure
-        release(pool, key, jid) unless pushed
-      end
-
-      def release(pool, key, jid)
-        pool.with { |conn| Wurk::Unique.release_if_owner(conn, key, jid) }
-      rescue StandardError => e
-        Wurk.logger&.warn { "Wurk::Unique release failed: #{e.class}: #{e.message}" }
+        Wurk::Unique.release_refused(job) unless pushed
       end
 
       def log_duplicate(job, holder)
@@ -394,13 +441,13 @@ module Wurk
 
       private
 
-      # Honor `unique_until: :start | :success`, fall back to default.
+      # Honor `unique_until: :start | :success`, fall back to default. The value comes
+      # from the job JSON, so it may be anything JSON can hold.
       def unique_until(job)
         raw = job['unique_until']
         return DEFAULT_UNTIL if raw.nil?
 
-        sym = raw.to_sym
-        VALID_UNTIL.include?(sym) ? sym : DEFAULT_UNTIL
+        VALID_UNTIL.find { |mode| mode.to_s == raw.to_s } || Wurk::Unique.default_until(job, raw)
       end
 
       # Atomic CAS-DEL: only drop the key if the owning JID still matches
@@ -408,11 +455,7 @@ module Wurk
       # held by a re-enqueued duplicate after the original TTL expired.
       # Shares the Lua script with `DEATH_HANDLER` so both release paths
       # have identical semantics.
-      def release(key, jid)
-        redis_pool.with { |conn| Wurk::Unique.release_if_owner(conn, key, jid) }
-      rescue StandardError => e
-        Wurk.logger&.warn { "Wurk::Unique release failed: #{e.class}: #{e.message}" }
-      end
+      def release(key, jid) = Wurk::Unique.release(redis_pool, key, jid)
     end
   end
 end

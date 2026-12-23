@@ -21,10 +21,9 @@ generator — that is how the reset CronJob runs `bundle exec rails demo:reset`.
 
 Both connect to Redis via `REDIS_URL`. A reset/seed (the generator self-heals on
 a Redis flush) keeps the demo from ever looking dead — a flush of the demo Redis
-is enough; the generator re-seeds within one tick. To stop queue latency from
-creeping up over hours (the single worker can't drain everything the producer
-tops up), an hourly `CronJob` flushes the demo Redis by running the
-`demo:reset` rake task. Its manifest lives in the maintainer-internal
+is enough; the generator re-seeds within one tick. Once a day, at 09:00 UTC, a
+`CronJob` does that by running the `demo:reset` rake task, so the demo starts over
+from clean data (it ran hourly until 2026-12-23). Its manifest lives in the maintainer-internal
 infrastructure repo at `stacks/apps/wurk-demo/manifests/cronjob-reset.yml`.
 
 ```text
@@ -35,24 +34,25 @@ internet ──►│                                                     ├─
 
 ### Health probes and Prometheus
 
-**This checkout does not configure a demo health listener on port 7433 or a
-Prometheus `/metrics` endpoint.** The [Dockerfile](../Dockerfile) does declare
-`EXPOSE 3000 7433`, but `EXPOSE` is image metadata: it does not start a listener.
-The optional [worker health listener](../lib/wurk/health.rb) serves `/live`,
-`/ready`, and Prometheus `/metrics` on a separate port only when configured;
-there is no `health_check` configuration in `demo/`.
+The worker role serves `/live`, `/ready` and Prometheus `/metrics` on port 7433. With
+`WURK_DEMO=1` the [demo initializer](../demo/config/initializers/wurk.rb) sets
+`WURK_HEALTH_PORT` to `7433` unless the deployment already set it, and the
+[Dockerfile](../Dockerfile) declares the port. Only a worker process binds the
+[listener](../lib/wurk/health.rb), so the web role and the reset job, which run no
+workers, open nothing. In the swarm one child holds the port and another takes it over
+if that child exits ([health probes](deployment.md#health-probes)).
 
-The [entrypoint](../bin/demo-entrypoint) sets `WURK_DISABLED=1` for both roles.
-That makes [RailsBoot](../lib/wurk/rails_boot.rb) skip the railtie's server-mode
-entry before application initializers run, leaving `server?` false.
-Consequently, [`configure_server` blocks](../lib/wurk/configuration.rb) in
-initializers are skipped. The worker subsequently boots and supervises the
-swarm manually via `rails runner`; this does not rerun those initializers.
-The [demo initializer](../demo/config/initializers/wurk.rb) documents the same
-constraint and installs dashboard Metrics history middleware directly.
-The generic [health-probe guidance](deployment.md#health-probes) shows the
-opt-in API, not configuration enabled by this demo; copying its
-`configure_server` snippet into a demo initializer would therefore be skipped.
+Prometheus scrapes the deployed worker on that port. The worker pod's termination grace
+period is 40 seconds, longer than the 25 seconds Wurk gives running jobs by default.
+
+It is set through the environment, not `config.health_check`, because the
+[entrypoint](../bin/demo-entrypoint) runs both roles with `WURK_DISABLED=1`.
+[RailsBoot](../lib/wurk/rails_boot.rb) then skips the server-mode entry before the
+initializers run, `server?` stays false, and
+[`configure_server` blocks](../lib/wurk/configuration.rb) are skipped: a
+`configure_server` snippet copied into a demo initializer does nothing. The worker boots
+and supervises the swarm itself through `rails runner`. The initializer adds the
+dashboard's Metrics history middleware directly for the same reason.
 
 Dashboard Metrics charts and JSON endpoints are not the Prometheus scrape
 endpoint. Likewise, the existing [served-version check](#the-served-version-check-read-only)
@@ -64,7 +64,7 @@ Services/probes, ingress behavior, and public reachability were not checked.
 ## Optional soak operation
 
 Soak is separate from the ordinary `DemoProducer` showcase described above.
-It is additive, never auto-enabled, and does not replace the hourly reset or
+It is additive, never auto-enabled, and does not replace the daily reset or
 change the showcase Retries target (4), Dead target (5), or the worker queue
 priority (strict `high` → `default` → `low`); soak jobs use `low`.
 See the [demo README](../demo/README.md#optional-soak-traffic)
@@ -427,7 +427,7 @@ demo fails closed.
 
 ## ✅ Infra requirements
 
-All live as of 2026-07-21 — the stack is at
+Live since 2026-07-21; the daily reset and the Prometheus scrape since 2026-12-23 — the stack is at
 `../infrastructure/stacks/apps/wurk-demo/`. Kept as a checklist because it is
 also the rebuild recipe. Items marked **(app)** live in this repo.
 
@@ -442,11 +442,12 @@ also the rebuild recipe. Items marked **(app)** live in this repo.
 - [x] **DNS** — `wurk.demo.developerz.ai` → the cluster ingress / Traefik.
 - [x] **Ingress (Traefik) + TLS** — route the host to the `web` Service, Let's Encrypt cert.
 - [x] **Public rate-limit** — a Traefik rate-limit middleware on the ingress to discourage abuse.
-- [x] **Hourly reset `CronJob`** — maintainer-internal infrastructure manifest `stacks/apps/wurk-demo/manifests/cronjob-reset.yml` (`demo:reset` → FLUSHDB) so queue latency doesn't creep up over hours. Without it the demo stays alive but the `high`/`low` queues accumulate a multi-hour backlog.
+- [x] **Daily reset `CronJob`**, at 09:00 UTC — maintainer-internal infrastructure manifest `stacks/apps/wurk-demo/manifests/cronjob-reset.yml` (`demo:reset` → FLUSHDB), so the demo starts over from clean data. Without it the demo stays alive: the worker drains `high`, `default` and `low`.
+- [x] **Prometheus scrape** of the worker on port 7433, and a termination grace period of 40 seconds on the worker pod.
 - [x] **Resource limits + restart policy** — modest CPU/mem requests; pods must recover on restart with no manual step (the generator self-heals; no persistent state outside Redis).
 
 ### Settled decisions
 
 - **Redis sizing / persistence:** ephemeral, no persistence — an in-cluster
   Dragonfly (`manifests/dragonfly.yml`). A restart just empties it and the
-  generator refills within a tick, which is also what the hourly reset relies on.
+  generator refills within a tick, which is also what the daily reset relies on.

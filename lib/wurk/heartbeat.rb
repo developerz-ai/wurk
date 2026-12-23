@@ -114,6 +114,7 @@ module Wurk
       @quiet_proc = quiet || -> { false }
       @first_heartbeat = true
       @rtt_us = 0
+      @known_queues = []
     end
 
     # Pipelined beat. Returns the drained signals as Array<String> on
@@ -399,7 +400,8 @@ module Wurk
     # LLEN). Tagged with `process:<identity>`. `queue.size` is a cluster
     # value, so only the leader sends it: every process LLEN-ing every queue
     # each beat cost O(processes x queues) commands fleet-wide for one number
-    # per queue. `max` across the process tag still reads it. No-op when
+    # per queue. `max` across the process tag still reads it. So the leader also
+    # reports the queues only other processes serve (#emit_queue_sizes). No-op when
     # `config.dogstatsd` is unset (Statsd.gauge short-circuits on nil
     # client) so the LLEN pipeline is also skipped.
     # Spec hint: docs/target/sidekiq-ent.md §5.2 names (`busy`, `queue.size`).
@@ -413,11 +415,17 @@ module Wurk
       handle_exception(e, { context: 'heartbeat metrics' })
     end
 
+    # The names in the `queues` set ride along with the sizes and are used on the
+    # next beat: a queue this process does not serve is one beat late, and the
+    # emission stays at one round trip.
     def emit_queue_sizes
-      queues = @config.capsules.each_value.flat_map(&:queues).uniq
-      return if queues.empty?
-
-      sizes = redis { |conn| conn.pipelined { |pipe| queues.each { |q| pipe.call('LLEN', "queue:#{q}") } } }
+      queues = @config.capsules.each_value.flat_map(&:queues) | @known_queues
+      *sizes, @known_queues = redis do |conn|
+        conn.pipelined do |pipe|
+          queues.each { |q| pipe.call('LLEN', "queue:#{q}") }
+          pipe.call('SMEMBERS', Keys::QUEUES_SET)
+        end
+      end
       queues.zip(sizes).each do |queue, size|
         Wurk::Metrics::Statsd.gauge(
           'queue.size', size,

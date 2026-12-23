@@ -1,0 +1,3 @@
+# Upstream's `rake spec`, with the test-only adapter (see adapter.rb, which also
+# names the one example left out) and without its report of the slowest examples.
+bundle exec rspec --require "$ECOSYSTEM_ADAPTER" --no-profile --format progress

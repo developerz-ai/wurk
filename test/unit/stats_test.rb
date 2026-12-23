@@ -161,6 +161,14 @@ class StatsTest < Wurk::Test::UnitCase
     end
   end
 
+  def test_total_concurrency_sums_threads_across_identities
+    Wurk::Test::PROCESSES_MUTEX.synchronize do
+      register_identity!('concurrency' => '7')
+
+      assert_operator Wurk::Stats.new.total_concurrency, :>=, 7
+    end
+  end
+
   def test_workers_size_ignores_missing_busy_field
     register_identity!
 

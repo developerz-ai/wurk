@@ -183,7 +183,7 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
   end
 
   def test_swarm_restart_families_only_with_a_snapshot
-    snap = Wurk::Swarm::RestartCounters::Snapshot.new({ crash: 2, recycle: 1, liveness: 0, rolling: 4 }, 3)
+    snap = Wurk::Swarm::RestartCounters::Snapshot.new({ crash: 2, recycle: 1, liveness: 0, rolling: 4 }, 3, {})
     families = parse(@collector.render(swarm: snap))
 
     assert_in_delta(2.0, families['wurk_swarm_child_restarts_total'][{ 'reason' => 'crash' }])
@@ -216,6 +216,36 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     assert_equal [3.0, 2.0], reclaimed
     assert_in_delta(4.0, after['wurk_scheduler_promoted_total'][{ 'set' => 'schedule' }] -
                          before['wurk_scheduler_promoted_total'][{ 'set' => 'schedule' }])
+  end
+
+  # The swarm parent returns a dead child's jobs itself. Its counts outlive the child
+  # that serves them, so they are never added to that child's: the sum would drop with
+  # every new child, and Prometheus would count the parent's part again.
+  def test_the_swarm_parents_reclaims_are_series_of_their_own
+    families = %w[wurk_reaper_reclaimed_total wurk_poison_kills_total wurk_jobs_reclaimed_total]
+    before = parse(@collector.render).slice(*families)
+    snap = Wurk::Swarm::RestartCounters::Snapshot.new({}, 0, { reaper_reclaimed: 5, poison_kills: 2 })
+    after = parse(@collector.render(swarm: snap)).slice(*families)
+    swarm = { 'source' => 'swarm' }
+
+    assert_equal([5.0, 2.0, 5.0], families.map { |name| after[name].delete(swarm) })
+    assert_equal before, after, "the child's own series do not move"
+    refute(before.values.any? { |series| series.key?(swarm) }, 'no swarm, no series')
+  end
+
+  # A child inherits its parent's memory, and the parent's counts are not its own.
+  def test_a_forked_child_starts_its_counters_from_zero
+    counters = Wurk::Metrics::ProcessCounters
+    counters.increment(:poison_kills, 3)
+    pid = fork do
+      inherited = counters.value(:poison_kills)
+      counters.increment(:poison_kills)
+      exit!([inherited, counters.value(:poison_kills)] == [0, 1] ? 0 : 1)
+    end
+    _, status = Process.wait2(pid)
+
+    assert_predicate status, :success?, 'the child reported what its parent had counted'
+    assert_operator counters.value(:poison_kills), :>=, 3
   end
 
   def test_redis_pool_gauges_and_checkout_timeouts
@@ -258,7 +288,48 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     assert_equal (100 - cap) + (100 - cap - 1), kept['other'][0]
   end
 
+  # Prometheus reads a counter that goes down as a restart, so a class may not
+  # change sides between two scrapes: not when a later one overtakes it, and not
+  # past the point where the accumulator folds classes by itself.
+  def test_a_duration_series_never_goes_down
+    acc = Wurk::Metrics::Accumulator.new
+    random = Random.new(7)
+    last = {}
+    Wurk::Test.with_constants(Wurk::Metrics::Accumulator, MAX_LIFETIME_CLASSES: 30) do
+      60.times do |round|
+        50.times { acc.add(nil, "K#{random.rand((round / 2) + 1)}", 0, 10**random.rand(6), true) }
+        series = duration_series(acc)
+
+        assert_empty(last.reject { |key, value| series.fetch(key, 0) >= value })
+        last = series
+      end
+    end
+
+    assert_equal Wurk::Metrics::ProcessFamilies::HISTOGRAM_CLASSES + 1, last.keys.map(&:first).uniq.size
+  end
+
+  # A healthy Redis answers in a few hundred microseconds.
+  def test_a_sub_millisecond_round_trip_is_not_rounded_away
+    process("#{HOST}:101:#{NONCE}", busy: 0, beat: Time.now.to_f)
+    { '180' => 0.00018, '42' => 0.000042, '1499' => 0.001499 }.each do |micros, seconds|
+      @redis.call('HSET', "#{HOST}:101:#{NONCE}", 'rtt_us', micros)
+      @now += 10
+
+      assert_in_delta seconds, parse(@collector.render)['wurk_process_redis_rtt_seconds'][{ 'pid' => '101' }], 1e-9
+    end
+  end
+
   private
+
+  # { [class, 'count' | 'sum' | bucket index] => value } as /metrics exports it.
+  def duration_series(acc)
+    Wurk::Metrics::ProcessFamilies.send(:capped_durations, acc.lifetime)
+                                  .each_with_object({}) do |(klass, (count, ms, hist)), out|
+      out[[klass, 'count']] = count
+      out[[klass, 'sum']] = ms
+      hist.each_with_index { |n, i| out[[klass, i]] = n }
+    end
+  end
 
   def starve(pool)
     release = Queue.new

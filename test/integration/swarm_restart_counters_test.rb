@@ -2,6 +2,7 @@
 
 require_relative '../test_helper'
 require 'net/http'
+require 'securerandom'
 require 'socket'
 
 # Real forks, real Redis, a real health listener: a SIGKILLed child shows up
@@ -15,6 +16,7 @@ class SwarmRestartCountersIntegrationTest < Wurk::Test::UnitCase
 
   def setup
     super
+    Wurk::Metrics::ProcessCounters.reset! # this process is the swarm parent
     @queue_name = "restartctr-#{::Process.pid}-#{object_id}-q"
     @port = free_port
     @config = Wurk::Configuration.new
@@ -26,6 +28,8 @@ class SwarmRestartCountersIntegrationTest < Wurk::Test::UnitCase
   end
 
   def teardown
+    @observer&.call('DEL', "queue:#{@queue_name}")
+    @observer&.call('SREM', 'queues', @queue_name)
     @observer&.close
     @config&.reset_redis_pools!
   ensure
@@ -46,10 +50,60 @@ class SwarmRestartCountersIntegrationTest < Wurk::Test::UnitCase
     end
   end
 
+  # The parent returns a killed child's jobs. Killing every child after that
+  # leaves /metrics to one that took the port over and was forked with the
+  # parent's count in its memory: it must report the job, and once.
+  def test_a_job_the_parent_returned_is_counted_once_by_whoever_takes_the_port
+    with_swarm(count: 2) do |swarm, original|
+      kill_with_a_stranded_job(original)
+      seen = swarm.children.keys.map do |pid|
+        ::Process.kill('KILL', pid)
+
+        assert wait_for(40) { swarm.children.size == 2 && !swarm.children.key?(pid) }, "#{pid} was not replaced"
+        wait_for(40) { reclaimed }
+      end
+
+      assert_equal [1], seen.uniq
+    end
+  end
+
+  def test_a_rolling_restart_does_not_count_a_returned_job_again
+    with_swarm do |swarm, original|
+      kill_with_a_stranded_job(original)
+      before = wait_for(30) { swarm.children.keys.first }
+      swarm.rolling_restart
+
+      assert wait_for(60) { swarm.children.size == 1 && !swarm.children.key?(before) }, 'the child was not replaced'
+      assert_equal([1, 1], wait_for(40) { (value = reclaimed) && [value, restarts('rolling')] })
+    end
+  end
+
+  class StrandedJob
+    include Wurk::Job
+
+    def perform; end
+  end
+
   private
 
-  def with_swarm
-    swarm = Wurk::Swarm.new(topology: Wurk::Topology.flat(count: 1, queues: [@queue_name], concurrency: 1),
+  def kill_with_a_stranded_job(pid)
+    assert_equal 0, wait_for(30) { reclaimed }, 'no child ever served /metrics'
+    strand_job_on(pid)
+    ::Process.kill('KILL', pid)
+
+    assert_equal 1, wait_for(30) { (value = reclaimed)&.positive? && value }, 'the reclaim was not counted'
+  end
+
+  # What a child SIGKILLed mid-job leaves behind: the payload on its private list.
+  def strand_job_on(pid)
+    list = Wurk::Fetcher::Reliable.private_queue_name("queue:#{@queue_name}", pid: pid)
+    payload = { 'class' => StrandedJob.name, 'args' => [], 'jid' => SecureRandom.hex(12), 'queue' => @queue_name,
+                'retry' => false }
+    @observer.call('LPUSH', list, Wurk.dump_json(payload))
+  end
+
+  def with_swarm(count: 1)
+    swarm = Wurk::Swarm.new(topology: Wurk::Topology.flat(count: count, queues: [@queue_name], concurrency: 1),
                             config: @config, shutdown_timeout: SHUTDOWN_TIMEOUT)
     original = swarm.boot(install_signals: false).first
     supervisor = Thread.new { swarm.supervise }
@@ -63,10 +117,13 @@ class SwarmRestartCountersIntegrationTest < Wurk::Test::UnitCase
     stop_supervisor_thread(supervisor, 15) if supervisor
   end
 
+  def restarts(reason) = metric(/^wurk_swarm_child_restarts_total\{reason="#{reason}"\} (\d+)$/)
+
+  def reclaimed = metric(/^wurk_jobs_reclaimed_total\{source="swarm"\} (\d+)$/)
+
   # nil until a child answers /metrics.
-  def restarts(reason)
-    body = Net::HTTP.get(URI("http://127.0.0.1:#{@port}/metrics"))
-    body[/^wurk_swarm_child_restarts_total\{reason="#{reason}"\} (\d+)$/, 1]&.to_i
+  def metric(line)
+    Net::HTTP.get(URI("http://127.0.0.1:#{@port}/metrics"))[line, 1]&.to_i
   rescue SystemCallError, IOError, Net::ReadTimeout
     nil
   end

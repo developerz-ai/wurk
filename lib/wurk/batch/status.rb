@@ -28,9 +28,15 @@ module Wurk
         data ? self.data_hash = data : reload!
       end
 
-      # The four set sizes #summary takes, as one pipeline's commands.
+      # What #summary takes, as one pipeline's commands.
       def self.summary_commands(bid)
-        %w[failed died kids jids].map { |set| ['SCARD', "b-#{bid}-#{set}"] }
+        %w[failed died kids].map { |set| ['SCARD', "b-#{bid}-#{set}"] } << running_command(bid)
+      end
+
+      # Positive while a job or a child batch still runs. Redis keeps no empty set,
+      # so one command answers for both.
+      def self.running_command(bid)
+        ['EXISTS', "b-#{bid}-jids", "b-#{bid}-pkids"]
       end
 
       # False when no `b-<bid>` hash exists — a well-formed bid that was never
@@ -51,13 +57,13 @@ module Wurk
       def invalidated?     = @data['invalidated'] == '1'
 
       # `:complete` fires when the live jids set is empty (every job has
-      # either succeeded or died). Hash field is set by the server callback;
-      # falling back to a recompute keeps Status accurate even if the
-      # callback dispatch is in flight.
+      # either succeeded or died) and no child batch is still running. Hash
+      # field is set by the server callback; falling back to a recompute keeps
+      # Status accurate even if the callback dispatch is in flight.
       def complete?
         return true if @data['complete'] == '1'
 
-        complete_with?(live_jids_count)
+        complete_with?(Wurk.redis { |conn| conn.call(*Status.running_command(@bid)) })
       end
 
       def failed_jids
@@ -91,22 +97,23 @@ module Wurk
       end
 
       # JSON-serializable snapshot used by the polling middleware / web UI.
-      # Field names are wire-compat with Sidekiq Pro's BatchStatus. The four
-      # set reads it needs ride one pipeline.
+      # Field names are wire-compat with Sidekiq Pro's BatchStatus. The set
+      # reads it needs ride one pipeline.
       def data
-        failed, dead, kids, live = set_snapshot
-        header(live).merge('failed_jids' => failed, 'dead_jids' => dead, 'child_count' => kids.to_i)
+        failed, dead, kids, running = set_snapshot
+        header(running).merge('failed_jids' => failed, 'dead_jids' => dead, 'child_count' => kids.to_i)
       end
 
       # #data for a listing row: the failed and dead jid sets by size rather
       # than by member, so a page of batches with ten thousand failures each
-      # is 25 rows and not 250,000 jids. `sizes` are the replies to
+      # is 25 rows and not 250,000 jids. `replies` are the replies to
       # .summary_commands when the caller pipelined them for a whole page.
-      def summary(sizes = nil)
-        failed, dead, kids, live = sizes || Wurk.redis do |conn|
+      def summary(replies = nil)
+        failed, dead, kids, running = replies || Wurk.redis do |conn|
           conn.pipelined { |pipe| Status.summary_commands(@bid).each { |cmd| pipe.call(*cmd) } }
         end
-        header(live).merge('failed_count' => failed.to_i, 'dead_count' => dead.to_i, 'child_count' => kids.to_i)
+        header(running)
+          .merge('failed_count' => failed.to_i, 'dead_count' => dead.to_i, 'child_count' => kids.to_i)
       end
 
       # Blocks the current thread until `complete?` is true. Test/util only —
@@ -127,16 +134,17 @@ module Wurk
       # succeed/fail without a batch to ack against and this batch's callbacks
       # won't fire. The *parent* is not left waiting on a child that no longer
       # exists: when this was the last thing it waited on, its callbacks fire
-      # here.
+      # here. Nor is it left dead for one: a death this batch cascaded up goes
+      # with it, unless the parent's own jobs or another child still hold one.
       def delete
         reload!
         parent = parent_bid.to_s
-        own    = Batch.keys_for(@bid)
-        pending, live, kids = Wurk.redis do |conn|
+        own = Batch.keys_for(@bid)
+        parent_state = Wurk.redis do |conn|
           Wurk::Lua::Loader.eval_cached(conn, :batch_delete, keys: delete_keys(own, parent),
                                                              argv: [@bid, own.size, parent.empty? ? '0' : '1'])
-        end.map(&:to_i)
-        Callbacks.maybe_fire(parent, pending: pending, live: live, kids: kids) unless parent.empty?
+        end
+        detach_from_parent(parent, parent_state) unless parent.empty?
         nil
       end
 
@@ -147,7 +155,15 @@ module Wurk
 
       private
 
-      def header(live)
+      # The snapshot #delete loaded still says whether this batch ever died, and so
+      # whether the parent's mark can be on its account.
+      def detach_from_parent(parent, state)
+        pending, live, kids = state.map(&:to_i)
+        Callbacks.clear_death_on_recovery(parent) if death_at
+        Callbacks.maybe_fire(parent, pending: pending, live: live, kids: kids)
+      end
+
+      def header(running)
         {
           'bid' => @bid,
           'total' => total,
@@ -157,7 +173,7 @@ module Wurk
           'complete_at' => complete_at,
           'success_at' => success_at,
           'death_at' => death_at,
-          'complete' => complete_with?(live.to_i),
+          'complete' => complete_with?(running),
           'invalidated' => invalidated?,
           'description' => description,
           'parent_bid' => parent_bid,
@@ -169,14 +185,15 @@ module Wurk
         @data = raw.is_a?(Hash) ? raw : raw.each_slice(2).to_h
       end
 
-      # [failed jids, dead jids, child count, live count] in one round trip.
+      # [failed jids, dead jids, child count, .running_command's reply] in one
+      # round trip.
       def set_snapshot
         Wurk.redis do |conn|
           conn.pipelined do |pipe|
             pipe.call('SMEMBERS', "b-#{@bid}-failed")
             pipe.call('SMEMBERS', "b-#{@bid}-died")
             pipe.call('SCARD', "b-#{@bid}-kids")
-            pipe.call('SCARD', "b-#{@bid}-jids")
+            pipe.call(*Status.running_command(@bid))
           end
         end
       end
@@ -188,12 +205,8 @@ module Wurk
         keys.concat(tags.map { |t| "tags:#{t}" })
       end
 
-      def complete_with?(live)
-        @data['complete'] == '1' || (total.positive? && live.zero?)
-      end
-
-      def live_jids_count
-        Wurk.redis { |conn| conn.call('SCARD', "b-#{@bid}-jids") }.to_i
+      def complete_with?(running)
+        @data['complete'] == '1' || (total.positive? && running.to_i.zero?)
       end
 
       def numeric_or_nil(val)

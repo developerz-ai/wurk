@@ -22,6 +22,7 @@ class IterableEnumeratorsTest < Wurk::Test::UnitCase
 
     def count = @ids.size
     def first = Record.new(@ids.first)
+    def loaded? = true
 
     def from(start)
       @ids.select { |i| start.nil? || i >= start }

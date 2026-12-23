@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'rbconfig'
 require_relative 'redis_pool'
 require_relative 'pool_checkout'
 require_relative 'middleware/chain'
@@ -13,6 +14,10 @@ module Wurk
   #
   # Spec: docs/target/sidekiq-free.md §5 (Sidekiq::Capsule).
   class Capsule
+    NOT_APP_CODE = ['<internal:', "#{::File.expand_path('..', __dir__)}/", "#{::RbConfig::CONFIG['rubylibdir']}/"].freeze
+    REDIS_GEM_FRAME = %r{/(?:redis-client|hiredis-client|connection_pool)-[^/]+/}
+    private_constant :NOT_APP_CODE, :REDIS_GEM_FRAME
+
     attr_reader :name, :queues, :mode, :weights, :config, :watchdog
     attr_accessor :concurrency, :fetcher
 
@@ -52,6 +57,9 @@ module Wurk
       # frozen capsule disconnected the pool and then raised FrozenError on the
       # memo, leaving `redis_pool` answering with a shut-down pool for good.
       @pools = {}
+      # Who built each of them, for Configuration's late `redis=` warning.
+      # Mutable for the same reason.
+      @pool_builders = {}
       @client_chain = nil
       @server_chain = nil
       @server_middleware_seen = []
@@ -127,6 +135,13 @@ module Wurk
       self
     end
 
+    # What #prepare! builds its fetcher from. Asked by `wurk boot-check` too,
+    # which must refuse what a boot would without running `config[:fetch_setup]`.
+    def fetcher_class
+      klass = @config[:fetch_class] || Wurk::Fetcher::Reliable
+      klass.respond_to?(:new) ? klass : raise(ArgumentError, "fetch_class must be a class, got #{klass.inspect}")
+    end
+
     # True once this capsule has been prepared to run jobs — `prepare_shared!`
     # in the swarm parent before the fork, `prepare!` in the child at boot.
     # Only then is the memoized chain the one the workers run, and only then
@@ -183,7 +198,7 @@ module Wurk
     MIN_POOL_SIZE = 10
 
     def redis_pool
-      @pools[:main] ||= build_pool(size: main_pool_size, name: "#{@name}-main")
+      @pools[:main] ||= build_pool(:main, size: main_pool_size, name: "#{@name}-main")
     end
 
     # Dedicated pool for the reliable fetcher's blocking BLMOVE: one slot per
@@ -191,7 +206,7 @@ module Wurk
     # fetch at once. Keeping fetch off the main pool is what lets an idle worker
     # hold zero main-pool connections again.
     def fetch_redis_pool
-      @pools[:fetch] ||= build_pool(size: @concurrency, name: "#{@name}-fetch")
+      @pools[:fetch] ||= build_pool(:fetch, size: @concurrency, name: "#{@name}-fetch")
     end
 
     # Disconnect and drop cached pools. Called by Wurk::Swarm just before fork
@@ -202,6 +217,7 @@ module Wurk
     def reset_redis_pools!
       @pools.each_value(&:disconnect!)
       @pools.clear
+      @pool_builders.clear
     end
 
     # The fork-path form: closes idle sockets but keeps every pool usable, for a
@@ -213,6 +229,10 @@ module Wurk
     def redis_pools_built?
       !@pools.empty?
     end
+
+    # `path:line` of the code outside Wurk that made this capsule build its
+    # first pool; nil when none is built.
+    def redis_pool_builder = @pool_builders.each_value.first
 
     def redis(idempotent: false, &)
       PoolCheckout.with(redis_pool, idempotent, &)
@@ -237,6 +257,11 @@ module Wurk
     def logger
       @config.logger
     end
+
+    # Middleware and fetchers hold a capsule as their `config` and report errors
+    # through it, some from an `ensure` after `perform` returned: a NoMethodError
+    # there sends a finished job to the retry set.
+    def handle_exception(...) = @config.handle_exception(...)
 
     # No-op in OSS. Reserved for Pro/Ent hooks that need to flush per-capsule
     # state on shutdown. Manager#stop invokes this in `ensure` so the contract
@@ -287,8 +312,7 @@ module Wurk
     # `config[:fetch_setup]` callable, if present, is handed the freshly built
     # fetcher so it can configure it before the manager starts pulling work.
     def build_fetcher
-      klass = @config[:fetch_class] || Wurk::Fetcher::Reliable
-      fetcher = klass.new(self)
+      fetcher = fetcher_class.new(self)
       setup = @config[:fetch_setup]
       setup.call(fetcher) if setup.respond_to?(:call)
       fetcher
@@ -314,10 +338,16 @@ module Wurk
       raise ArgumentError, "queue name cannot be empty: `#{entry}`" if qname.empty?
       return [qname, 0] if weight.nil?
 
-      weight = Integer(weight)
+      weight = queue_weight(weight, entry)
       raise ArgumentError, "queue weight must not be negative: `#{entry}`" if weight.negative?
 
       [qname, weight]
+    end
+
+    def queue_weight(weight, entry)
+      Integer(weight)
+    rescue ArgumentError, TypeError
+      raise ArgumentError, "queue weight must be a whole number: `#{entry}`"
     end
 
     def detect_mode(parsed)
@@ -343,8 +373,18 @@ module Wurk
       @config.redis_config[:size] || [@concurrency + POOL_HEADROOM, MIN_POOL_SIZE].max
     end
 
-    def build_pool(size:, name:)
+    def build_pool(kind, size:, name:)
+      @pool_builders[kind] = calling_code
       @config.new_redis_pool(size, name)
+    end
+
+    # The first frame outside Wurk, its Redis gems and Ruby's own library.
+    def calling_code
+      frame = caller_locations.find do |location|
+        path = location.absolute_path || location.path
+        path && !path.start_with?(*NOT_APP_CODE) && !REDIS_GEM_FRAME.match?(path)
+      end
+      frame && "#{frame.path}:#{frame.lineno}"
     end
   end
 end

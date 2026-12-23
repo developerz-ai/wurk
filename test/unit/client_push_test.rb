@@ -346,10 +346,24 @@ class ClientPushTest < Wurk::Test::UnitCase
     assert_nil Thread.current[:wurk_via_pool]
   end
 
-  def test_class_via_rejects_reentrant_call
-    Wurk::Client.via(Object.new) do
-      assert_raises(RuntimeError) { Wurk::Client.via(Object.new, &NOOP) }
+  # The inner block's pool wins inside it, and the outer one is back after it,
+  # however the inner block ended.
+  def test_class_via_nests_and_restores_the_outer_pool
+    used = []
+    outer = fake_pool { used << :outer }
+    inner = fake_pool { used << :inner }
+    push = -> { Wurk::Client.new.push(base_item) }
+
+    Wurk::Client.via(outer) do
+      push.call
+      Wurk::Client.via(inner, &push)
+      push.call
+      assert_raises(IOError) { Wurk::Client.via(inner) { raise IOError, 'boom' } }
+      push.call
     end
+
+    assert_equal %i[outer inner outer outer], used
+    assert_nil Thread.current[:wurk_via_pool]
   end
 
   def test_class_via_rejects_nil_pool

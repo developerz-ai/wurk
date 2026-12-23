@@ -26,6 +26,10 @@ module Wurk
     # observing Redis traffic see the same pattern.
     PAGE_SIZE = 50
 
+    # A jid JSON writes as it is, so a payload that lacks it is another job's.
+    PLAIN_JID = /\A[\w.:-]+\z/
+    private_constant :PLAIN_JID
+
     # One read of #snapshot: `size`, `latency`, `paused` as their methods
     # answer them, and `records`, the page's JobRecords.
     Snapshot = Data.define(:size, :latency, :paused, :records) do
@@ -118,9 +122,16 @@ module Wurk
       end
     end
 
-    # O(n) scan. Returns nil if no job matches.
+    # O(n) scan. Returns nil if no job matches, and for a nil jid. Only a payload
+    # that holds the jid's text is parsed.
     def find_job(jid)
-      each { |record| return record if record.jid == jid }
+      return if jid.nil?
+
+      plain = jid.is_a?(::String) && jid.match?(PLAIN_JID)
+      each do |record|
+        next if plain && !record.value.include?(jid)
+        return record if record.jid == jid
+      end
       nil
     end
 
@@ -152,7 +163,7 @@ module Wurk
 
       job = Wurk.load_json(payload)
       JobRecord.latency_from(job['enqueued_at'] || job['created_at'])
-    rescue ::JSON::ParserError
+    rescue ::JSON::ParserError, ::EncodingError, ::TypeError, ::ArgumentError, ::NoMethodError # a stamp that is no time
       0.0
     end
 

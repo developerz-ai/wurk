@@ -65,7 +65,7 @@ class SidekiqCronTest < Wurk::Test::UnitCase
 
     assert_equal %w[natural no_class seconds zone], errors.keys.sort
     assert_match(/not a 5-field crontab/, errors['natural'].first)
-    assert_match(/not a timezone/, errors['seconds'].first)
+    assert_match(/seconds field/, errors['seconds'].first)
     assert_match(/not a timezone/, errors['zone'].first)
     assert_equal ["'klass' (or class) must be set"], errors['no_class']
     assert_equal ['ok'], Sidekiq::Cron::Job.all.map(&:name)

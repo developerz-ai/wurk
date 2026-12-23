@@ -16,7 +16,7 @@ vi.mock('../hooks/useSSE', () => ({
   useSSE: () => ({ stats: () => sse.stats, statsAt: () => sse.statsAt, connected: () => sse.connected }),
 }));
 
-const STATS = { processed: 1200, failed: 12, enqueued: 3, busy: 1, scheduled: 4, retries: 0, dead: 2, latency: 0.4, processes: 2, queues: [] };
+const STATS = { processed: 1200, failed: 12, enqueued: 3, busy: 1, scheduled: 4, retries: 0, dead: 2, latency: 0.4, processes: 2, concurrency: 60, expired: 0, queues: [] };
 const HISTORY = { bucket: '1m', window: 3600, series: [] };
 
 /** Route every fetch the page makes; `stats` decides which branch renders. */
@@ -130,5 +130,51 @@ describe('Health notices strip', () => {
 
     expect(await screen.findByText(t('notices.unconsumed', { names: 'orphan' }))).toBeInTheDocument();
     expect(screen.getByRole('region', { name: t('notices.title') })).toBeInTheDocument();
+  });
+});
+
+describe('Dashboard tile captions', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stub(stats: object, history: (bucket: string) => unknown[] = () => []) {
+    return vi.fn(async (url: string) => {
+      const bucket = /\/api\/history\/(\w+)/.exec(url)?.[1];
+      const body = bucket ? { bucket, window: 0, series: history(bucket) } : { ...STATS, ...stats };
+      return { ok: true, status: 200, json: async () => body } as Response;
+    });
+  }
+
+  it('says what Expired counts and how many threads are in use', async () => {
+    vi.stubGlobal('fetch', stub({ busy: 24, concurrency: 60 }));
+    renderDashboard();
+    expect(await screen.findByText('Dropped past their expiry')).toBeInTheDocument();
+    expect(screen.getByText('24 of 60 threads')).toBeInTheDocument();
+  });
+
+  it('says that no worker is running instead of "0 of 0 threads"', async () => {
+    vi.stubGlobal('fetch', stub({ busy: 0, concurrency: 0, processes: 0 }));
+    renderDashboard();
+    expect(await screen.findByText('No workers')).toBeInTheDocument();
+  });
+
+  it('gives the count when there is no hour before to compare with', async () => {
+    const minutes = Array.from({ length: 180 }, (_, i) => ({ at: i * 60, processed: i < 170 ? 0 : 5, failed: 0 }));
+    vi.stubGlobal('fetch', stub({}, () => minutes));
+    renderDashboard();
+    expect(await screen.findByText('45 in the last hour')).toBeInTheDocument();
+    expect(screen.getByText('0 in the last hour')).toBeInTheDocument();
+  });
+
+  // hh:02 at a steady 100 jobs a minute: the hourly bucket under way holds 2
+  // minutes, which against the whole hour before it read as -97%.
+  it('compares whole hours whatever range the chart is on', async () => {
+    const now = 1_766_484_120;
+    const minutes = Array.from({ length: 1440 }, (_, i) => ({ at: now - (1439 - i) * 60, processed: i === 1439 ? 0 : 100, failed: i % 2 }));
+    const hours = Array.from({ length: 720 }, (_, i) => ({ at: now - 120 - (719 - i) * 3600, processed: i === 719 ? 200 : 6000, failed: i === 719 ? 1 : 30 }));
+    const fetch = stub({}, (bucket) => (bucket === '1h' ? hours : minutes));
+    vi.stubGlobal('fetch', fetch);
+    renderPage('/?days=30', '/', Dashboard, { toasts: false });
+    await waitFor(() => expect(screen.getAllByText('0%')).toHaveLength(2));
+    expect(fetch.mock.calls.some(([url]) => url.includes('/api/history/1h'))).toBe(true);
   });
 });
