@@ -4,6 +4,7 @@ import type { ParentProps } from 'solid-js';
 import Nav from './Nav';
 import { renderRouter } from '../test-router-adapter';
 import { NAV_PANES, paneLabel } from '../navPanes';
+import { appHref } from '../basePath';
 
 function client() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -40,7 +41,7 @@ describe('nav rail', () => {
     const links = [...container.querySelectorAll('ul li a.wurk-navlink')] as HTMLAnchorElement[];
 
     expect(links.length).toBe(NAV_PANES.length);
-    expect(links.map((link) => link.getAttribute('href'))).toEqual(NAV_PANES.map((pane) => pane.to));
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(NAV_PANES.map((pane) => appHref(pane.to)));
     expect(links.map((link) => link.textContent?.trim())).toEqual(
       NAV_PANES.map((pane) => paneLabel(pane)),
     );

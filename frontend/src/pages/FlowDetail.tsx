@@ -6,7 +6,7 @@ import { useParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { formatNumber, relativeTime, truncate } from '../utils';
 import { SkeletonCards } from '../components/Skeleton';
-import { basePath } from '../basePath';
+import { appHref, basePath } from '../basePath';
 import { getJSON, post } from '../http';
 import { notifyError } from '../toast';
 import { useMeta } from '../hooks/useMeta';
@@ -215,7 +215,7 @@ function NodeTable(props: { nodes: FlowNodeData[] }) {
                 <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
                   {/* The node's batch is what carries its completion, and the
                       batch page is where its jobs already render. */}
-                  <a href={`/batches/${node.bid}`} title={node.jid}>{truncate(node.jid, 12)}</a>
+                  <a href={appHref(`/batches/${node.bid}`)} title={node.jid}>{truncate(node.jid, 12)}</a>
                 </td>
                 <td style={{ color: node.error ? 'var(--danger)' : undefined }} title={node.error ?? ''}>
                   {node.error ? truncate(node.error, 48) : '—'}
@@ -263,7 +263,7 @@ export default function FlowDetail() {
       <Match when={q.isPending}>
         <div>
           <div class="section-header" style={{ gap: '0.75rem' }}>
-            <a href="/flows" class="btn btn-sm">← {t('nav.flows')}</a>
+            <a href={appHref('/flows')} class="btn btn-sm">← {t('nav.flows')}</a>
           </div>
           <div style={{ 'margin-top': '1rem' }}>
             <SkeletonCards count={8} />
@@ -280,7 +280,7 @@ export default function FlowDetail() {
           return (
             <div>
               <div class="section-header" style={{ gap: '0.75rem' }}>
-                <a href="/flows" class="btn btn-sm">← {t('nav.flows')}</a>
+                <a href={appHref('/flows')} class="btn btn-sm">← {t('nav.flows')}</a>
                 <h1 class="page-title" style={{ margin: 0, 'font-family': 'monospace', 'font-size': '16px' }}>
                   {data().fid}
                 </h1>
