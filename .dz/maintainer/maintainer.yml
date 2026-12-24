@@ -4,8 +4,9 @@
 # FULLY AI-MAINTAINED (2026-10-10; the 2026-10-14 members split reversed 2026-10-23, owner ruling:
 # "wurk and ultimate should be full ai maintained"). For everyone, org members and collaborators
 # included, and for the dependency bots, the agent handles issues, pull requests and updates end to
-# end: it triages, answers or stays silent, reviews, declines with a reason, merges on green, and
-# closes what has stalled on its reporter or author. `escalate.ask_before_acting` is empty (owner
+# end: it triages, answers or stays silent, reviews, declines with a reason, and closes what
+# has stalled on its reporter or author. It merges its own and the dependency bots' pull requests; a
+# person with write access merges the rest (owner ruling 2026-12-24). `escalate.ask_before_acting` is empty (owner
 # ruling 2026-12-05), so a human is asked only for the platform's hardcoded categories
 # (security, license, CLA). Each week the `release-due` checkup judges whether a release is needed and files the bump when so, and release.yml publishes;
 # `release.manager` stays `none`.
@@ -186,15 +187,14 @@ pr:
   # held for a human (`escalate.ask_before_acting` below is empty, owner ruling 2026-12-05); the
   # required checks and the agent's review are what gate it.
   auto_merge: true
-  # WHOSE pull requests the bot merges and babysits: every author's (owner ruling 2026-10-23: "wurk
-  # and ultimate should be full ai maintained"; it reverses the 2026-10-14 `not_project` scope that
-  # left members' PRs to their authors). `any`: the bot's own, the dependency bots', outside
-  # contributors', and org members' and collaborators' alike: reviewed, babysat, merged on green.
+  # WHOSE pull requests the bot merges: its own and the dependency bots' (owner ruling 2026-12-24; it
+  # narrows the "every author" scope of 2026-10-23). It reviews everyone else's, and a person with write
+  # access merges those once CI is green and every comment is resolved.
   # An OUTSIDE PR that changes CI, release or publish automation is still declined by the
   # `non_goals` line above (security review, 2026-10-14): an auto-merged workflow edit would run
   # beside the release job's RubyGems OIDC identity. Whether an author is outside is the platform's
   # read of their real repo permission, never `author_association`.
-  auto_merge_scope: any
+  auto_merge_scope: own_and_dependency_bots
   # The `main-protection` ruleset's own, named here so the agent knows which red
   # check is the author's to fix. The ruleset is still the gate; this list is
   # what the stalled-PR sweep and the merge gate read. Re-check against
