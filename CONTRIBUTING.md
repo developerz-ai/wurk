@@ -248,8 +248,8 @@ every comment it posts is marked as coming from a bot. What that means for you:
   never closes first. As the reporter, reply to keep your issue open.
   <!-- Updated by editor:policy[bot]. -->
 - **Pull requests.** A maintainer merges your PR when the required checks are green and the
-  review has nothing left open; nobody has to click, provided every commit is
-  attributed to a GitHub account (step 1 under [Pull requests](#pull-requests)).
+  review has nothing left open, provided every commit is attributed to a
+  GitHub account (step 1 under [Pull requests](#pull-requests)).
   The `main-protection` ruleset is the single authority for which checks a merge
   requires — read the live list with `gh api repos/developerz-ai/wurk/rulesets`
   rather than trusting any copy in the docs. When the next move is yours (a red
