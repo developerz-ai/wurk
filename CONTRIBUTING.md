@@ -238,7 +238,7 @@ These are non-negotiable — they're what keep Wurk a true drop-in:
 ## How this project is maintained
 
 Wurk is AI-managed. The [developerz.ai](https://developerz.ai) maintainer agent
-triages issues, reviews and merges pull requests, and lands dependency updates;
+triages issues, reviews pull requests, and lands dependency updates;
 every comment it posts is marked as coming from a bot. What that means for you:
 
 - **Issues.** A bug report needs steps, expected, actual and version. If the
@@ -247,7 +247,7 @@ every comment it posts is marked as coming from a bot. What that means for you:
   issues quiet for 60 days are swept: the agent posts a comment before closing,
   never closes first. As the reporter, reply to keep your issue open.
   <!-- Updated by editor:policy[bot]. -->
-- **Pull requests.** A PR merges when the required checks are green and the
+- **Pull requests.** A maintainer merges your PR when the required checks are green and the
   review has nothing left open; nobody has to click, provided every commit is
   attributed to a GitHub account (step 1 under [Pull requests](#pull-requests)).
   The `main-protection` ruleset is the single authority for which checks a merge

@@ -205,7 +205,7 @@ Wurk is maintained by the [developerz.ai](https://developerz.ai) maintainer agen
 | You open | What happens |
 |---|---|
 | an issue | Triaged. A bug report needs steps, expected, actual and version; the agent asks for what is missing and closes the issue after 60 days without an answer |
-| a pull request | Reviewed by CodeRabbit and the agent, and merged once the required checks are green and nothing is left open in the review. When the next move is yours, the agent pings you, then closes it after 60 days |
+| a pull request | Reviewed by CodeRabbit and the agent, and merged by a maintainer once the required checks are green and nothing is left open in the review. When the next move is yours, the agent pings you, then closes it after 60 days |
 | a change the project will not take: breaking the Sidekiq contract, a paid tier, an outside change to CI or release automation | Declined, with the rule quoted |
 | a security report, a license question or a breaking change to Wurk's own API | A human decides |
 
