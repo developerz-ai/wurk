@@ -16,7 +16,7 @@ module Wurk
 
       SERVER = <<~RUBY
         coverage = ARGV.shift
-        %w[simplecov simplecov-cobertura].each { |name| require name } if coverage
+        %w[fast_rspec simplecov simplecov-cobertura].each { |name| require name } if coverage
         $stdout.sync = true
         while (line = $stdin.gets)
           request = JSON.parse(line)

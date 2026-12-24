@@ -139,7 +139,7 @@ class CoverageGateTest < Wurk::Test::UnitCase
   def judge(expected: %w[test/side_1_test.rb test/side_2_test.rb])
     ruby(<<~RUBY)
       require #{support('coverage_gate')}
-      require 'simplecov'
+      require #{support('coverage_profile')}
       SimpleCov.root #{@root.inspect}
       Wurk::Test::CoverageGate.new(root: #{@root.inspect}, expected: #{expected.inspect}).judge!
     RUBY

@@ -5,8 +5,9 @@ source 'https://rubygems.org'
 gemspec
 
 group :development, :test do
-  gem 'minitest', '>= 5.20'
-  gem 'minitest-parallel_fork'
+  # Minitest, its parallel_fork API, SimpleCov, and the RSpec that the matchers in
+  # lib/wurk/rspec.rb run on (RSpecMatchersTest). Never a gemspec dependency.
+  gem 'fast_rspec', '~> 1.0'
   gem 'rake', '>= 13.0'
   # Pinned to a patch line because `lint (rubocop)` is a required check and
   # Gemfile.lock is gitignored: a floating rubocop plus `NewCops: enable` let an
@@ -15,15 +16,8 @@ group :development, :test do
   gem 'rubocop', '~> 1.93.0', require: false
   gem 'rubocop-minitest', '~> 0.41.0', require: false
   gem 'rubocop-rake', '~> 0.7.1', require: false
-  # Pin to the 0.x line. SimpleCov 1.0 rewrote subprocess handling: the default
-  # `at_fork` proc now ignores the name argument and labels every child
-  # `(subprocess: #{subprocess_serial})`. Our parallel_fork coverage merge
-  # (test/test_helper.rb) passes a per-worker name so each worker writes a
-  # distinct resultset; under 1.0 the serial stays 0 for all workers (its only
-  # increment lives in the off-by-default Process._fork hook), so they collide
-  # on one key, clobber each other, and the merged report collapses far below
-  # the 90% gate. cobertura 4.0 requires simplecov ~> 1.0, so it pins with it.
-  gem 'simplecov', '~> 0.22', require: false
+  # The Cobertura formatter on fast_rspec's own SimpleCov. It still names simplecov as a
+  # dependency, so whatever needs SimpleCov requires fast_rspec first (test/support/coverage_profile.rb).
   gem 'simplecov-cobertura', '~> 3.2', require: false
 
   gem 'benchmark-ips'
@@ -53,12 +47,6 @@ group :test do
   # (#618). Cap json at 2.x for that leg only; json 2.x still runs on 4.0.
   gem 'json', '< 3' if rails_version.to_s.start_with?('7.1')
   gem 'sqlite3'
-  # The matchers in lib/wurk/rspec.rb run on rspec-expectations and rspec-mocks;
-  # an app that requires them already has both, and rspec-core runs one real
-  # spec in RSpecMatchersTest. Never a gemspec dependency.
-  gem 'rspec-core', require: false
-  gem 'rspec-expectations', require: false
-  gem 'rspec-mocks', require: false
   # Exercises Wurk::IterableJob::CsvEnumerator. Not a runtime dep — the gem
   # only touches CSV when the host has loaded it (`defined?(::CSV)` guard).
   gem 'csv'

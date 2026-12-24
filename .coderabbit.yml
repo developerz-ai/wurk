@@ -68,7 +68,7 @@ reviews:
         parse TS 7) and this repo runs no Stylelint: do not ask for either.
     - path: 'test/**'
       instructions: >
-        minitest-parallel_fork deals whole classes to forked workers, each on its
+        fast_rspec hands whole classes to forked workers, each on its
         own Redis DB, and a worker runs its classes and methods serially.
         `parallelize_me!` does nothing here (see test/CLAUDE.md). Do not ask to
         serialize tests against each other in-process. Do flag fixed sleeps, a

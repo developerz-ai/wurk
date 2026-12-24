@@ -55,6 +55,19 @@ class SuiteReportTest < Wurk::Test::UnitCase
     refute_includes @io.string, 'Skipped'
   end
 
+  # What test/support/suite_weights.rb is refreshed from.
+  def test_a_run_in_ci_prints_the_seconds_of_each_file
+    ENV['CI'] = 'true'
+    result = Minitest::Result.from(self)
+    result.time = 12.5
+    report = REPORT.new(@io)
+    report.start
+    2.times { report.record(result) }
+    report.report
+
+    assert_match(%r{^ +25\.0  test/unit/suite_report_test\.rb$}, @io.string)
+  end
+
   # A list entry that matches nothing is a hole waiting for a reason to fall into it.
   def test_every_allowed_reason_is_one_a_test_still_gives
     sources = Dir[File.expand_path('../{unit,integration,engine}/**/*_test.rb', __dir__)] - [__FILE__]

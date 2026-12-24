@@ -25,12 +25,14 @@ module Wurk
       SLOWEST = 15
 
       class << self
-        # File => seconds, gathered from the workers.
-        def seconds = @seconds ||= Hash.new(0.0)
-
         def ci? = !ENV['CI'].to_s.empty?
 
         def timings? = ci? || !ENV['WURK_TEST_TIMINGS'].to_s.empty?
+      end
+
+      def record(result)
+        super
+        seconds[SuiteWeights.file_of(result.klass) || result.klass.to_s] += result.time
       end
 
       def report
@@ -44,6 +46,9 @@ module Wurk
       def unexpected = reasons.keys.reject { |reason| ALLOWED.keys.any? { |allowed| allowed.match?(reason) } }
 
       private
+
+      # File => seconds that its tests took, whichever worker ran them.
+      def seconds = @seconds ||= Hash.new(0.0)
 
       def reasons
         results.select(&:skipped?).group_by { |result| result.failures.first.message.lines.first.to_s.strip }
@@ -66,29 +71,12 @@ module Wurk
       def loud?(reason) = unexpected.include?(reason)
 
       def print_slowest
-        files = self.class.seconds.select { |file, _| file.end_with?('_test.rb') }
+        files = seconds.select { |file, _| file.end_with?('_test.rb') }
         return if files.empty?
 
         io.puts "\nSlowest files (seconds; test/support/suite_weights.rb ranks them):"
         files.max_by(SLOWEST) { |_, seconds| seconds }.each do |file, seconds|
           io.puts format('%7.1f  %s', seconds, file)
-        end
-      end
-
-      # Prepended to Minitest's singleton. minitest-parallel_fork sends each worker's
-      # [count, assertions, results] to the parent; the timings ride along as a fourth.
-      module Workers
-        def parallel_fork_run_test_suite(suite, reporter, options)
-          started = Minitest.clock_time
-          super
-        ensure
-          SuiteReport.seconds[SuiteWeights.file_of(suite) || suite.name.to_s] += Minitest.clock_time - started
-        end
-
-        def parallel_fork_data_to_marshal = super + [SuiteReport.seconds.to_a]
-
-        def parallel_fork_data_from_marshal(data)
-          super.tap { |worker| worker[3].each { |file, seconds| SuiteReport.seconds[file] += seconds } }
         end
       end
     end
