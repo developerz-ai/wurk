@@ -58,7 +58,7 @@ Run its SDK-double tests from the repository root (no network reporting):
 NCPU=1 bin/rake test:unit TEST=demo/test/demo_canary_test.rb
 ```
 
-The explicit selection is required: default test globs omit `demo/test/`.
+CI runs them with the guards (`test/guards.txt`): `rake test` globs `test/` alone.
 
 ## Optional soak traffic
 

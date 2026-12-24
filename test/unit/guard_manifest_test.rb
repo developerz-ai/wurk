@@ -41,6 +41,14 @@ class GuardManifestTest < Minitest::Test
                  'these read docs: add them to test/guards.txt, or to EXEMPT here with the reason'
   end
 
+  # `rake test` globs test/ alone, so a demo test that is not listed runs nowhere.
+  def test_every_demo_test_is_a_guard
+    demo = Dir.glob('demo/test/**/*_test.rb', base: ROOT)
+
+    refute_empty demo
+    assert_empty demo - listed, 'add these to test/guards.txt: no other lane runs them'
+  end
+
   # Reads a doc but boots the dummy app, which the guards job does not build. The full
   # run on main still covers it, so a docs-only PR could only break it there.
   # release_helpers_test.rb builds its CHANGELOG.md and docs/changelog/ in a tmpdir and
