@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for agents in this repository. **Budget: under 12,000 chars** — the developerz.ai in-cluster loader keeps only the first 12,000 (`test/unit/ai_config_test.rb` holds the line). Move detail down, never raise the cap:
+**Budget: under 12,000 chars** (`test/unit/ai_config_test.rb`): the loader cuts the rest. Move detail down, never raise the cap:
 
 | Touching | Also read (auto-loads there) |
 |---|---|
@@ -36,9 +36,7 @@ Three pillars, all must stay true:
 - Merge a breaking change without a human decision.
 - Push a periodic or scheduled entry whose class this process cannot load. Claim and skip the occurrence, never push a bare class name: default retries turn it into a retry storm.
 
-## Finding code: ulsp
-
-Ask the `ulsp` MCP server before a grep and read loop: `explore` for where something is and how it works, `relations` for who calls it. Before you change a symbol run `impact`, and fix the cause its callers share. Grep stays right for strings, comments and config.
+**Finding code:** ask the `ulsp` MCP server before grep: `explore`, `impact`.
 
 ## Commands
 
