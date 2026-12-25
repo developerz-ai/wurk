@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Session end: stop every Redis this checkout started (bin/redis, bin/dev, agents).
+
+cd "$(dirname "$0")/.."
+shopt -s nullglob
+for dir in tmp/redis/*/; do
+  bin/redis down "$(basename "$dir")"
+done

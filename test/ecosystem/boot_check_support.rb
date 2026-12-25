@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'tmpdir'
 require_relative 'redis_guard'
+require_relative '../support/orphan_reaper'
 
 # A gem's own suite rarely boots a real worker, so it can stay green while the gem
 # does nothing in production. Each harness's boot_check.rb loads its gem into the
