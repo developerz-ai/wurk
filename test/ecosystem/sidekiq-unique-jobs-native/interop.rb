@@ -12,6 +12,7 @@ require 'open3'
 require 'securerandom'
 require 'tmpdir'
 require_relative '../redis_guard'
+require_relative '../../support/orphan_reaper'
 
 HARNESS = __dir__
 GEM_ENV = { 'BUNDLE_GEMFILE' => File.join(HARNESS, 'gem_pod/Gemfile') }.freeze

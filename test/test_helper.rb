@@ -333,6 +333,7 @@ if Minitest.respond_to?(:after_parallel_fork)
 end
 
 require_relative 'support/constants'
+require_relative 'support/orphan_reaper'
 require_relative 'support/progress_wait'
 require_relative 'support/redis_namespace'
 require_relative 'support/redis_server_binary'

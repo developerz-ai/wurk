@@ -12,6 +12,8 @@ set -euo pipefail
 #   bin/redis down [NAME]   stop NAME and delete its state
 #   bin/redis ls            list the servers this checkout started
 #
+# bin/stop stops all of them.
+#
 #   eval "$(bin/redis env)" && bin/rake test
 #   eval "$(bin/redis env agent-2)"            # one server per parallel agent
 #
