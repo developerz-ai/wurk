@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for agents in this repository. **Budget: under 12,000 chars** — the developerz.ai in-cluster loader keeps only the first 12,000 (`test/unit/ai_config_test.rb` holds the line). Move detail down, never raise the cap:
+**Budget: under 12,000 chars** (`test/unit/ai_config_test.rb`): the loader cuts the rest. Move detail down, never raise the cap:
 
 | Touching | Also read (auto-loads there) |
 |---|---|
@@ -35,6 +35,8 @@ Three pillars, all must stay true:
 - Touch Redis DB 0, or run `FLUSHALL` or `SCRIPT FLUSH`, from a test or harness. Local DB 0 is someone's data, and those two cross logical DBs. Use `WURK_TEST_DB_OFFSET` or a private port.
 - Merge a breaking change without a human decision.
 - Push a periodic or scheduled entry whose class this process cannot load. Claim and skip the occurrence, never push a bare class name: default retries turn it into a retry storm.
+
+**Finding code:** ask the `ulsp` MCP server before grep: `explore`, `impact`.
 
 ## Commands
 
