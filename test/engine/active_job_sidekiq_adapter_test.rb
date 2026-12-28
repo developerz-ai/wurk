@@ -60,6 +60,36 @@ class ActiveJobSidekiqAdapterEngineTest < Wurk::Test::EngineCase
     assert_equal [42], record.display_args
   end
 
+  # docs/active-job.md once promised that the adapter always waits for the commit.
+  # Rails decides that per job class, and does not wait before `load_defaults 8.2`.
+  def test_a_job_enqueued_in_a_transaction_is_pushed_at_once_by_default
+    ActiveRecord::Base.transaction do
+      @job_class.perform_later('early')
+
+      assert first_queued, 'pushed before the commit'
+    end
+  end
+
+  def test_enqueue_after_transaction_commit_waits_for_the_commit_and_drops_on_rollback
+    skip 'Rails 7.2+' unless @job_class.respond_to?(:enqueue_after_transaction_commit=)
+    @job_class.enqueue_after_transaction_commit = true
+
+    ActiveRecord::Base.transaction do
+      @job_class.perform_later('rolled back')
+      raise ActiveRecord::Rollback
+    end
+
+    assert_nil first_queued
+
+    ActiveRecord::Base.transaction do
+      @job_class.perform_later('committed')
+
+      assert_nil first_queued
+    end
+
+    assert_equal ['committed'], ::Wurk::JobRecord.new(first_queued, @queue).display_args
+  end
+
   private
 
   def build_job_class(queue)

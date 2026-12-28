@@ -41,6 +41,10 @@ interface HistoryResponse {
   series: HistoryPoint[];
 }
 
+// The deepest queues come first (Stats#queue_summaries); "View all" has the rest.
+// This table is redrawn on every live update, so it cannot carry thousands.
+const OVERVIEW_QUEUES = 100;
+
 // Range buttons → rollup bucket + retention window, matching the Metrics page.
 // "1h" reuses the 1m/24h rollup and slices client-side; the rest map 1:1 to a
 // stored window. `desc_key` is an i18n path (resolved via t()) so the panel
@@ -331,7 +335,7 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      <For each={s().queues} keyed={(q) => q.name}>
+                      <For each={s().queues.slice(0, OVERVIEW_QUEUES)} keyed={(q) => q.name}>
                         {(q) => (
                           <tr>
                             <td style={{ 'font-weight': 500, color: 'var(--obs-text)' }}>{q().name}</td>

@@ -36,11 +36,13 @@ Jobs are wrapped in `Sidekiq::ActiveJob::Wrapper` before they reach Redis — th
 
 | Behaviour | Detail |
 |---|---|
-| **Transaction-safe enqueue** | `enqueue_after_transaction_commit?` is `true` — a job enqueued inside a DB transaction is pushed only once that transaction commits, so you never dispatch a job whose row has not landed. Matches Sidekiq |
+| **Enqueue inside a transaction** | Pushed at once, unless the job class sets `self.enqueue_after_transaction_commit = true` (Rails 7.2+, off by default before `load_defaults 8.2`) |
 | **Bulk enqueue** | `enqueue_all` (Rails 7.1+ `perform_all_later`) groups by class and queue, one `push_bulk` pipeline per group |
 | **`sidekiq_options` on AJ classes** | Native Active Job classes gain `sidekiq_options` via `Wurk::Job::Options`, so existing `sidekiq_options retry: 5` config keeps working |
 | **Quiet on shutdown** | The adapter's `stopping?` flips on the `:quiet` lifecycle event, so Active Job's own shutdown checks behave as under Sidekiq |
 
 **Gotchas.** Requires `activejob >= 7.0`; if Active Job is not in the bundle the adapter is simply unavailable, no boot error. Active Job serialises arguments through its own `GlobalID` layer, so an object that survived `perform_later` under Sidekiq survives here identically — but a job written against `Wurk::Job` directly does not get that layer, and its arguments must be JSON-native.
+
+Coming from Solid Queue, GoodJob, Resque or Delayed Job: **[docs/migrate-from-activejob-backends.md](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-activejob-backends.md)**.
 
 Full adapter reference, including the authoritative Sidekiq surface it targets: **[docs/active-job.md](https://github.com/developerz-ai/wurk/blob/main/docs/active-job.md)**.

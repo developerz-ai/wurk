@@ -38,6 +38,72 @@ describe('Queues no-consumer badge', () => {
   });
 });
 
+describe('Queues list paging', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const many = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ name: `q${String(i).padStart(4, '0')}`, size: n - i, latency: 0, paused: false, consumers: 1 }));
+  const names = () => screen.getAllByText(/^q\d{4}$/).map((cell) => cell.textContent);
+
+  it('draws 100 of the queues at a time and pages through the rest', async () => {
+    const fetchMock = stubFetch((url) => (url.pathname.endsWith('/api/queues') ? many(250) : {}));
+    const { history } = renderPage('/queues', '/queues', Queues);
+    await screen.findByText('q0000');
+    expect(names()).toHaveLength(100);
+
+    fireEvent.click(screen.getByRole('button', { name: t('actions.next') }));
+    await screen.findByText('q0100');
+    expect(names()).toHaveLength(100);
+    const frame = screen.getByRole('table').parentElement!;
+    frame.scrollTop = 500;
+    fireEvent.click(screen.getByRole('button', { name: t('actions.next') }));
+    await screen.findByText('q0249');
+    expect(names()).toHaveLength(50);
+    expect(frame.scrollTop).toBe(0);
+
+    expect(requests(fetchMock).filter(({ url }) => url.pathname.endsWith('/api/queues'))).toHaveLength(1);
+    // `?page=` belongs to an open queue's jobs.
+    expect(history.get()).toBe('/queues');
+  });
+
+  it('sorts all the queues, not the page, and goes back to the first page', async () => {
+    stubFetch((url) => (url.pathname.endsWith('/api/queues') ? many(250) : {}));
+    renderPage('/queues', '/queues', Queues);
+    await screen.findByText('q0000');
+    fireEvent.click(screen.getByRole('button', { name: t('actions.next') }));
+    await screen.findByText('q0100');
+
+    fireEvent.click(screen.getByText(t('table.size')));
+
+    await screen.findByText('q0249');
+    expect(names()[0]).toBe('q0249');
+  });
+
+  it('falls back to the last page left when queues disappear under the reader', async () => {
+    let queues = many(150);
+    stubFetch((url) => (url.pathname.endsWith('/api/queues') ? queues : {}));
+    const { client } = renderPage('/queues', '/queues', Queues);
+    await screen.findByText('q0000');
+    fireEvent.click(screen.getByRole('button', { name: t('actions.next') }));
+    await screen.findByText('q0149');
+
+    queues = many(40);
+    await client.refetchQueries({ queryKey: ['queues'] });
+
+    await screen.findByText('q0000');
+    expect(names()).toHaveLength(40);
+    expect(screen.queryByRole('button', { name: t('actions.next') })).toBeNull();
+
+    queues = many(150);
+    await client.refetchQueries({ queryKey: ['queues'] });
+
+    await waitFor(() => expect(names()).toHaveLength(100));
+    expect(names()[0]).toBe('q0000');
+  });
+});
+
 describe('queue page ?direction=asc', () => {
   // jsdom has no <dialog> modality; Modal only needs the calls to exist.
   const saved = { showModal: HTMLDialogElement.prototype.showModal, close: HTMLDialogElement.prototype.close };

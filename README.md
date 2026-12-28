@@ -154,7 +154,7 @@ Your job classes, initializers, `sidekiq_options` and `config/sidekiq.yml` stay 
 
   sidekiq-cron, sidekiq-unique-jobs, sidekiq-failures, sidekiq-scheduler, sidekiq-status and sentry-sidekiq run their own test suites against Wurk in the [`ecosystem` CI job](https://github.com/developerz-ai/wurk/blob/main/.github/workflows/ecosystem.yml). sidekiq-throttled is unsupported. Treat other add-ons as untested; [the details and known limits](https://github.com/developerz-ai/wurk/blob/main/docs/idea/14-ecosystem-compat.md) are tracked.
 
-The full guide is [docs/migrate-from-sidekiq.md](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-sidekiq.md).
+The full guide is [docs/migrate-from-sidekiq.md](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-sidekiq.md). On Solid Queue, GoodJob, Resque or Delayed Job today? [Start here](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-activejob-backends.md).
 
 ## Features
 

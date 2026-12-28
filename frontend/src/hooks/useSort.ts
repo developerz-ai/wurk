@@ -9,6 +9,10 @@ export interface SortState {
 type SortValue = string | number | null | undefined;
 export type Accessors<T> = Record<string, (row: T) => SortValue>;
 
+// One for every comparison: localeCompare with options builds a collator per call,
+// a second of work on 10,000 names.
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 // Client-side column sorting for a table's currently-loaded rows.
 //
 // `rows` is an accessor (e.g. `() => query.data ?? []`) so the sort tracks the
@@ -38,7 +42,7 @@ export function useSort<T>(
       const cmp =
         typeof va === 'number' && typeof vb === 'number'
           ? va - vb
-          : String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' });
+          : collator.compare(String(va), String(vb));
       return s.dir === 'asc' ? cmp : -cmp;
     });
     return copy;

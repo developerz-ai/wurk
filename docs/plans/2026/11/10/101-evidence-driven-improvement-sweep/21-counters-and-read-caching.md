@@ -15,7 +15,7 @@
 | K3 | `ApiController#queue`, `API::Queues#show` → `queue_gauges`; `lib/wurk/queue.rb` size/latency/paused? | 3 trips (+ LLEN again in paging) | One pipeline LLEN + LRANGE -1 -1 + SISMEMBER; reuse LLEN for paging with 07 A1 | none |
 | K4 | `lib/wurk/metrics/history.rb` write/write_class/incr_bucket | EXPIRE per class per bucket key | EXPIRE each shared `j|…` key once per flush | verify Sidekiq metrics flush shape first (inferred) |
 | K5 | `ApiController#processes` + `ProcessSet` | GET `dear-leader` is its own trip | Ride the HMGET pipeline | none |
-| K6 | `lib/wurk/batch/server_middleware.rb` invalidated HGET per batched job | +1 trip/job | Per-process ~1s cache of invalidated bids | **gated**: changes cross-process visibility of `invalidate_all`; check `docs/target/sidekiq-pro.md` first, human row if it diverges |
+| K6 | `lib/wurk/batch/server_middleware.rb` invalidated HGET per batched job | +1 trip/job | Per-process ~1s cache of invalidated bids | **rejected 2026-12-28**: a cached flag lets a job start after `invalidate_all` has returned (`status.yml` decision K6) |
 
 Rejected with evidence: caching `SADD queues` per process (breaks queue visibility after a dashboard clear; rides the LPUSH pipeline anyway), caching `const_get` per job (breaks the Rails reloader), per-class option normalization (already memoized). Processor `WORK_STATE` and heartbeat static info stay under 06 P2/P6 (fold `Socket.gethostname` per beat into P6).
 

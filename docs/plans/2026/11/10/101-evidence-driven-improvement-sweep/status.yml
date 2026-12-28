@@ -4,8 +4,8 @@ status: in_progress        # not_started | in_progress | blocked | complete | su
 created_by: sebi
 worked_by: "sebi (Claude Code)"
 owner: sebi
-percent: 95
-current_focus: "Checked against the code on 2026-12-28. Nothing is being built. Three rows of this repository are open: 12 T1 (the 24h soak: no result is on record; soak.yml runs one hour a week), 04 D13 (no page on moving from Solid Queue, GoodJob, Resque or Delayed Job), 21 K6 (one HGET per batched job; caching it delays invalidate_all, so a human decides). 14-20 are tracked in their own repositories and cannot be checked from here."
+percent: 98
+current_focus: "One row of this repository is open: 12 T1, the 24h soak (no result on record; how to run it is in bench/soak/run.rb). 14-20 are tracked in their own repositories and cannot be checked from here."
 slices:
   - file: 01-ci-green-doc-truth.md
     status: complete
@@ -17,8 +17,8 @@ slices:
     status: complete
     percent: 100
   - file: 04-drop-in-surface.md
-    status: in_progress
-    percent: 95
+    status: complete
+    percent: 100
   - file: 05-errors-and-test-mode.md
     status: complete
     percent: 100
@@ -68,9 +68,13 @@ slices:
     status: in_progress
     percent: 40
   - file: 21-counters-and-read-caching.md
-    status: in_progress
-    percent: 90
+    status: complete
+    percent: 100
 decisions:
+  - id: K6
+    date: 2026-12-28
+    by: executor (delegated full authority by owner)
+    decision: "Not cached: the HGET of a batch's `invalidated` flag stays, one per batched job. A per-process cache would let a job start after `invalidate_all` has returned, and the flag exists to stop exactly that. One round trip on batched jobs only is the smaller price."
   - id: U3
     date: 2026-11-11
     by: executor (delegated full authority by owner)
