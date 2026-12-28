@@ -218,8 +218,15 @@ module Wurk
       def add_digest(item)
         item[LOCK_PREFIX] ||= UniqueJobs.config.lock_prefix
         item[LOCK_ARGS] = LockArgs.call(item)
-        item[LOCK_DIGEST] = LockDigest.call(item)
+        item[LOCK_DIGEST] = LockDigest.call(item) unless on_retry_queue?(item)
         item
+      end
+
+      # A failed job goes back to its `retry_queue`, and the queue is part of the digest:
+      # computed again it would name another lock, and the one the job holds would stay
+      # behind for good. The payload still carries the digest it was pushed with.
+      def on_retry_queue?(item)
+        item[LOCK_DIGEST] && item['retry_count'] && item[QUEUE] == item['retry_queue'].to_s
       end
     end
   end

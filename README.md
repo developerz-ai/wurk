@@ -22,6 +22,14 @@
 
 Background jobs for Ruby and Rails: same Redis keys, same job JSON and same Ruby API as Sidekiq, with the Pro and Enterprise features in one MIT-licensed gem. There is no license check and no paid tier. Workers run as a swarm of forked processes, so jobs use every CPU core, and the dashboard ships inside the gem.
 
+**Wurk is production ready.** It runs the background jobs of production apps today. What that rests on, so you can check it yourself:
+
+- **No job lost when workers crash.** In our [crash test](https://github.com/developerz-ai/wurk/blob/main/docs/crash-test.md), nine workers were killed with `kill -9` while busy, six times over, and all 1,000 jobs finished every time.
+- **Tested where you run it.** The integration tests use a real Redis, never a mock. CI runs the full suite on Ruby 3.2 and 4.0, on Rails 7.1 and 8.1, and on Redis, Valkey and Dragonfly.
+- **Ready for the bad night.** Health probes, Prometheus metrics, rolling restarts, checks to run [before and after a cutover](https://github.com/developerz-ai/wurk/blob/main/docs/migrate-from-sidekiq.md#9-production-cutover), and a [runbook](https://github.com/developerz-ai/wurk/blob/main/docs/runbook.md).
+
+Like Sidekiq Pro, Wurk runs a job at least once, so a crash can run one twice: [make jobs safe to repeat](https://github.com/developerz-ai/wurk/blob/main/docs/idempotency.md).
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developerz-ai/wurk/main/docs/assets/dashboard-overview-dark.png">
@@ -124,7 +132,7 @@ Run the workers as their own process, and set `WURK_DISABLED=1` on the web proce
 
 [Deployment](https://github.com/developerz-ai/wurk/blob/main/docs/deployment.md) covers systemd, Capistrano, Heroku, Docker, Kubernetes probes, rolling restarts and memory limits. The [runbook](https://github.com/developerz-ai/wurk/blob/main/docs/runbook.md) is for the night something breaks.
 
-Wurk runs background work in production at partner deployments, across many servers. Teams running billions of jobs a month on it recommend it; those volumes are user-reported, and no production throughput numbers are published yet.
+Wurk is production ready and runs background work at partner deployments, across many servers. Teams running billions of jobs a month on it recommend it; those volumes are user-reported, and no production throughput numbers are published yet.
 
 ## Migrating from Sidekiq
 

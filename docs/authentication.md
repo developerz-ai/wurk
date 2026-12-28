@@ -248,7 +248,11 @@ end
 - A **falsey** return short-circuits with `403 Forbidden`.
 - `method` is the HTTP verb; `path` is **engine-relative** (`/api/stats`, not
   the host's absolute `/wurk/api/stats`) — matching Sidekiq's contract, so a
-  block written for Sidekiq keeps working regardless of mount path.
+  block written for Sidekiq keeps working regardless of mount path. On every mount it is
+  the path the router matches: `//api/retries/` arrives as `/api/retries`, and no route
+  answers a second spelling such as `/api/retries.json`.
+- A name inside `path` is still percent-encoded, and a client can encode any character.
+  Match the route (`/api/queues/`), not a queue or a job in it (`/api/queues/billing`).
 - It runs **after** any `Wurk::Web.use` middleware, so `env` already carries
   whatever they set.
 - Registered once, globally. There's no per-mount variant.
@@ -335,9 +339,8 @@ instead: **every mutating request must come from the dashboard's own origin**.
   shows it as a cross-origin refusal, not as read-only mode.
 - `GET`, `HEAD`, `OPTIONS`, `TRACE` are exempt.
 - Enforced identically on the JSON API, extension routes and the profile
-  upload. The standalone Rack surface
-  ([below](#the-standalone-sidekiqweb-mount)) still requires
-  `Sec-Fetch-Site: same-origin`, as Sidekiq does.
+  upload, on every mount, the [standalone one](#the-standalone-sidekiqweb-mount)
+  included.
 
 Behind a reverse proxy, "the request's own" scheme, host and port are what Rails
 reads from it: `Host` (or `X-Forwarded-Host` when the app trusts the proxy),

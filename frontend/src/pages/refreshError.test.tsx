@@ -8,6 +8,10 @@ import Limiters from './Limiters';
 import Flows from './Flows';
 import Cron from './Cron';
 import Profiles from './Profiles';
+import FlowDetail from './FlowDetail';
+import BatchDetail from './BatchDetail';
+import Metrics from './Metrics';
+import Dashboard from './Dashboard';
 import { t } from '../i18n';
 
 // One failed poll must not replace a polled page (or the modal open on it)
@@ -31,6 +35,9 @@ const PROCESS = {
 const LOOP = { lid: 'l1', schedule: '* * * * *', klass: 'NightlyJob', queue: 'default', tz: null, paused: false, args: [], last_fire_at: null, next_fire_at: null };
 const FLOW = { fid: 'F-keep', state: 'running', total: 2, pending: 1, succeeded: 1, depth: 1, width: 1, created_at: null, finished_at: null, failed_at: null, abandoned_at: null };
 const LIMITER = { name: 'stripe-api', type: 'concurrent', fingerprint: 'f', options: {}, status: { used: 1, limit: 5, reset_at: null, 'available?': true } };
+const BATCH = { bid: 'B-keep', description: null, total: 2, pending: 1, failures: 0, complete: false, invalidated: false, created_at: null, complete_at: null, success_at: null, death_at: null, parent_bid: null, tags: [], child_count: 0, failed_jids: [], dead_jids: [] };
+const STATS = { processed: 4321, failed: 0, expired: 0, busy: 0, enqueued: 0, retries: 0, scheduled: 0, dead: 0, processes: 1, concurrency: 5, latency: 0, queues: [] };
+const overview = (p: string) => (p.endsWith('/api/stats') ? STATS : p.endsWith('/api/processes') || p.endsWith('/api/queues') ? [] : {});
 const PROFILE = { key: 'k1', jid: 'jid-keep', token: 'tok', type: 'ProfiledJob', size: 10, elapsed: 0.5, started_at: null };
 
 interface Case {
@@ -40,6 +47,8 @@ interface Case {
   route: string;
   payload: (pathname: string) => unknown;
   kept: string;
+  // How many times the page says it could not load, when nothing has.
+  panels?: number;
 }
 
 const CASES: Case[] = [
@@ -77,6 +86,10 @@ const CASES: Case[] = [
   },
   { name: 'Cron', page: Cron, path: '/cron', route: '/cron', payload: () => [LOOP], kept: 'NightlyJob' },
   { name: 'Profiles', page: Profiles, path: '/profiles', route: '/profiles', payload: () => [PROFILE], kept: 'ProfiledJob' },
+  { name: 'FlowDetail', page: FlowDetail, path: '/flows/F-keep', route: '/flows/:fid', payload: () => ({ ...FLOW, dead_nodes: [], nodes: [] }), kept: 'F-keep' },
+  { name: 'BatchDetail', page: BatchDetail, path: '/batches/B-keep', route: '/batches/:bid', payload: () => BATCH, kept: 'B-keep' },
+  { name: 'Dashboard', page: Dashboard, path: '/', route: '/', payload: overview, kept: '4,321' },
+  { name: 'Metrics', page: Metrics, path: '/metrics', route: '/metrics', payload: overview, kept: '4,321', panels: 3 },
 ];
 
 let failing = false;
@@ -132,7 +145,7 @@ describe('a failed poll on a polled page', () => {
       failing = true;
       mount(c);
 
-      expect(await screen.findByText(t('common.error'))).toBeInTheDocument();
+      await waitFor(() => expect(screen.getAllByText(t('common.error'))).toHaveLength(c.panels ?? 1));
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   }

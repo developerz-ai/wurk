@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/reply_dropping_proxy'
 
 # `<digest>:PRIMED` is the hand-off list of the blocking lock path: BLMOVE moves
 # a waiter's entry (or an unlock's "1") there from QUEUED, and the lock script
@@ -43,6 +44,36 @@ class UniqueJobsPrimedTest < Wurk::Test::UnitCase
 
     assert_equal [waiter.job_id], entries(primed)
     assert_operator ttl(primed), :>, 0, 'a PRIMED list with no TTL outlives the run that made it'
+  end
+
+  # The digest still names that jid, so its re-run was taken for one already in the
+  # line, waited for an entry nobody would push, and was refused a lock nobody held.
+  def test_a_run_cut_off_after_the_hand_off_gets_the_lock_when_it_runs_again
+    waiter = smith
+    Wurk::UniqueJobs.redis do |conn|
+      waiter.send(:run_script, :unique_jobs_queue, conn, waiter.send(:argv))
+      waiter.send(:pop_queued, conn, 1)
+      conn.call('DEL', primed) # its TTL ran out before the retry
+    end
+
+    assert_equal(:ran, smith(waiter.job_id).execute { :ran })
+  end
+
+  # redis-client sends the move again when its reply is lost, and that one waits on
+  # the list the first has emptied.
+  def test_a_move_whose_reply_was_lost_still_takes_the_lock
+    proxy = Wurk::Test::ReplyDroppingProxy.new(Wurk::Test.redis_url)
+    pool = Wurk::RedisPool.new(size: 1, url: proxy.url, timeout: 2, name: 'lost-reply')
+    proxy.drop_reply_to(/BLMOVE/)
+    waiter = smith
+    acquired = pool.with { |conn| waiter.send(:acquired_blocking?, conn, nil) }
+
+    assert_equal 1, proxy.dropped, 'precondition: the reply was lost'
+    assert acquired, 'the job was refused a lock nobody held'
+    assert_equal([waiter.job_id], Wurk.redis { |c| c.call('HKEYS', "#{@digest}:LOCKED") })
+  ensure
+    pool&.disconnect!
+    proxy&.stop!
   end
 
   # The TTL rides the same pipeline as the move, so the server sets it right

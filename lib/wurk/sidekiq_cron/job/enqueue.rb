@@ -16,8 +16,7 @@ module Wurk
           return false if slot.nil?
           return false if @last_enqueue_time && @last_enqueue_time.to_i >= slot.to_i
 
-          added = redis { |conn| conn.zadd(job_enqueued_key, slot.to_f.to_s, slot.iso8601) }
-          [true, 1].include?(added)
+          claim_slot?(slot)
         end
 
         # Observation never claims a slot: an earlier in-grace probe must
@@ -148,6 +147,27 @@ module Wurk
         end
 
         private
+
+        # True for the one poller that added the occurrence. Never re-sent on a lost
+        # reply: the second ZADD finds the member the first one added, which would read
+        # as another poller's and leave the occurrence to nobody. After one, a member
+        # already there is this poller's, unless the entry says it has fired since.
+        def claim_slot?(slot)
+          add_slot(slot)
+        rescue *RedisPool::PRE_APPLY_ERRORS
+          raise
+        rescue RedisClient::ConnectionError
+          add_slot(slot) || !fired_since?(slot)
+        end
+
+        def add_slot(slot) # rubocop:disable Naming/PredicateMethod
+          redis { |conn| conn.call_once('ZADD', job_enqueued_key, slot.to_f.to_s, slot.iso8601) } == 1
+        end
+
+        def fired_since?(slot)
+          fired_at = parse_enqueue_time(redis { |conn| conn.hget(redis_key, 'last_enqueue_time') })
+          !fired_at.nil? && fired_at.to_i >= slot.to_i
+        end
 
         def log_enqueue_outcome(jid)
           context = "[sidekiq-cron] entry=#{@name.inspect} namespace=#{@namespace.inspect}"

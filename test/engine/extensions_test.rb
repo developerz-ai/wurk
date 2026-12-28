@@ -95,6 +95,16 @@ class ExtensionsTest < Wurk::Test::EngineCase
     end
   end
 
+  # An id in a link is escaped once (`CGI.escape(job.name)`), so it is read back
+  # once: twice, "C++" named the job "C  " and "eu/us" matched no route.
+  def test_a_route_param_is_decoded_once
+    { 'C%2B%2B' => 'C++', 'eu%2Fus' => 'eu/us', 'a%2520b' => 'a%20b', 'two+words' => 'two words' }.each do |sent, id|
+      get "/wurk/ext/#{@name}/routed/#{sent}"
+
+      assert_equal "<p>routed #{id} / #{id}</p>", last_response.body
+    end
+  end
+
   def test_raising_registration_is_cached_and_never_executes_partial_routes
     calls = 0
     executions = 0

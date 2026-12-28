@@ -10,6 +10,8 @@ module Wurk
         include Reflectable
 
         attr_reader :item
+        # The jid that has the lock, set before #call (Wurk only; see Locksmith#holder).
+        attr_accessor :holder
 
         def initialize(item, _redis_pool = nil)
           @item = item
@@ -26,12 +28,13 @@ module Wurk
 
       class Log < Strategy
         def call
-          log_info("Skipping job with id (#{item[JID]}) because lock_digest: (#{item[LOCK_DIGEST]}) already exists")
+          log_info("Skipping job with id (#{item[JID]}) because lock_digest: (#{item[LOCK_DIGEST]}) already exists " \
+                   "(#{job_details(item, holder)})")
         end
       end
 
       class Raise < Strategy
-        def call = raise(Conflict, item)
+        def call = raise(Conflict.new(item, holder))
       end
 
       # The duplicate goes to the dead set, without death handlers: those would
@@ -54,13 +57,25 @@ module Wurk
         end
 
         def call
-          return reflect(:unknown_sidekiq_worker, item) unless sidekiq_job_class?
+          unless sidekiq_job_class?
+            log_dropped('its class is not a job class loaded in this process')
+            return reflect(:unknown_sidekiq_worker, item)
+          end
 
           jid = job_class.set(queue: item[QUEUE].to_sym, RESCHEDULED => true).perform_in(schedule_in, *item[ARGS])
+          log_dropped('client middleware halted the push') unless jid
           reflect(jid ? :rescheduled : :reschedule_failed, item)
         end
 
         def schedule_in = job_class.get_sidekiq_options['schedule_in'] || 5
+
+        private
+
+        # No retry, no death handler and no return value tells anyone.
+        def log_dropped(reason)
+          log_warn("Could not reschedule job with id (#{item[JID]}), so it is dropped: #{reason} " \
+                   "(#{job_details(item, holder)})")
+        end
       end
 
       # Deletes the queued, scheduled or retrying job that holds the digest and

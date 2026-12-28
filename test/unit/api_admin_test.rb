@@ -159,6 +159,21 @@ class ApiAdminTest < Wurk::Test::UnitCase
     refute_nil Wurk::Queue.new(@queue).find_job(jid)
   end
 
+  # Redis emptied the queue and the connection dropped before it could say so.
+  # Told that nothing had happened, the resend emptied what came in since.
+  def test_a_clear_whose_reply_was_lost_is_not_run_again
+    key = { 'HTTP_IDEMPOTENCY_KEY' => "l-#{@ns}" }
+    status, = losing_the_reply_to_clear { post("/v1/queues/#{@queue}/clear", headers: key) }
+    jid = Wurk::Client.new.push(job)
+
+    assert_equal 503, status
+
+    status, _headers, body = post("/v1/queues/#{@queue}/clear", headers: key)
+
+    assert_equal [409, 'request_in_progress'], [status, body['type']]
+    refute_nil Wurk::Queue.new(@queue).find_job(jid)
+  end
+
   def test_clear_takes_a_name_with_a_space
     Wurk::Client.new.push(job.merge('queue' => "#{@queue} b"))
     status, _headers, body = post("/v1/queues/#{@queue}%20b/clear")
@@ -232,6 +247,15 @@ class ApiAdminTest < Wurk::Test::UnitCase
 
   def job(**fields)
     { 'class' => "ApiAdminWorker#{@ns}", 'args' => [], 'queue' => @queue }.merge(fields.transform_keys(&:to_s))
+  end
+
+  def losing_the_reply_to_clear
+    queue = Wurk::Queue.new(@queue)
+    queue.define_singleton_method(:clear) { super() && raise(RedisClient::ReadTimeoutError, 'simulated') }
+    Wurk::Queue.define_singleton_method(:new) { |_name| queue }
+    yield
+  ensure
+    Wurk::Queue.singleton_class.remove_method(:new)
   end
 
   def seed(set, fields = {}, at: Time.now.to_f + 60)

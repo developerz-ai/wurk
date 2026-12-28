@@ -96,6 +96,37 @@ class InterruptHandlerTest < Wurk::Test::UnitCase
     assert_equal limited_job, fetched.last
   end
 
+  def test_a_job_resumes_with_the_arguments_it_was_pushed_with
+    job = push_interrupted_job(true, 'args' => [{ 'ids' => [1, 2] }], 'class' => ArgumentEditingJob.name)
+    @config.logger = ::Logger.new(IO::NULL)
+    @capsule.fetcher = @fetcher
+    @capsule.server_middleware.prepend(Wurk::Middleware::InterruptHandler)
+
+    Wurk::Processor.new(@capsule).process_one
+
+    assert_equal([job], @pool.with { |c| c.call('LRANGE', @rqname, 0, -1) })
+  end
+
+  # The job is not over, so its retry policy has no say: under `retry: false` a push
+  # that Redis did not answer used to end it, and the ACK removed the only copy.
+  [false, 0, 5].each do |retries|
+    define_method("test_a_job_redis_would_not_take_back_is_requeued_with_retry_#{retries}") do
+      deaths = []
+      @config.death_handlers << ->(job, _ex) { deaths << job['jid'] }
+      job = push_interrupted_job(retries)
+
+      processor_whose_repush_fails.tap(&:terminate).process_one
+      @fetcher.flush_pending_acks
+
+      assert_equal([job], @pool.with { |c| c.call('LRANGE', @rqname, 0, -1) })
+      assert_equal(0, @pool.with { |c| c.call('LLEN', private_queue) })
+      assert_equal([0, 0], @pool.with { |c| [c.call('ZCARD', 'retry'), c.call('ZCARD', 'dead')] })
+      assert_empty deaths
+      assert_equal [Wurk::JobRetry::RepushFailed], @reported.map(&:class)
+      assert_match(/could not go back on its queue: RedisClient::ReadTimeoutError: stalled/, @reported.first.message)
+    end
+  end
+
   # Neither registering the handler nor an ordinary interruption may load the
   # iterable tier, which most processes never use.
   def test_an_ordinary_interruption_leaves_iterable_job_unloaded
@@ -118,7 +149,41 @@ class InterruptHandlerTest < Wurk::Test::UnitCase
     refute_nil @fetcher.retrieve_work, 'the interrupted job is back on its queue'
   end
 
+  class InterruptedJob
+    include Wurk::Worker
+
+    def perform = raise(Wurk::Job::Interrupted)
+  end
+
+  class ArgumentEditingJob
+    include Wurk::Worker
+
+    def perform(options)
+      options['ids'].shift
+      raise Wurk::Job::Interrupted
+    end
+  end
+
   private
+
+  def push_interrupted_job(retries, fields = {})
+    job = ::Wurk.dump_json({ 'class' => InterruptedJob.name, 'jid' => "irqh-#{retries}", 'args' => [],
+                             'retry' => retries }.merge(fields))
+    @pool.with { |c| c.call('LPUSH', @rqname, job) }
+    job
+  end
+
+  def processor_whose_repush_fails
+    @reported = []
+    @config.logger = ::Logger.new(IO::NULL)
+    @config.error_handlers.replace([->(ex, _ctx, _cfg) { @reported << ex }])
+    @capsule.fetcher = @fetcher
+    @capsule.server_middleware.prepend(Wurk::Middleware::InterruptHandler)
+    stalled = Object.new
+    def stalled.with(**) = raise(RedisClient::ReadTimeoutError, 'stalled')
+    @capsule.server_middleware.entries.first.instance.define_singleton_method(:redis_pool) { stalled }
+    Wurk::Processor.new(@capsule)
+  end
 
   def seed_backlog(*payloads)
     @pool.with do |c|

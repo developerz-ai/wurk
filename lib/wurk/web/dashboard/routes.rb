@@ -85,11 +85,17 @@ module Wurk
 
           private
 
-          def segments(path) = path.split('/').reject(&:empty?).map { |seg| ::Rack::Utils.unescape_path(seg) }
+          def segments(path) = path.split('/').reject(&:empty?)
 
+          # PATH_INFO is bytes, which equal no UTF-8 string and which JSON cannot
+          # write. What is not UTF-8 stays invalid: Controller#params refuses it.
+          def decode(segment) = ::Rack::Utils.unescape_path(segment).force_encoding(::Encoding::UTF_8)
+
+          # Only names are decoded. `/api/%72etries` is no route, as in the engine:
+          # the authorization hook was asked about the path as it was sent.
           def bind(pattern, parts)
             pattern.each_with_index.with_object({}) do |(seg, i), params|
-              if seg.start_with?(':') then params[seg[1..]] = parts[i]
+              if seg.start_with?(':') then params[seg[1..]] = decode(parts[i])
               elsif seg != parts[i] then return nil
               end
             end
@@ -111,12 +117,12 @@ module Wurk
             when 'ext'
               return unless EXTENSION_VERBS.include?(verb)
 
-              params = { 'name' => parts[1], 'subpath' => parts[2..].join('/') }
-              ExtensionsEndpoint.call(env, :show, params)
+              ExtensionsEndpoint.call(env, :show, { 'name' => decode(parts[1]) })
             when 'ext-assets'
               return unless verb == 'GET' && parts.size >= 3
 
-              ExtensionsEndpoint.call(env, :asset, { 'name' => parts[1], 'file' => parts[2..].join('/') })
+              file = decode(parts[2..].join('/'))
+              ExtensionsEndpoint.call(env, :asset, { 'name' => decode(parts[1]), 'file' => file })
             end
           end
 

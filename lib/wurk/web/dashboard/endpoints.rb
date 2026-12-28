@@ -51,12 +51,14 @@ module Wurk
         # here until the server closes the body. Past the cap: 503, as the
         # engine answers.
         def stream
+          # Before the slot is taken: it may refuse the request, and nothing would
+          # give the slot back.
+          tick, max_dur = stream_window
           unless StreamConcurrencyGuard.acquire
             response.headers['Retry-After'] = StreamConcurrencyGuard::RETRY_AFTER_SECONDS.to_s
             return head(:service_unavailable)
           end
 
-          tick, max_dur = stream_window
           finish(200, 'text/event-stream', '')
           @result[1].merge!('cache-control' => 'no-cache', 'x-accel-buffering' => 'no')
           @result[2] = StatsStream.new(tick, max_dur)

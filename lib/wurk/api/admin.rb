@@ -55,7 +55,7 @@ module Wurk
 
       def clear(request)
         queue = ::Wurk::Queue.new(Validation.queue_name!(request.path_params[:name]))
-        queue.clear
+        Idempotency.write { queue.clear }
         Response.json(200, name: queue.name, cleared: true)
       end
 

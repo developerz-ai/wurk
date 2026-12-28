@@ -131,7 +131,9 @@ constraint `sidekiqswarm` has.
   wait) + shutdown timeout + 5s.
 - **`TERM` always wins.** The state machine advances one phase per tick and never
   sleeps, so a shutdown lands within a tick regardless of restart state; `TERM` aborts
-  the restart and drains the replacement and the old child as ordinary children.
+  the restart and drains the replacement and the old child as ordinary children. While
+  Redis is stalled (it accepts connections and does not answer), a tick can last two
+  `read_timeout`s, 5s by default.
 - **Failed replacements don't cost you the slot.** If a replacement dies before it
   heartbeats, the old child is *kept*, a per-slot exponential backoff is applied
   (1s → 2s → 4s …, capped at 30s), and the slot is retried. A crash-looping new

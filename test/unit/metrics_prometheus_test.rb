@@ -128,6 +128,23 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     assert_in_delta(0.0, parse(@collector.render)['wurk_queue_latency_seconds'][{ 'queue' => 'broken' }])
   end
 
+  # A failed refresh also answers 503 on /ready, for every pod that sees the queue.
+  def test_a_head_job_with_a_timestamp_that_is_no_number_does_not_fail_the_refresh
+    @redis.call('SADD', 'queues', 'foreign')
+    @redis.call('LPUSH', 'queue:foreign', '{"class":"J","enqueued_at":"2026-01-02T03:04:05Z"}')
+
+    assert_in_delta(0.0, parse(@collector.render)['wurk_queue_latency_seconds'][{ 'queue' => 'foreign' }])
+    assert @collector.snapshot.ok
+  end
+
+  def test_a_queue_name_that_is_not_utf8_does_not_fail_the_scrape
+    @redis.call('SADD', 'queues', "caf\xE9")
+    body = @collector.render
+
+    assert_predicate body, :valid_encoding?
+    assert_equal({ 'queue' => "caf\uFFFD" }, parse(body)['wurk_queue_size'].keys.first)
+  end
+
   def test_reports_consumers_per_queue_from_process_info
     @redis.call('SADD', Wurk::Keys::QUEUES_SET, 'watched', 'ghost')
     id = "#{HOST}:9:#{NONCE}"
@@ -223,14 +240,38 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
   # every new child, and Prometheus would count the parent's part again.
   def test_the_swarm_parents_reclaims_are_series_of_their_own
     families = %w[wurk_reaper_reclaimed_total wurk_poison_kills_total wurk_jobs_reclaimed_total]
-    before = parse(@collector.render).slice(*families)
+    alone = parse(@collector.render).slice(*families)
+    before = parse(@collector.render(swarm: Wurk::Swarm::RestartCounters::Snapshot.new({}, 0, {}))).slice(*families)
     snap = Wurk::Swarm::RestartCounters::Snapshot.new({}, 0, { reaper_reclaimed: 5, poison_kills: 2 })
     after = parse(@collector.render(swarm: snap)).slice(*families)
     swarm = { 'source' => 'swarm' }
 
     assert_equal([5.0, 2.0, 5.0], families.map { |name| after[name].delete(swarm) })
     assert_equal before, after, "the child's own series do not move"
-    refute(before.values.any? { |series| series.key?(swarm) }, 'no swarm, no series')
+    refute(alone.values.any? { |series| series.key?(swarm) }, 'no swarm, no series')
+  end
+
+  # The port passes to a sibling that has been counting since the swarm booted.
+  # Prometheus holds the old owner's last values: the sibling's own would read as
+  # events of the last scrape interval, whether they are above or below those.
+  def test_a_swarm_child_counts_from_its_first_scrape
+    count = lambda do
+      Wurk::Metrics::ProcessCounters.increment(:client_buffer_drops)
+      Wurk::Metrics::History::ACCUMULATOR.add(nil, 'PromTakeoverJob', 0, 25, true)
+    end
+    read = lambda do |swarm|
+      families = parse(@collector.render(swarm: swarm))
+      [families['wurk_client_buffer_dropped_total'][{}],
+       families.fetch('wurk_job_duration_seconds_count', {})[{ 'class' => 'PromTakeoverJob' }]]
+    end
+    snap = Wurk::Swarm::RestartCounters::Snapshot.new({}, 0, {})
+    count.call
+
+    assert_operator read.call(nil).first, :>=, 1, 'a process on its own keeps its counts'
+    assert_equal [0.0, nil], read.call(snap)
+    2.times { count.call }
+
+    assert_equal [2.0, 2.0], read.call(snap)
   end
 
   # A child inherits its parent's memory, and the parent's counts are not its own.

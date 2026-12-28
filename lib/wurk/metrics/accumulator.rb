@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../pid_cache'
 require_relative 'histogram'
 
 module Wurk
@@ -27,13 +28,14 @@ module Wurk
     # default), so a multi-capsule process flushes each capsule's counts through
     # the pool that capsule's jobs ran on.
     class Accumulator
-      # Ceiling on minute buckets retained per pool. Only reachable through
-      # #merge_back: a flush that keeps failing puts its counts back every tick,
-      # and a Redis outage that outlives the process would otherwise grow a
-      # structure fed by the job hot path without bound. The newest buckets win
-      # — they are the ones the dashboard is still drawing — and the oldest are
-      # dropped, which these counters have always been allowed to do (a Redis
-      # failure during a metrics write has never changed a job's outcome).
+      # Ceiling on minute buckets retained per pool. A flush that keeps failing
+      # puts its counts back every tick (#merge_back), and a process with no
+      # flusher at all still records what it runs by `perform_inline`: either would
+      # otherwise grow a structure fed by the job hot path without bound. The
+      # newest buckets win — they are the ones the dashboard is still drawing —
+      # and the oldest are dropped, which these counters have always been allowed
+      # to do (a Redis failure during a metrics write has never changed a job's
+      # outcome).
       MAX_RETAINED_MINUTES = 60
 
       # The process-lifetime per-class histograms behind `/metrics`
@@ -44,8 +46,7 @@ module Wurk
 
       def initialize
         @lock = ::Mutex.new
-        @pools = {}
-        @lifetime = {}
+        start_empty
       end
 
       # Hot path. Four hash lookups under the mutex; allocates only the first
@@ -53,21 +54,32 @@ module Wurk
       def add(pool, klass, minute, ms, success)
         bucket = Histogram.index_for(ms) if success
         @lock.synchronize do
-          fold(((@pools[pool] ||= {})[minute] ||= {})[klass] ||= [0, 0, 0, nil], ms, bucket)
+          forget_parent
+          minutes = (@pools[pool] ||= {})
+          fold((minutes[minute] || open_minute(minutes, minute))[klass] ||= [0, 0, 0, nil], ms, bucket)
           record_lifetime(klass, ms, bucket) if bucket
         end
       end
 
       # `{ class => [successes, total ms, Histogram::SIZE bucket counts] }` since
-      # this process started; never drained, so it is a Prometheus counter.
+      # this process started, or since #reset_lifetime!; never drained, so it is a
+      # Prometheus counter.
       def lifetime
-        @lock.synchronize { @lifetime.transform_values { |count, ms, hist| [count, ms, hist.dup] } }
+        @lock.synchronize do
+          forget_parent
+          @lifetime.transform_values { |count, ms, hist| [count, ms, hist.dup] }
+        end
+      end
+
+      def reset_lifetime!
+        @lock.synchronize { @lifetime = {} }
       end
 
       # Hands the whole tree over and starts a fresh one, so recording never
       # blocks behind the flush's Redis round trip.
       def drain
         @lock.synchronize do
+          forget_parent
           drained = @pools
           @pools = {}
           drained
@@ -91,6 +103,24 @@ module Wurk
       end
 
       private
+
+      # A fork inherits what its parent counted, and would report it as its own.
+      # Only under @lock.
+      def forget_parent
+        start_empty unless @pid == PidCache.pid
+      end
+
+      def start_empty
+        @pid = PidCache.pid
+        @pools = {}
+        @lifetime = {}
+      end
+
+      def open_minute(minutes, minute)
+        opened = minutes[minute] = {}
+        trim(minutes)
+        opened
+      end
 
       def record_lifetime(klass, ms, bucket)
         counts = @lifetime[klass] ||

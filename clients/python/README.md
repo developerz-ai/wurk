@@ -74,6 +74,10 @@ except WurkAPIError as e:
 `429` raises the narrower `RateLimitedError`, which adds `.retry_after`
 (seconds, matching the `Retry-After` header).
 
+An answer that did not come from Wurk (a proxy's error page, a wrong base URL) raises
+`WurkAPIError` with the type `unknown`. So does a redirect: following one would lose the
+job and send the token to another host.
+
 ## What this is not
 
 Thin by design, matching the plan doc's brief: enqueue, bulk, status, queues
@@ -91,7 +95,7 @@ cd clients/python
 python -m unittest discover -s tests
 ```
 
-`tests/test_client.py` mocks at the `urllib.request.urlopen` boundary, so it
+`tests/test_client.py` mocks at the `urllib.request` opener, so it
 exercises the client's real request-building (headers, JSON body, query
 string) and response-parsing code — not a stub standing in for the client
 itself.

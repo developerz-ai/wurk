@@ -74,13 +74,12 @@ module Wurk
       # {#job_record} gives, and `elapsed_seconds` is derived for the reason
       # `beat_age_seconds` is — the client's clock is not the swarm's.
       def work_row(process_id, thread_id, work, now:)
-        record = work.job
         run_at = work.run_at.to_f
-        {
+        readable(
           process_id: process_id, thread_id: thread_id, queue: work.queue,
-          jid: record.jid, class: record.display_class, args: record.display_args,
+          **job_fields(work.job).slice(:jid, :class, :args),
           run_at: run_at, elapsed_seconds: [now - run_at, 0.0].max.round(3)
-        }
+        )
       end
 
       # `available`, not the `available?` {Wurk::Limiter::Base#build_status}
@@ -165,16 +164,17 @@ module Wurk
       # wrote, and an `encrypt: true` job's ciphertext argument is masked.
       # Serving `record.args` here would publish the raw encrypted envelope of
       # every such job over HTTP.
-      def job_record(record)
-        {
-          jid: record.jid,
-          class: record.display_class,
-          args: record.display_args,
-          queue: record.queue,
-          enqueued_at: record.enqueued_at&.to_f,
-          created_at: record.created_at&.to_f
-        }
+      #
+      # Read through the dashboard's JobFields: a producer in any language can push
+      # a job, and what cannot be read of one costs that field, not the page.
+      def job_record(record) = readable(job_fields(record))
+
+      def job_fields(record)
+        fields = ::Wurk::Web::JobFields.job(record)
+        { jid: fields[:jid], class: fields[:klass], **fields.except(:jid, :klass) }
       end
+
+      def readable(row) = ::Wurk::Web::JobFields.encodable(row)
 
       # One flow and its graph. `succeeded` is emitted alongside `pending`
       # because a client rendering progress would otherwise have to know that
@@ -216,14 +216,16 @@ module Wurk
       # a contract that ships both invites clients to disagree about which is
       # authoritative.
       def sorted_entry(entry)
-        job_record(entry).merge(
+        fields = ::Wurk::Web::JobFields
+        readable(
+          **job_fields(entry),
           at: entry.at.to_f,
           retry_count: entry['retry_count'],
           error_class: entry['error_class'],
           error_message: entry['error_message'],
-          failed_at: entry.failed_at&.to_f,
-          retried_at: entry.retried_at&.to_f,
-          error_backtrace: entry.error_backtrace
+          failed_at: fields.epoch { entry.failed_at },
+          retried_at: fields.epoch { entry.retried_at },
+          error_backtrace: fields.read { entry.error_backtrace }
         )
       end
     end

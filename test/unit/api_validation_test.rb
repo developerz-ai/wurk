@@ -292,6 +292,32 @@ class ApiValidationTest < Wurk::Test::UnitCase
 
   # --- Declaring the boundary --------------------------------------------
 
+  # When the job fails for good, the worker runs the `sidekiq_retries_exhausted`
+  # block of the class `wrapped` names, with the producer's own arguments.
+  def test_wrapped_is_held_to_the_allow_list_too
+    ["Unlisted#{@ns}", 5].each do |wrapped|
+      status, _headers, body = post('/v1/jobs', job.merge('wrapped' => wrapped), token: ENQUEUE_TOKEN)
+
+      assert_equal [403, 'class_not_allowed'], [status, body['type']]
+      status, = post('/v1/jobs/bulk', job.merge('wrapped' => wrapped, 'args' => [[1]]), token: ENQUEUE_TOKEN)
+
+      assert_equal 403, status
+    end
+    assert_empty queued_payloads
+
+    assert_equal 201, post('/v1/jobs', job.merge('wrapped' => @class_name), token: ENQUEUE_TOKEN)[0]
+  end
+
+  # Its job class is in `args`: listing the wrapper is listing every Active Job.
+  def test_a_listed_active_job_wrapper_carries_any_job_class
+    @class_name = 'Sidekiq::ActiveJob::Wrapper'
+
+    status, = post('/v1/jobs', job.merge('wrapped' => 'ReportJob', 'args' => [{ 'job_class' => 'ReportJob' }]),
+                   token: ENQUEUE_TOKEN)
+
+    assert_equal 201, status
+  end
+
   def test_the_allow_list_is_validated_where_it_is_declared
     fresh = Wurk::Configuration.new
 

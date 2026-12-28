@@ -4,6 +4,7 @@ require_relative '../middleware'
 require_relative '../lua'
 require_relative '../job'
 require_relative '../job_retry'
+require_relative '../skipped_job_locks'
 require_relative 'callbacks'
 
 module Wurk
@@ -77,7 +78,11 @@ module Wurk
         jid = job['jid']
         completed = job['class'] == CALLBACK_JOB &&
                     redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", "_wurk_cb_done:#{jid}") } == '1'
-        run(bid, jid, &) unless completed || (job['class'] != CALLBACK_JOB && invalidated?(bid))
+        if cancelled?(job, bid)
+          SkippedJobLocks.release(job, pool: redis_pool, config: config)
+        elsif !completed
+          run(bid, jid, &)
+        end
         ack_success(bid, jid, **success_authority(job, bid, jid))
       end
 
@@ -97,6 +102,8 @@ module Wurk
         ack_failed(bid, jid)
         raise
       end
+
+      def cancelled?(job, bid) = job['class'] != CALLBACK_JOB && invalidated?(bid)
 
       def invalidated?(bid)
         redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", 'invalidated') } == '1'

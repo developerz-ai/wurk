@@ -258,6 +258,17 @@ class CollapseTest < Wurk::Test::UnitCase
     assert_equal(1, Wurk::ScheduledSet.new.count { |entry| entry.klass == @class_name })
   end
 
+  # Both count from the time the job comes due, as for a `perform_in`. Counted from
+  # the push, a window no longer than `wait` was over before the job could run.
+  def test_a_debounced_jobs_windows_open_when_it_fires
+    Wurk::Client.new(pool: @pool).push(debounced({ 'expires_in' => 10, 'deadline' => 20 }).except('created_at'))
+    fires = raw_scheduled.first.last.to_f
+
+    assert_in_delta fires + 10, scheduled.first['expiry'], 5
+    assert_in_delta fires + 20, scheduled.first['deadline_at'], 5
+    refute scheduled.first.key?('at')
+  end
+
   # --- the decision is taken once --------------------------------------
 
   def test_the_stored_member_does_not_carry_the_policy_that_wrote_it

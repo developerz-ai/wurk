@@ -38,10 +38,12 @@ module Wurk
         # metadata hash mid-job and orphaning slots that read it. Raised to
         # the floor rather than rejected: Sidekiq Ent accepts any ttl, so an
         # app passing a short one must keep booting after the gem swap.
-        ttl = [options[:ttl] || DEFAULT_TTL, MIN_TTL].max
+        ttl = [(options[:ttl] || DEFAULT_TTL).to_i, MIN_TTL].max
 
         @name = name.dup.freeze
-        @options = options.merge(ttl: ttl)
+        # redis-client takes no ActiveSupport::Duration, and `ttl: 2.weeks` is how
+        # Enterprise's own documentation passes one.
+        @options = options.transform_values { |value| JobUtil.plain_seconds(value) }.merge(ttl: ttl)
         @registration = Registration.new
         register_or_defer if register
       end

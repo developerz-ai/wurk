@@ -2,6 +2,7 @@
 
 require_relative '../engine_test_helper'
 require_relative '../../bench/algo/support'
+require 'wurk/web/dashboard/job_scan'
 
 # The dashboard's filters and filtered bulk actions (rows 07-A12, 09-W4 and
 # 09-W9 of docs/plans/2026/11/10/101-evidence-driven-improvement-sweep/):

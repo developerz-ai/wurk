@@ -18,7 +18,7 @@ Each class has one reason to change.
 | **Web** | Engine-mounted precompiled SolidJS SPA + JSON APIs |
 | **RedisPool** | Per-process pool over redis-client |
 
-The default fetcher is **reliable**: an atomic `LMOVE` (`BLMOVE` when parked on an empty queue) moves a job from the main queue to a per-process private list, so a `SIGKILL`'d worker never loses in-flight jobs — they're reclaimed on the next boot.
+The default fetcher is **reliable**: an atomic `LMOVE` (`BLMOVE` when parked on an empty queue) moves a job from the main queue to a per-process private list, so a `SIGKILL`'d worker never loses in-flight jobs — they go back to their queue ([[Reliability]] has the timings).
 
 ## Boot ordering
 

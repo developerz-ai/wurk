@@ -469,6 +469,25 @@ class IterableJobTest < Wurk::Test::UnitCase
     end
   end
 
+  # A deploy during a Redis stall: a failed save must not turn the interruption into a
+  # failure, which ends a job with `retry: false`. The job resumes from its last checkpoint.
+  def test_a_failed_state_save_still_ends_the_run_as_interrupted
+    klass = Class.new(ExternallyInterrupted) do
+      def flush_state(**) = raise(RedisClient::ReadTimeoutError, 'stalled')
+    end
+    job = klass.new
+    job.jid = random_jid
+    reported = []
+    handler = ->(ex, ctx, _config) { reported << [ex.class, ctx[:context]] }
+    Wurk.configuration.error_handlers << handler
+
+    assert_raises(Wurk::Job::Interrupted) { job.perform }
+    assert_equal [:stop], job.events
+    assert_equal [[RedisClient::ReadTimeoutError, 'iterable job state save']], reported
+  ensure
+    Wurk.configuration.error_handlers.delete(handler)
+  end
+
   def test_interrupted_run_uses_cancellation_period_ttl
     jid = random_jid
     worker = CancelThenInterrupt.new

@@ -185,9 +185,8 @@ security constraints remain the same:
   `Delete All`), never raise.
 - `erb :_paging` and `erb :_job_info` are built in, and `erb` honours `locals:`.
 - CSRF follows Sidekiq's model: non-`GET` extension requests must be
-  same-origin per `Sec-Fetch-Site`. In the engine mount, a plain-HTTP origin
-  that gets no such header is checked by `Origin`/`Referer` instead; the
-  standalone `Sidekiq::Web` rack app stays strict
+  same-origin per `Sec-Fetch-Site`. On every mount, a plain-HTTP origin
+  that gets no such header is checked by `Origin`/`Referer` instead
   ([§ CSRF](authentication.md#csrf)). Cross-site requests are denied.
 - Tabs added by bare `tabs["Label"] = "path"` mutation have no extension to
   render; those fall back to an Extension page that iframes the tab's own path
@@ -201,7 +200,8 @@ security constraints remain the same:
   or serve partially captured routes. First and repeated rendering requests
   report it through the error handlers with context `web-extension-registration`
   and return a sanitized 500 body, `Extension render error (see server logs)`,
-  rather than exposing exception details or letting the error escape.
+  rather than exposing exception details or letting the error escape. The rest of
+  the dashboard, and every other extension, keeps working.
 
 **Scope note.** This renders extensions registered against wurk's
 `Sidekiq::Web` alias. Gems that literally `require "sidekiq"` still can't load
@@ -254,6 +254,9 @@ Wurk::Web.use(Rack::Auth::Basic, "Wurk") { |user, pass| user == ENV["WURK_USER"]
 map("/sidekiq") { run Sidekiq::Web }
 run MyApp
 ```
+
+As Rails does for the engine, its pages carry `X-Frame-Options: SAMEORIGIN` and
+`X-Content-Type-Options: nosniff`, so a page on another site cannot frame them.
 
 The live stream holds one server thread per open dashboard tab for up to 30s, capped at
 half the server's threads (`config.web.max_streams` overrides it), so run it on a

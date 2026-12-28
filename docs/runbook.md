@@ -286,8 +286,26 @@ replays them when Redis returns ([reliability](reliability.md)).
 **Symptom.** Worker RSS climbs until the container is OOM-killed, or Redis
 `used_memory` keeps rising.
 
-**Check (workers).** The **Busy** page shows RSS per process. Correlate growth with
-the job classes running at the time.
+**Check (workers).** The **Busy** page shows RSS per process. When a process jumps
+between two heartbeats (10s) by 256 MB or more, and by at least a quarter of the most it
+has ever held, it logs one WARN with the jobs that were running:
+
+```
+RSS jumped to 4809 MB since the last heartbeat; this process had never held more than 785 MB. Running now: ReportJob jid=8f3c… (started 37s ago). Running at the last heartbeat and ended since: SyncJob jid=b21e… (started 14s ago). Started and ended in between: 3. Any of these jobs may have allocated it, or none.
+```
+
+- **It lists candidates, not a culprit.** RSS belongs to the process, not to a thread, so
+  every job named is only one that was there. The class that keeps coming back across
+  several of these lines is the one to profile.
+- **`Started and ended in between` is what it cannot name.** At 0 the list is complete. A
+  large number means short jobs, and the cause may be one of them: look those seconds up in
+  the job log.
+- **It is silent** on growth slower than about 25 MB/s (a leak), on a level the process
+  had already reached once, and when the container is OOM-killed before the next heartbeat.
+  A job that keeps killing its worker is found another way: see
+  [poison-job storm](#poison-job-storm).
+- Workers inside a web server share its RSS, so the cause can be a request.
+- An ActiveJob is named by its own class. Arguments are never logged.
 
 **Fix (workers).**
 

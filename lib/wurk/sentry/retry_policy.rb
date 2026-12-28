@@ -30,21 +30,22 @@ module Wurk
     module RetryPolicy
       module_function
 
-      # Terminal, or the one attempt `report_after_attempts:` asks to hear about
-      # (at most two reports per job, not one per attempt). Attempt 1 is the
-      # first run.
-      def report?(job, instance, config, report_after_attempts)
-        return true if terminal?(job, instance, config)
-
+      # The one attempt `report_after_attempts:` asks to hear about on top of the
+      # terminal one (at most two reports per job, not one per attempt). Attempt 1
+      # is the first run.
+      def early?(job, report_after_attempts)
         !report_after_attempts.nil? && next_retry_count(job) + 1 == report_after_attempts
       end
 
       def terminal?(job, instance = nil, config = nil)
         retry_option = retry_option_for(job, instance)
         return true unless retry_option
+
         # `retry_for` is a wall-clock budget that supersedes the attempt count
         # entirely (JobRetry#exhausted? branches on it before looking at max).
-        return retry_for_elapsed?(job) if job['retry_for']
+        # One that is no duration counts as not given there, so it does here.
+        retry_for = Wurk::JobUtil.retry_for_seconds(job['retry_for']) if job['retry_for']
+        return retry_for_elapsed?(job, retry_for) if retry_for
 
         next_retry_count(job) >= max_attempts(retry_option, config)
       end
@@ -79,13 +80,13 @@ module Wurk
         inner.respond_to?(:[]) ? inner[:max_retries] : nil
       end
 
-      def retry_for_elapsed?(job)
+      def retry_for_elapsed?(job, retry_for)
         failed_at = job['failed_at']
         # First failure: JobRetry stamps `failed_at = now` and then finds the
         # budget un-spent, so the job always gets at least one retry.
         return false unless failed_at
 
-        time_for(failed_at) + job['retry_for'] < ::Time.now
+        time_for(failed_at) + retry_for < ::Time.now
       end
 
       # Wire format matches JobRetry#time_for: Float seconds or Integer millis.

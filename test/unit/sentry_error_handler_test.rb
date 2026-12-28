@@ -31,7 +31,7 @@ class SentryErrorHandlerTest < Wurk::Test::UnitCase
     Wurk::Sentry::DeathHandler.new.call({ 'class' => 'J', 'queue' => 'q' }, Boom.new('poisoned'))
 
     assert_equal 1, FakeSentry.captured.size
-    assert_equal({ wurk_context: 'dead' }, FakeSentry.captured.first[:options][:tags])
+    assert_equal({ wurk_context: 'dead', wurk_died: 'true' }, FakeSentry.captured.first[:options][:tags])
   end
 
   def test_death_handler_skips_the_failure_already_captured_on_this_thread

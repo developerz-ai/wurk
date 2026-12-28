@@ -9,6 +9,11 @@ module Wurk
 
       def self.call(digests, conn = nil) = new(digests, conn).call
 
+      # The push lock's keys, then the runtime lock's.
+      def self.keys_for(digest)
+        [digest, "#{digest}#{RUN_SUFFIX}"].flat_map { |key| [key, *SUFFIXES.map { |suffix| "#{key}:#{suffix}" }] }
+      end
+
       def initialize(digests, conn)
         @digests = Array(digests).compact
         @conn = conn
@@ -27,17 +32,13 @@ module Wurk
         @digests.each_slice(BATCH_SIZE) do |chunk|
           conn.pipelined do |pipe|
             chunk.each do |digest|
-              pipe.call('UNLINK', *keys_for(digest))
+              pipe.call('UNLINK', *self.class.keys_for(digest))
               pipe.call('ZREM', DIGESTS, digest)
               pipe.call('ZREM', EXPIRING_DIGESTS, digest)
             end
           end
         end
         @digests.size
-      end
-
-      def keys_for(digest)
-        [digest, "#{digest}#{RUN_SUFFIX}"].flat_map { |key| [key, *SUFFIXES.map { |suffix| "#{key}:#{suffix}" }] }
       end
     end
 
@@ -154,7 +155,8 @@ module Wurk
       def page_entry(member, _score) = Wurk.load_json(member)
     end
 
-    # Releases a job's lock from its payload alone, recomputing the digest.
+    # Releases a job's lock from its payload alone, recomputing the digest (#release
+    # excepted).
     module Unlockable
       module_function
 
@@ -162,6 +164,13 @@ module Wurk
       def unlock!(item) = locksmith(item).unlock!
       def delete(item) = locksmith(item).delete
       def delete!(item) = locksmith(item).delete!
+
+      # For a job that is gone for good: gives back the locks its own jid holds, under
+      # the digest it was pushed with, and leaves another job's alone.
+      def release(item)
+        keys = BatchDelete.keys_for(item[LOCK_DIGEST].delete_suffix(RUN_SUFFIX)) + [DIGESTS, EXPIRING_DIGESTS]
+        UniqueJobs.redis { |conn| Script.call(:unique_jobs_release, conn, keys: keys, argv: [item[JID]]) }
+      end
 
       def locksmith(item) = Locksmith.new(Job.add_digest(item))
     end

@@ -162,33 +162,32 @@ export default function Dead() {
                           </tr>
                         </thead>
                         <tbody>
-                          <For each={sorted()}>
+                          <For each={sorted()} keyed={entryKey}>
                             {(entry) => {
-                              const argsStr = formatArgs(entry.args);
-                              const key = entryKey(entry);
+                              const key = entryKey(entry());
                               return (
                                 <tr
                                   class="row-clickable"
-                                  {...activatable(() => { setSelected(entry); setSelectedKey(key); })}
-                                  onPointerEnter={() => prefetchDetail(entry, detailUrl(key))}
-                                  onFocus={() => prefetchDetail(entry, detailUrl(key))}
+                                  {...activatable(() => { setSelected(entry()); setSelectedKey(key); })}
+                                  onPointerEnter={() => prefetchDetail(entry(), detailUrl(key))}
+                                  onFocus={() => prefetchDetail(entry(), detailUrl(key))}
                                 >
                                   <Show when={!readOnly()}>
                                     <td class="row-action" onClick={(e) => e.stopPropagation()}>
                                       <input type="checkbox" checked={sel.selected().has(key)} onChange={() => sel.toggle(key)} aria-label={t('table.select_row')} />
                                     </td>
                                   </Show>
-                                  <td class="cell-class" title={entry.klass}>{entry.klass}</td>
-                                  <ErrorCell errorClass={entry.error_class} message={entry.error_message} />
-                                  <td title={hoverTime(entry.at)}>
-                                    {relativeTime(entry.at)}
+                                  <td class="cell-class" title={entry().klass}>{entry().klass}</td>
+                                  <ErrorCell errorClass={entry().error_class} message={entry().error_message} />
+                                  <td title={hoverTime(entry().at)}>
+                                    {relativeTime(entry().at)}
                                   </td>
-                                  <td><ArgsValue str={argsStr} max={40} /></td>
+                                  <td><ArgsValue str={formatArgs(entry().args)} max={40} /></td>
                                   <td
-                                    title={entry.jid}
+                                    title={entry().jid}
                                     style={{ 'font-family': 'monospace', 'font-size': '12px', color: 'var(--text-muted)' }}
                                   >
-                                    {truncate(entry.jid, 12)}
+                                    {truncate(entry().jid, 12)}
                                   </td>
                                 </tr>
                               );

@@ -27,7 +27,13 @@ vi.mock('../components/charts', () => {
         ))}
       </div>
     ),
-    BarChart: () => <div data-testid="barchart" />,
+    BarChart: (props: { data: { label: string; value: number }[] }) => (
+      <div data-testid="barchart">
+        {props.data.map((d) => (
+          <span data-testid="bar">{`${d.label} = ${d.value}`}</span>
+        ))}
+      </div>
+    ),
   };
 });
 
@@ -318,6 +324,39 @@ describe('Metrics queue depth', () => {
     vi.stubGlobal('fetch', mockFetch({ queueHistory: { bucket: '5m', window: 604800, queues: [{ name: 'a', points }], totals } }));
     renderMetrics();
     expect(await screen.findByText('peak 50')).toBeInTheDocument();
+  });
+
+  const MINUTE = 60;
+  const from = Math.floor(Date.now() / 1000 / MINUTE) * MINUTE - 1440 * MINUTE;
+  // A day of minutes at 10 jobs, but for the ones named.
+  const day = (spikes: Record<number, number>) => Array.from({ length: 1440 }, (_, i) => ({ at: from + i * MINUTE, size: spikes[i] ?? 10 }));
+  const show = async (range: string, totals: { at: number; size: number }[], latency: Record<number, number> = {}) => {
+    const queues = [{ name: 'mailers', points: totals.map((p, i) => ({ ...p, latency: latency[i] ?? 0 })) }];
+    vi.stubGlobal('fetch', mockFetch({ queueHistory: { bucket: '1m', window: 86400, queues, totals } }));
+    renderMetrics();
+    fireEvent.click(await screen.findByRole('tab', { name: range }));
+    await waitFor(() => expect(screen.getAllByTestId('bar').length).toBeGreaterThan(1));
+  };
+
+  // 16 single minutes out of a day drew 16 bars of 10 through this incident.
+  it('shows a spike that falls between two bars', async () => {
+    await show('24h', day({ 700: 40_000 }));
+    expect(screen.getByText('peak 40,000')).toBeInTheDocument();
+    const bars = screen.getAllByTestId('bar').map((n) => n.textContent!);
+    expect(bars).toHaveLength(16);
+    expect(bars.filter((text) => text.endsWith('= 40000'))).toHaveLength(1);
+  });
+
+  it('covers the last hour, not the day, on the 1h range', async () => {
+    await show('1h', day({ 700: 40_000, 1420: 30 }), { 700: 600 });
+    expect(screen.getByText('peak 30')).toBeInTheDocument();
+    expect(screen.queryByText(t('metrics.queue_latency_seconds'))).toBeNull();
+  });
+
+  it('dates the buckets of a week', async () => {
+    const totals = Array.from({ length: 2016 }, (_, i) => ({ at: from - (2016 - i) * 300, size: 5 }));
+    await show('7d', totals);
+    for (const bar of screen.getAllByTestId('bar')) expect(bar.textContent).toMatch(/^\d+\/\d+, \d\d:\d\d = 5$/);
   });
 });
 

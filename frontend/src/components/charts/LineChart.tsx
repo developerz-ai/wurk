@@ -131,8 +131,8 @@ export function LineChart(props: LineChartProps): JSX.Element {
         >
           <For each={props.series}>
             {(s) => (
-              <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px' }}>
-                <span style={{ width: '10px', height: '2px', background: s.stroke, display: 'inline-block' }} />
+              <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px', 'min-width': 0, 'overflow-wrap': 'anywhere' }}>
+                <span style={{ width: '10px', height: '2px', background: s.stroke, display: 'inline-block', flex: 'none' }} />
                 {s.name ?? s.key}
               </span>
             )}

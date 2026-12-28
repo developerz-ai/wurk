@@ -33,8 +33,10 @@ module Wurk
         "{#{labels.map { |k, v| "#{k}=\"#{escape(v)}\"" }.join(',')}}"
       end
 
+      # Prometheus refuses a whole scrape over one label that is not UTF-8, and
+      # redis-client answers such a name as ASCII-8BIT.
       def escape(value)
-        value.to_s.gsub(LABEL_ESCAPES_RE, LABEL_ESCAPES)
+        ::String.new(value.to_s, encoding: ::Encoding::UTF_8).scrub.gsub(LABEL_ESCAPES_RE, LABEL_ESCAPES)
       end
 
       # Microseconds: a Redis round trip is a few hundred of them.

@@ -116,8 +116,12 @@ module Wurk
         return CallbackRecovery::Planner.new(pool: Wurk.redis_pool).call(bid) if planner == 'v1'
 
         fire_complete(bid, marked: complete_marker.to_i == 1)
-        fire_success(bid) if pending.zero? && !subtree_dead?(bid)
+        succeeded = pending.zero? && !subtree_dead?(bid)
+        fire_success(bid) if succeeded
         propagate_to_parent(bid)
+        # Last: the hash this lets expire names the parent, and telling the parent may
+        # have to wait out a store that is down.
+        apply_linger(bid) if succeeded
       end
 
       # Yields the attempt number (0-based) and retries a StandardError up to
@@ -243,10 +247,7 @@ module Wurk
         dedup_set(bid, 'complete')
       end
 
-      # Same enqueue-then-mark ordering as fire_complete. `apply_linger` runs
-      # last of all: it EXPIREs `b-<bid>-success` down to the linger window,
-      # which only holds if the marker already exists — `dedup_set`'s 30d
-      # `EX` would otherwise re-create it outside that window.
+      # Same enqueue-then-mark ordering as fire_complete.
       def fire_success(bid)
         return if dedup_marked?(bid, 'success')
 
@@ -254,7 +255,6 @@ module Wurk
         emit_duration_metric(bid)
         enqueue_callbacks(bid, 'success')
         dedup_set(bid, 'success')
-        apply_linger(bid)
       end
 
       # Pro statsd metric (spec §9.3): wall-clock seconds from batch creation to
@@ -277,12 +277,15 @@ module Wurk
       # Post-success retention: a succeeded batch no longer coordinates any
       # jobs, so its keys expire after the per-batch `linger` override (else
       # 24h) instead of the 30d pending TTL. Mirrors Sidekiq Pro §2.8.
+      #
+      # After `fire_success`: it shortens `b-<bid>-success` too, which only holds
+      # once the marker exists (`dedup_set`'s 30d `EX` would otherwise create it
+      # outside the window).
       def apply_linger(bid)
-        raw     = Wurk.redis { |conn| conn.call('HGET', "b-#{bid}", 'linger') }
-        seconds = raw.nil? || raw.to_s.empty? ? Batch::POST_SUCCESS_EXPIRY_SECONDS : raw.to_i
-        Wurk.redis do |conn|
-          conn.pipelined { |pipe| Batch.keys_for(bid).each { |key| pipe.call('EXPIRE', key, seconds) } }
-        end
+        linger  = Wurk.redis { |conn| conn.call('HGET', "b-#{bid}", 'linger') }.to_s
+        seconds = linger.empty? ? Batch::POST_SUCCESS_EXPIRY_SECONDS : [linger.to_i, Batch::MIN_LINGER_SECONDS].max
+        expire  = Batch.keys_for(bid).map { |key| ['EXPIRE', key, seconds] }
+        Wurk.redis { |conn| conn.pipelined { |pipe| expire.each { |command| pipe.call(*command) } } }
       end
 
       # True once `b-<bid>-<event>` exists, i.e. an enqueue pass for `event`

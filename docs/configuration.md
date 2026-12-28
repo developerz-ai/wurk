@@ -276,9 +276,9 @@ is the drop-in alias and is checked second (native wins).
 | `WURK_LEADER` / `SIDEKIQ_LEADER` | `Leader.opted_out?` | `=false` (case-insensitive) makes this process never campaign for leadership |
 | `WURK_PRELOAD` / `SIDEKIQ_PRELOAD` | `CLI#preload_groups` | Comma-separated Bundler groups `Bundler.require`d in the swarm parent before fork. Default `default`; an explicit empty value disables the preload |
 | `WURK_PRELOAD_APP` / `SIDEKIQ_PRELOAD_APP` | `CLI#preload_app?` | `=1` eager-loads the whole Rails app in the swarm parent before forking (more copy-on-write sharing, slower parent boot) |
-| `WURK_WEB_READ_ONLY` | `Web::Config#env_read_only?` | `=1` boots the dashboard in read-only mode |
+| `WURK_WEB_READ_ONLY` | `Web::Config#env_read_only?` | `=1` boots the dashboard in read-only mode. Any value but `0`, `false`, `no`, `off` or an empty one turns it on |
 | `WURK_WEB_DEFAULT_THEME` | `Web::Config#reset!` | Seeds the dashboard theme hint: exactly `light`, `dark`, or `system`; unset emits no hint. Later Ruby assignment wins |
-| `WURK_API_READ_ONLY` | `Configuration#api_read_only?` | `=1` boots the HTTP API in read-only mode — every write route answers 403. Not inherited from `WURK_WEB_READ_ONLY`; see [HTTP API](api-http.md#read-only-mode). `config.api_read_only` wins when set |
+| `WURK_API_READ_ONLY` | `Configuration#api_read_only?` | `=1` (read like `WURK_WEB_READ_ONLY`) boots the HTTP API in read-only mode — every write route answers 403. Not inherited from `WURK_WEB_READ_ONLY`; see [HTTP API](api-http.md#read-only-mode). `config.api_read_only` wins when set |
 | `WURK_DEBUG` | `Configuration::ERROR_HANDLER` | Any value makes the default error handler log `full_message` (with backtrace) instead of `detailed_message` |
 | `WURK_VITE_DEV` | `Engine`, `Web::Dashboard::Shell` | `=1` serves the SPA from the Vite dev server instead of the precompiled bundle |
 | `VITE_PORT` | `Web::Dashboard::Shell` | The Vite dev server's port under `WURK_VITE_DEV=1` (default `5173`); `bin/dev` exports it |
@@ -752,6 +752,24 @@ Pretty output, for reference:
 ```text
 INFO  2026-07-20T12:00:00.000Z pid=421 tid=abc1 jid=9f8e7d: start
 ```
+
+### Rails query log tags
+
+With `config.active_record.query_log_tags_enabled = true`, the SQL a job sends carries
+its class, so a query seen in `pg_stat_activity` or a slow-query log leads back to its job:
+
+```sql
+SELECT "orders".* FROM "orders" /*application='Shop',job='SyncOrdersJob'*/
+```
+
+Rails sets that `:job` tag for ActiveJob only. Wurk sets it for native jobs
+(`Sidekiq::Job`) too, from ahead of the first server middleware to after the last, and
+leaves an ActiveJob's own value alone. A middleware you added for this can go. There is
+nothing to configure, and nothing happens while the tags are off.
+
+For a native job, `context[:job]` in a tag of your own is a stand-in that has the job's
+`class`, `job_id` (the jid) and `queue_name`. ActiveJob's other readers (`arguments`,
+`executions`, …) answer `nil`.
 
 ---
 

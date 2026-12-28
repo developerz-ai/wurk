@@ -246,7 +246,8 @@ private lists by exact key right there (`Reaper#reclaim_exited`): no `SCAN`, no
 liveness check, no lock. That covers a crash, a `kill -9`, an OOM kill, and a
 straggler the parent SIGKILLs at the end of a drain. A child that drained
 gracefully costs one pipelined `LLEN`. If Redis is unreachable at that moment, the
-lists stay where they are for the periodic sweep.
+lists stay where they are for the periodic sweep, and so do those of the children that
+exit in the 10 seconds after: the parent does not wait on Redis once per child.
 
 There's also a **boot-time sweep**: every process tries for the same
 `super_fetch:reaper` lock at startup, on a background thread, and sweeps if it gets

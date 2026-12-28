@@ -1,10 +1,10 @@
 - entry: 'Batch "fired" markers use `b-<bid>-success`/`-complete`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L291-L308'
+  anchor: 'lib/wurk/batch/callbacks.rb#L292-L309'
   fragment: |-
     ok = conn.call('SET', "b-#{bid}-#{event}", '1', 'NX', 'EX', Batch::CALLBACK_NOTIFY_TTL)
     ok == 'OK'
 - entry: 'Batch "fired" markers use `b-<bid>-success`/`-complete`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L416-L430'
+  anchor: 'lib/wurk/batch/callbacks.rb#L419-L433'
   fragment: |-
     callbacks_json, queue, parent_bid = Wurk.redis do |conn|
     conn.call('HMGET', "b-#{bid}", 'callbacks', 'callback_queue', 'parent_bid')
@@ -16,7 +16,7 @@
     []
     end
 - entry: 'Batch `b-<bid>-failinfo` is not written or imported'
-  anchor: 'lib/wurk/batch/server_middleware.rb#L140-L148'
+  anchor: 'lib/wurk/batch/server_middleware.rb#L145-L153'
   fragment: |-
     keys: ["b-#{bid}", "b-#{bid}-failed", "b-#{bid}-jids"],
     argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]
@@ -36,11 +36,11 @@
   fragment: |-
     KEY_SUFFIXES = %w[jids failed died complete success death notify cbsucc kids pkids tags].freeze
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L489-L516'
+  anchor: 'lib/wurk/batch.rb#L493-L520'
   fragment: |-
     @tags.each { |t| index_tag(pipe, "tags:#{t}") }
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L611-L614'
+  anchor: 'lib/wurk/batch.rb#L617-L620'
   fragment: |-
     data = fetch_hash
     load_meta(data)
@@ -58,7 +58,7 @@
     loop do
     cursor, members = conn.call('SSCAN', "tags:#{tag}", cursor, 'COUNT', PAGE_SIZE)
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch.rb#L78-L85'
+  anchor: 'lib/wurk/batch.rb#L82-L89'
   fragment: |-
     # tags at `tags:<tag>`. They stay listed so a Redis dataset carried over
     # from Sidekiq Pro on the gem swap gets swept too; EXPIRE/UNLINK of a
@@ -70,10 +70,10 @@
     parent_state = Wurk.redis do |conn|
     Wurk::Lua::Loader.eval_cached(conn, :batch_delete, keys: delete_keys(own, parent),
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
-  anchor: 'lib/wurk/batch/callbacks.rb#L280-L284'
+  anchor: 'lib/wurk/batch/callbacks.rb#L287-L288'
   fragment: |-
-    Wurk.redis do |conn|
-    conn.pipelined { |pipe| Batch.keys_for(bid).each { |key| pipe.call('EXPIRE', key, seconds) } }
+    expire  = Batch.keys_for(bid).map { |key| ['EXPIRE', key, seconds] }
+    Wurk.redis { |conn| conn.pipelined { |pipe| expire.each { |command| pipe.call(*command) } } }
 - entry: 'Batch tags use a JSON field and reverse indexes, not `b-<bid>-tags`'
   anchor: 'lib/wurk/batch/death_handler.rb#L82-L85'
   fragment: |-
@@ -81,12 +81,12 @@
     conn.pipelined do |pipe|
     Batch.keys_for(bid).each { |key| pipe.call('EXPIRE', key, Batch::DEFAULT_EXPIRY_SECONDS, 'NX') }
 - entry: 'Batch IDs are random; the legacy global `BID` counter is unused'
-  anchor: 'lib/wurk/batch.rb#L65-L68'
+  anchor: 'lib/wurk/batch.rb#L69-L72'
   fragment: |-
     # (sharded batches in Pro 8) inspect the first character.
     BID_BYTES = 10
 - entry: 'Batch IDs are random; the legacy global `BID` counter is unused'
-  anchor: 'lib/wurk/batch.rb#L203-L205'
+  anchor: 'lib/wurk/batch.rb#L207-L209'
   fragment: |-
     def initialize(bid = nil)
     @bid              = bid || SecureRandom.urlsafe_base64(BID_BYTES)

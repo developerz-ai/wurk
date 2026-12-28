@@ -302,12 +302,13 @@ module Wurk
 
           # Whether a registered extension answers this verb and path. Pure routing:
           # nothing runs, so it is safe ahead of the authorization gates.
-          def route?(method, path)
+          def route?(method, path) = ::Wurk::Web.config.extensions.any? { |ext| answers?(ext, method, path) }
+
+          # The same of one extension. None that failed to register does.
+          def answers?(ext, method, path)
             require 'cgi'
-            ::Wurk::Web.config.extensions.any? do |ext|
-              app = captured_app(ext)
-              !ext[:_registration_error] && app.route?(method, path)
-            end
+            app = captured_app(ext)
+            !ext[:_registration_error] && app.route?(method, path)
           end
 
           # `[absolute_path, cache_for_seconds]` of an asset under the

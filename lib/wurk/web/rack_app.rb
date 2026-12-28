@@ -70,20 +70,20 @@ module Wurk
         end
       end
 
-      # First extension whose routes answer the path wins; a per-extension
-      # "no such route" 404 keeps scanning so extensions can't shadow each
-      # other, and is returned only when nothing else matched and the path is
-      # one an extension declares. nil hands the path to the dashboard.
+      # First extension whose routes answer the path wins; one that answers 404
+      # keeps scanning so extensions can't shadow each other, and its 404 is
+      # returned only when no other answered. nil hands the path to the dashboard.
       def dispatch_to_extensions(env)
         not_found = nil
         config.extensions.each do |ext|
+          next unless Extension::Renderer.answers?(ext, env['REQUEST_METHOD'], env['PATH_INFO'].to_s)
+
           result = extension_result(ext, env)
-          next unless result
           return rackify(result) unless result[0] == 404
 
           not_found ||= result
         end
-        rackify(not_found) if not_found && Extension::Renderer.route?(env['REQUEST_METHOD'], env['PATH_INFO'].to_s)
+        rackify(not_found) if not_found
       end
 
       def extension_result(ext, env)

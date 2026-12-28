@@ -556,6 +556,29 @@ class MetricsStatsdTest < Wurk::Test::UnitCase
     assert_in_delta 0.1, count[2][:sample_rate], 0.0001
   end
 
+  # nil is how a middleware further in says it halted the job.
+  def test_call_returns_what_the_block_returned
+    Wurk.configuration.dogstatsd = FakeClient.new
+
+    assert_equal([:done, nil], [:done, nil].map do |value|
+      build_middleware.call(nil, { 'class' => 'MyJob' }, 'q') { value }
+    end)
+  end
+
+  # Both run ahead of the job, so a raise would fail it, retry after retry.
+  def test_options_that_raise_do_not_fail_the_job
+    fake = FakeClient.new
+    Wurk.configuration.dogstatsd = fake
+    Wurk::Metrics::Statsd.options = ->(_k, job, _q) { { tags: ["tenant:#{job['args'][0]['tenant']}"] } }
+    results = [{ 'args' => [] }, { 'args' => [{}], 'dd_rate' => true }].map do |job|
+      build_middleware.call(nil, job.merge('class' => 'MyJob'), 'q') { :ran }
+    end
+
+    assert_equal %i[ran ran], results
+    assert_equal([['worker:MyJob', 'queue:q']] * 2,
+                 fake.calls.select { |c| c[1] == 'sidekiq.jobs.count' }.map { |c| c[2][:tags] })
+  end
+
   def test_module_inclusion
     assert_includes Wurk::Metrics::Statsd.ancestors, Wurk::Middleware::ServerMiddleware
   end

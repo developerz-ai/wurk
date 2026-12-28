@@ -61,14 +61,14 @@
     end
 
 - entry: "Rolling restart drives itself from the supervise loop; no einhorn"
-  anchor: "lib/wurk/swarm.rb#L280-L282"
+  anchor: "lib/wurk/swarm.rb#L289-L291"
   fragment: |-
     def rolling_restart
       @lock.synchronize { @restart.enqueue(@children.keys, :rolling) }
     end
 
 - entry: "Rolling restart drives itself from the supervise loop; no einhorn"
-  anchor: "lib/wurk/swarm.rb#L532-L546"
+  anchor: "lib/wurk/swarm.rb#L541-L555"
   fragment: |-
     when :usr1 then rolling_restart
 
@@ -84,28 +84,28 @@
     when :usr2 then reopen_logs
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L532-L546"
+  anchor: "lib/wurk/swarm.rb#L541-L555"
   fragment: |-
     when :usr2
       reopen_logs
       relay_signal('USR2')
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L561-L565"
+  anchor: "lib/wurk/swarm.rb#L570-L574"
   fragment: |-
     def reopen_logs
       log = @config.logger
       log.reopen if log.respond_to?(:reopen)
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L728-L730"
+  anchor: "lib/wurk/swarm.rb#L740-L742"
   fragment: |-
     def relay_signal(sig)
       child_pids.each { |pid| safe_kill(pid, sig) }
     end
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L362-L367"
+  anchor: "lib/wurk/swarm.rb#L371-L376"
   fragment: |-
     recycle: ->(pid) { @lock.synchronize { @restart.enqueue([pid], :recycle) } })
 
@@ -115,7 +115,7 @@
     return mark(pid, size_kb, age, slot) if age < @fresh
 
 - entry: "USR2 reopens logs; RSS recycling uses the rolling-restart machine"
-  anchor: "lib/wurk/swarm.rb#L280-L282"
+  anchor: "lib/wurk/swarm.rb#L289-L291"
   fragment: |-
     @lock.synchronize { @restart.enqueue(@children.keys, :rolling) }
 
@@ -147,7 +147,7 @@
       return !local_pid_alive?(pid) if nonce == process_nonce && host == hostname
 
 - entry: "Reaper liveness has a residual local pid-reuse blind spot — shared with `super_fetch`, not fixed"
-  anchor: "lib/wurk/fetcher/reaper.rb#L297-L307"
+  anchor: "lib/wurk/fetcher/reaper.rb#L298-L308"
   fragment: |-
     def local_pid_alive?(pid)
       ::Process.kill(0, pid)

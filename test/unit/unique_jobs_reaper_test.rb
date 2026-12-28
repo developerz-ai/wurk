@@ -63,6 +63,22 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
     assert_empty(Wurk.redis { |c| c.call('KEYS', 'uniquejobs:orphan*') })
   end
 
+  # Its job is pushed when the nodes it depends on are done, maybe hours after it took the lock.
+  def test_keeps_the_lock_of_a_job_waiting_in_a_flow
+    flow = Wurk::Flow.new do |f|
+      f.job(Wurk::Batch::Empty, depends_on: f.job(Wurk::Batch::Empty), lock_digest: 'uniquejobs:step')
+    end
+    flow.run
+    Wurk.redis { |c| c.call('DEL', 'queue:default') }
+    lock('uniquejobs:step')
+
+    assert_equal 0, reap
+
+    Wurk::Flow.abandon(flow.fid)
+
+    assert_equal 1, reap
+  end
+
   def test_keeps_a_lock_younger_than_the_timeout
     lock('uniquejobs:fresh', score: Time.now.to_f)
 
@@ -88,6 +104,24 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
     assert_equal 1, reap
     assert_equal %w[uniquejobs:private uniquejobs:queued uniquejobs:retrying uniquejobs:running uniquejobs:scheduled],
                  digests.sort
+  end
+
+  # A lock that ran out by its TTL leaves its digest in the index. A push that takes it
+  # anew while the reaper is still reading must not lose the lock to that old entry.
+  def test_a_lock_taken_again_during_the_run_is_left_alone
+    Wurk.redis do |c|
+      c.call('ZADD', 'uniquejobs:digests', @old, 'uniquejobs:unlocked')
+      c.call('ZADD', 'uniquejobs:expiring_digests', @old, 'uniquejobs:expired')
+    end
+    reaper = Wurk::UniqueJobs::Orphans::Reaper.new
+    judged = []
+    push_again = ->(digests) { digests.each { |d| lock(judged.push(d).last, score: Time.now.to_f, jid: 'new') } }
+    %i[orphans expired_digests].each { |read| reaper.define_singleton_method(read) { push_again.call(super()) } }
+    reaped = reaper.call
+
+    assert_equal %w[uniquejobs:expired uniquejobs:unlocked], judged.sort, 'precondition: both were judged free'
+    judged.each { |digest| assert_equal ['new'], Wurk::UniqueJobs::Lock.new(digest).locked_jids, digest }
+    assert_equal 0, reaped
   end
 
   # The gem keeps every lock while any job created after the cutoff runs.

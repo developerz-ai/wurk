@@ -103,11 +103,14 @@ module Wurk
       # `supported_versions:`. Returns a Rack response triple.
       def render(type, status:, detail:, instance:, headers: nil, **extra)
         body = {
-          type: type, title: TITLES.fetch(type), status: status, detail: detail, instance: instance
+          type: type, title: TITLES.fetch(type), status: status, detail: text(detail), instance: text(instance)
         }
         body.merge!(extra)
         [status, response_headers(headers), [::JSON.generate(body)]]
       end
+
+      # Both quote the request path: bytes, of any value, which JSON cannot write.
+      def text(value) = value.dup.force_encoding(::Encoding::UTF_8).scrub
 
       # Renders a refusal that already knows which problem it is — the shape
       # Validation::Invalid carries. The mapping from a rejection to a status

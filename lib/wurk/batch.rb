@@ -44,6 +44,10 @@ module Wurk
   class Batch # rubocop:disable Metrics/ClassLength
     DEFAULT_EXPIRY_SECONDS = 30 * 24 * 60 * 60
     POST_SUCCESS_EXPIRY_SECONDS = 24 * 60 * 60
+    # The least a succeeded batch is kept, whatever its `linger`: its callbacks have
+    # yet to run, and they read the batch (its counts, its parent, its callback_class).
+    # Sidekiq Pro 8.1.4 has the same floor.
+    MIN_LINGER_SECONDS = 30
     CALLBACK_NOTIFY_TTL = 30 * 24 * 60 * 60
 
     # Member ceiling for the two batch index ZSETs (`batches`, `dead-batches`).
@@ -582,10 +586,12 @@ module Wurk
     # Pushed straight through, never into an enclosing batch's buffer: it has
     # to be live before this block's hold is released. The payload names the
     # class `Sidekiq::Batch::Empty`, the spec's wire name (§2.3) — the alias
-    # resolves it here, and Sidekiq Pro can still run it after a swap back.
+    # resolves it here, and Sidekiq Pro can still run it after a swap back. No
+    # queue is named: it goes to the configured default one, as in Pro 7.1.2,
+    # because nothing need be working `default`.
     def enqueue_empty_marker
       Batch.with_thread_batch(self, nil) do
-        Wurk::Client.push('class' => EMPTY_JOB, 'args' => [], 'queue' => 'default', 'retry' => false)
+        Wurk::Client.push('class' => EMPTY_JOB, 'args' => [], 'retry' => false)
       end
     end
 

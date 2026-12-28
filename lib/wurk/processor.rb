@@ -7,6 +7,7 @@ require_relative 'finished_job_cleanup'
 require_relative 'job_logger'
 require_relative 'job_retry'
 require_relative 'profiler'
+require_relative 'query_log_job'
 require_relative 'rails_reloader'
 
 module Wurk
@@ -152,11 +153,15 @@ module Wurk
     class SharedWorkState
       def initialize
         @work = {}
+        @started = 0
         @lock = ::Mutex.new
       end
 
       def set(tid, hash)
-        @lock.synchronize { @work[tid] = hash }
+        @lock.synchronize do
+          @started += 1
+          @work[tid] = hash
+        end
       end
 
       def delete(tid)
@@ -178,6 +183,12 @@ module Wurk
 
       def dup
         @lock.synchronize { @work.dup }
+      end
+
+      # What is running, and how many jobs have started since the process did: two
+      # snapshots tell how many came and went between them (Heartbeat::MemoryStep).
+      def snapshot
+        @lock.synchronize { [@work.dup, @started] }
       end
 
       def size
@@ -494,9 +505,9 @@ module Wurk
 
     # Wraps the actual perform in the dispatch onion: retrier.global →
     # logger.prepare → logger.call → stats → reloader → instantiate →
-    # retrier.local → (yield to caller for middleware + perform). `prepare`
-    # sits inside `global` (Sidekiq has it outside) so a logger that raises
-    # there books a retry instead of escaping the retry layer.
+    # query log tag → retrier.local → (yield to caller for middleware +
+    # perform). `prepare` sits inside `global` (Sidekiq has it outside) so a
+    # logger that raises there books a retry instead of escaping the retry layer.
     def dispatch(job_hash, queue, jobstr)
       @retrier.global(jobstr, queue) do
         surface_interrupt do
@@ -506,8 +517,10 @@ module Wurk
                 Wurk::Profiler.call(job_hash) do
                   @reloader.call do
                     instance = build_instance(job_hash)
-                    @retrier.local(instance, jobstr, queue) do
-                      surface_interrupt { yield instance }
+                    QueryLogJob.around(instance.class, job_hash) do
+                      @retrier.local(instance, jobstr, queue) do
+                        surface_interrupt { yield instance }
+                      end
                     end
                   end
                 end

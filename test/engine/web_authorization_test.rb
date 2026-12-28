@@ -69,6 +69,37 @@ class WebAuthorizationTest < Wurk::Test::EngineCase
     assert_equal 403, last_response.status
   end
 
+  # `map('/wurk') { run Wurk::Engine }` in a config.ru: no Rails router in front
+  # to squeeze the path, while the engine's own squeezes it behind the hook.
+  def test_a_path_scoped_hook_sees_the_path_the_router_will_match
+    seen = []
+    Wurk::Web.configure do |c|
+      c.authorization do |_env, _method, path|
+        seen << path
+        !path.start_with?('/api/retries')
+      end
+    end
+
+    ['//api/retries/all/delete', '/api//retries/all/delete/'].each do |path|
+      env = ::Rack::MockRequest.env_for('/', method: 'POST', 'HTTP_SEC_FETCH_SITE' => 'same-origin')
+      status, = Wurk::Engine.call(env.merge('SCRIPT_NAME' => '/wurk', 'PATH_INFO' => path))
+
+      assert_equal 403, status, path
+    end
+    assert_equal ['/api/retries/all/delete'], seen.uniq
+  end
+
+  # A hook names a route by its path, so a route may not have two.
+  def test_a_format_suffix_is_not_a_second_spelling_of_a_route
+    Wurk::Web.configure { |c| c.authorization { |_env, _method, path| path != '/api/busy/stop' } }
+
+    ['/wurk/api/busy/stop', '/wurk/api/busy/stop.json'].each do |path|
+      post path, {}, { 'HTTP_SEC_FETCH_SITE' => 'same-origin' }
+
+      assert_includes [403, 404], last_response.status, path
+    end
+  end
+
   # --- Read-only mode ---------------------------------------------------
   #
   # The SPA branches on `read_only` directly, so /api/meta must carry a real

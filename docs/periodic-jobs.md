@@ -261,7 +261,9 @@ slot. So after downtime:
   An occurrence still inside the grace fires in its place, so a minutely loop never
   loses the tick. A daily loop whose time passed outside the grace waits for tomorrow.
 - **Exactly one fire per claim.** `loops:<lid>`'s `nf` is claimed by compare-and-swap,
-  so two leaders co-existing for a few seconds cannot both fire. A Redis restored from
+  so two leaders co-existing for a few seconds cannot both fire. When the connection
+  drops before Redis answers a claim, the poller reads the marks back to learn whether
+  the claim was its own, and fires if it was. A Redis restored from
   a snapshot older than the last fire rewinds `nf` too, and the occurrence inside the
   grace can then fire a second time: that is the one case the claim cannot see.
 
@@ -444,7 +446,9 @@ created at runtime (`source: dynamic`) is kept.
 poller wakes on lease acquisition and checks leadership again before scanning
 for due entries. Before pushing, a poller adds the occurrence to the entry's
 `:enqueued` set with `ZADD`. Only the poller that adds the member attempts the
-push. Native and gem pollers use the same member during a mixed rollout.
+push. If the connection drops before Redis answers, a member found there counts as
+its own, unless the entry's `last_enqueue_time` says the occurrence has run.
+Native and gem pollers use the same member during a mixed rollout.
 `test/ecosystem/sidekiq-cron/interop.rb` runs the real gem and the native code
 against one Redis in CI: status set through either is seen by the other, both
 compute the same occurrence for every schedule shape tested (zones with and

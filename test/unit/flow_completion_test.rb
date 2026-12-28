@@ -103,6 +103,41 @@ class FlowCompletionTest < Wurk::Test::UnitCase
     assert_includes @pool.with { |conn| conn.call('SMEMBERS', 'queues') }, @queue
   end
 
+  # `expires_in` and `deadline` bound a job from its enqueue on, and a waiting node is
+  # enqueued by its release. Measured from the flow's creation, both had run out on a
+  # node whose upstream took longer: it was skipped, and the flow still succeeded.
+  def test_a_released_nodes_windows_open_at_its_release
+    flow = windowed(expires_in: 60, deadline: 120).run
+    waiting = JSON.parse(node_record(flow, 1)['payload'])
+
+    assert_empty waiting.keys & %w[expiry deadline_at]
+    late = now_f + 3_600
+    succeed(flow, 0, at: late)
+    released = queued.find { |job| job['jid'] == flow.jids[1] }
+
+    assert_in_delta late + 60, released['expiry'], 5
+    assert_in_delta late + 120, released['deadline_at'], 5
+    assert_equal waiting, released.except('enqueued_at', 'expiry', 'deadline_at')
+  end
+
+  # Its window is measured from that time, as for any scheduled job.
+  def test_a_deferred_nodes_window_is_measured_from_its_own_time
+    at = now_f + 7_200
+    flow = windowed(at: at, expires_in: 60).run
+    succeed(flow, 0)
+    member = @pool.with { |c| c.call('ZRANGE', 'schedule', 0, -1) }.map { |raw| JSON.parse(raw) }
+                  .find { |job| job['jid'] == flow.jids[1] }
+
+    assert_in_delta at + 60, member['expiry'], 1
+  end
+
+  # A root is enqueued by the creation itself.
+  def test_a_roots_window_opens_at_creation
+    flow = Wurk::Flow.new { |f| f.job(FetchJob, queue: @queue, expires_in: 60) }.run
+
+    assert_in_delta now_f + 60, queued.find { |job| job['jid'] == flow.jids[0] }['expiry'], 5
+  end
+
   # `enqueued_at` marks arrival on an immediate queue, and a waiting node has
   # not arrived anywhere — creation deliberately left it off, so the release is
   # what has to stamp it or every flow node reports an unbounded queue latency.
@@ -377,9 +412,21 @@ class FlowCompletionTest < Wurk::Test::UnitCase
     flow
   end
 
-  def succeed(flow, index)
-    Wurk::Flow::Completion.new.on_success(nil, { 'fid' => flow.fid, 'node' => index })
+  # A → B, with `options` on B.
+  def windowed(**options)
+    build do |f|
+      a = f.job(FetchJob, queue: @queue)
+      f.job(MergeJob, depends_on: a, queue: @queue, **options)
+    end
   end
+
+  def succeed(flow, index, at: nil)
+    completion = Wurk::Flow::Completion.new
+    completion.define_singleton_method(:now_seconds) { at.to_s } if at
+    completion.on_success(nil, { 'fid' => flow.fid, 'node' => index })
+  end
+
+  def now_f = Process.clock_gettime(Process::CLOCK_REALTIME)
 
   def kill_node(flow, index)
     Wurk::Flow::Completion.new.on_death(nil, { 'fid' => flow.fid, 'node' => index })

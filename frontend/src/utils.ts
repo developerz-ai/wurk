@@ -1,5 +1,6 @@
 import { locale, t } from './i18n';
 import { liveTick } from './tick';
+import { timeZone as chosenZone } from './tz';
 
 // Intl constructors throw a RangeError on a tag they cannot parse, and the
 // locale can arrive from an untrusted `?locale=` link — i18n only checks
@@ -18,6 +19,7 @@ function usableLocale(tag: string): string {
 const LOCALE = usableLocale(locale);
 
 const relative = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto' });
+const counted = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'always' });
 
 // How many of each unit make the next one up. The week -> month rung is the
 // usual 365.2425 / 12 / 7 approximation; these numbers only pick which noun
@@ -30,6 +32,34 @@ const RELATIVE_LADDER: readonly (readonly [Intl.RelativeTimeFormatUnit, number])
   ['week', 4.34524],
   ['month', 12],
 ];
+
+const dateParts = new Intl.DateTimeFormat('en-US', { timeZone: chosenZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+
+function calendarDate(epochSeconds: number): { year: number; month: number; day: number } {
+  const parts = dateParts.formatToParts(epochSeconds * 1000).map(({ type, value }) => [type, Number(value)]);
+  return Object.fromEntries(parts);
+}
+
+// How many dates (or months, or years) `epochSeconds` is from today. Undefined
+// for a unit with no answer: which day starts a week depends on the country.
+function calendarSteps(unit: Intl.RelativeTimeFormatUnit, epochSeconds: number): number | undefined {
+  const then = calendarDate(epochSeconds);
+  const today = calendarDate(nowSeconds());
+  if (unit === 'day') return (Date.UTC(then.year, then.month - 1, then.day) - Date.UTC(today.year, today.month - 1, today.day)) / 86_400_000;
+  if (unit === 'month') return (then.year - today.year) * 12 + then.month - today.month;
+  return unit === 'year' ? then.year - today.year : undefined;
+}
+
+const CALENDAR_UNITS: readonly Intl.RelativeTimeFormatUnit[] = ['day', 'week', 'month', 'year'];
+
+// "yesterday", "last month" and "last year" name a date, which the time elapsed
+// does not settle: 34 hours ago can be the day before yesterday, and 51 weeks ago
+// this same year. Where the calendar disagrees, the count is said instead. No
+// locale has a word for more than two.
+function phrase(count: number, unit: Intl.RelativeTimeFormatUnit, epochSeconds: number): string {
+  const named = CALENDAR_UNITS.includes(unit) && Math.abs(count) <= 2;
+  return (named && calendarSteps(unit, epochSeconds) !== count ? counted : relative).format(count, unit);
+}
 
 export function relativeTime(epochSeconds: number): string {
   // Sorted-set entries can arrive without a usable timestamp; guard so a bad
@@ -47,36 +77,37 @@ export function relativeTime(epochSeconds: number): string {
   for (const [unit, perNextUnit] of RELATIVE_LADDER) {
     // Round before comparing, not after: at 59.6s the rounded value is already
     // 60, and that has to read "1 minute ago", not "60 seconds ago".
-    if (Math.round(Math.abs(value)) < perNextUnit) return relative.format(Math.round(value), unit);
+    if (Math.round(Math.abs(value)) < perNextUnit) return phrase(Math.round(value), unit, epochSeconds);
     value /= perNextUnit;
   }
-  return relative.format(Math.round(value), 'year');
+  return phrase(Math.round(value), 'year', epochSeconds);
 }
 
 const dateFormatters = new Map<string, Intl.DateTimeFormat>();
 
-function dateFormat(timeZone: string | undefined): Intl.DateTimeFormat {
-  const key = timeZone ?? '';
-  let formatter = dateFormatters.get(key);
+function dateFormat(timeZone: string): Intl.DateTimeFormat {
+  let formatter = dateFormatters.get(timeZone);
   if (!formatter) {
-    // An omitted `timeZone` means the runtime's own zone, which is what a
-    // browser user reads clocks in.
     formatter = new Intl.DateTimeFormat(LOCALE, { timeZone, dateStyle: 'medium', timeStyle: 'medium' });
-    dateFormatters.set(key, formatter);
+    dateFormatters.set(timeZone, formatter);
   }
   return formatter;
 }
 
+// The furthest a Date reaches from 1970, either way (ECMA-262).
+const MAX_DATE_MS = 8.64e15;
+
 // Both absolute renderings go through this. `new Date(NaN).toISOString()` and
 // `Intl.DateTimeFormat#format(NaN)` each throw a RangeError that unmounts the
-// whole table, so a missing or non-numeric epoch never reaches either.
+// whole table, so a missing, non-numeric or impossibly distant epoch (a job
+// scheduled in microseconds) never reaches either.
 function millis(epochSeconds: number): number | undefined {
   const ms = epochSeconds * 1000;
-  return Number.isFinite(ms) ? ms : undefined;
+  return Math.abs(ms) <= MAX_DATE_MS ? ms : undefined;
 }
 
-/** Localized absolute timestamp, in `timeZone` or the runtime's zone. */
-export function absoluteTime(epochSeconds: number, timeZone?: string): string {
+/** Localized absolute timestamp, in the zone the visitor picked unless told another. */
+export function absoluteTime(epochSeconds: number, timeZone = chosenZone): string {
   const ms = millis(epochSeconds);
   return ms === undefined ? '' : dateFormat(timeZone).format(ms);
 }
@@ -86,31 +117,27 @@ export function absoluteTime(epochSeconds: number, timeZone?: string): string {
  * correlate these cells against server logs, which are UTC, so trading the ISO
  * form for a localized one would be a regression — the title carries both.
  */
-export function hoverTime(epochSeconds: number, timeZone?: string): string {
+export function hoverTime(epochSeconds: number, timeZone = chosenZone): string {
   const ms = millis(epochSeconds);
   return ms === undefined ? '' : `${dateFormat(timeZone).format(ms)} · ${new Date(ms).toISOString()}`;
 }
 
-const bucketFormatters = new Map<string, Intl.DateTimeFormat>();
+const clockFormatter = new Intl.DateTimeFormat(LOCALE, { timeZone: chosenZone, hour: '2-digit', minute: '2-digit', hour12: false });
+const datedClockFormatter = new Intl.DateTimeFormat(LOCALE, {
+  timeZone: chosenZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+});
 
-function bucketFormat(dated: boolean, timeZone: string | undefined): Intl.DateTimeFormat {
-  const key = `${dated}|${timeZone ?? ''}`;
-  let formatter = bucketFormatters.get(key);
-  if (!formatter) {
-    // `dated` buckets (hourly rollups) need the date to disambiguate across
-    // midnight; finer rollups fit a whole chart axis in HH:MM alone.
-    formatter = dated
-      ? new Intl.DateTimeFormat(LOCALE, { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
-      : new Intl.DateTimeFormat(LOCALE, { timeZone, hour: '2-digit', minute: '2-digit', hour12: false });
-    bucketFormatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-/** Chart-axis / table bucket label, in `timeZone` or the runtime's zone. */
-export function formatBucket(epochSeconds: number, bucket: string, timeZone?: string): string {
-  const ms = millis(epochSeconds);
-  return ms === undefined ? '' : bucketFormat(bucket === '1h', timeZone).format(ms);
+/**
+ * Chart points, oldest first, each with its axis label: the time of day, and the
+ * date too once the points span more than a day and a time alone names several.
+ */
+export function withLabels<T extends { at: number }>(points: T[]): ({ [K in keyof T]: T[K] } & { label: string })[] {
+  const span = points.length === 0 ? 0 : points[points.length - 1].at - points[0].at;
+  const formatter = span > 86_400 ? datedClockFormatter : clockFormatter;
+  return points.map((p) => {
+    const ms = millis(p.at);
+    return { ...p, label: ms === undefined ? '' : formatter.format(ms) };
+  });
 }
 
 const numberFormatter = new Intl.NumberFormat(LOCALE);

@@ -75,8 +75,9 @@ module Wurk
           nil
         end
 
+        # Scrubbed: JSON has no form for bytes that are not UTF-8.
         def label(value)
-          value if value.is_a?(::String) && !value.empty?
+          ::String.new(value, encoding: ::Encoding::UTF_8).scrub if value.is_a?(::String) && !value.empty?
         end
 
         def labels(raw)

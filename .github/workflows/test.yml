@@ -1030,11 +1030,9 @@ jobs:
       # Per-step gate so this job always reports a status even on a PR whose
       # diff doesn't touch a workflow (see `test` job for the same pattern).
       RUN: ${{ needs.detect.result != 'success' || (needs.detect.outputs.dup != 'true' && (github.event_name != 'pull_request' || needs.detect.outputs.workflows == 'true')) }}
-      # Triple pin: release version, download-script commit SHA, and the
-      # linux/amd64 binary's own SHA256. A silent upstream rewrite, a script
-      # change, or a tag repoint cannot reach main unobserved.
+      # The release version and the linux/amd64 binary's own SHA256: a rewritten
+      # release or a moved tag fails the check before the binary runs.
       ACTIONLINT_VERSION: "1.7.12"
-      ACTIONLINT_SHA: "914e7df21a07ef503a81201c76d2b11c789d3fca"
       ACTIONLINT_BINARY_SHA256: "c872d6db8c6bf83a8eaa704fc93999f027d55dffbc63b8a6abdccb47df5f4cd4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1044,13 +1042,11 @@ jobs:
       - name: download actionlint
         if: env.RUN == 'true'
         run: |
-          # The upstream script refuses a DIR that does not already exist
-          # ("Directory '/tmp/actionlint-bin' does not exist", then usage,
-          # exit 1) — it does not create it. Create it first.
+          # Retried: one 503 on this download turned a main run red.
           mkdir -p /tmp/actionlint-bin
-          curl -fsSL \
-            "https://raw.githubusercontent.com/rhysd/actionlint/${ACTIONLINT_SHA}/scripts/download-actionlint.bash" \
-            | bash -s -- "${ACTIONLINT_VERSION}" /tmp/actionlint-bin
+          curl -fsSL --retry 5 --max-time 60 -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp/actionlint-bin actionlint
           echo "${ACTIONLINT_BINARY_SHA256}  /tmp/actionlint-bin/actionlint" | sha256sum -c -
           /tmp/actionlint-bin/actionlint -version
       - name: run actionlint

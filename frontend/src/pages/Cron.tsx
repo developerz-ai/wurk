@@ -133,27 +133,27 @@ export default function Cron() {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={sorted()}>
+                    <For each={sorted()} keyed={(l) => l.lid}>
                       {(loop) => (
-                        <tr class="row-clickable" {...activatable(() => setHistoryLoop(loop))}>
-                          <td style={{ 'font-family': 'monospace', 'font-size': '12px' }} title={loop.tz ?? undefined}>
-                            {loop.schedule}
+                        <tr class="row-clickable" {...activatable(() => setHistoryLoop(loop()))}>
+                          <td style={{ 'font-family': 'monospace', 'font-size': '12px' }} title={loop().tz ?? undefined}>
+                            {loop().schedule}
                           </td>
-                          <td title={loop.klass}>
-                            {truncate(loop.klass, 32)}
-                            <Show when={loop.label}>
-                              <div style={{ color: 'var(--text-muted)', 'font-size': '11px' }}>{loop.label}</div>
+                          <td title={loop().klass}>
+                            {truncate(loop().klass, 32)}
+                            <Show when={loop().label}>
+                              <div style={{ color: 'var(--text-muted)', 'font-size': '11px' }}>{loop().label}</div>
                             </Show>
                           </td>
-                          <td>{loop.queue}</td>
+                          <td>{loop().queue}</td>
                           <td style={{ color: 'var(--text-muted)' }}>
-                            {loop.last_fire_at ? relativeTime(loop.last_fire_at) : '—'}
+                            {loop().last_fire_at ? relativeTime(loop().last_fire_at!) : '—'}
                           </td>
-                          <td style={{ color: loop.paused ? 'var(--text-muted)' : 'var(--accent)' }}>
-                            {loop.paused ? '—' : loop.next_fire_at ? relativeTime(loop.next_fire_at) : '—'}
+                          <td style={{ color: loop().paused ? 'var(--text-muted)' : 'var(--accent)' }}>
+                            {loop().paused ? '—' : loop().next_fire_at ? relativeTime(loop().next_fire_at!) : '—'}
                           </td>
                           <td>
-                            <Show when={loop.paused} fallback={<span class="badge badge-success">{t('dashboard.active')}</span>}>
+                            <Show when={loop().paused} fallback={<span class="badge badge-success">{t('dashboard.active')}</span>}>
                               <span class="badge badge-muted">{t('dashboard.paused')}</span>
                             </Show>
                           </td>
@@ -163,14 +163,14 @@ export default function Cron() {
                                 <button
                                   class="btn btn-sm"
                                   disabled={setPaused.isPending}
-                                  onClick={() => setPaused.mutate({ lid: loop.lid, paused: loop.paused })}
+                                  onClick={() => setPaused.mutate({ lid: loop().lid, paused: loop().paused })}
                                 >
-                                  {loop.paused ? t('actions.unpause') : t('actions.pause')}
+                                  {loop().paused ? t('actions.unpause') : t('actions.pause')}
                                 </button>
                                 <button
                                   class="btn btn-sm"
                                   disabled={enqueueNow.isPending}
-                                  onClick={() => enqueueNow.mutate(loop.lid)}
+                                  onClick={() => enqueueNow.mutate(loop().lid)}
                                 >
                                   {t('actions.enqueue')}
                                 </button>
@@ -206,7 +206,7 @@ export default function Cron() {
                 </Match>
                 <Match when={historyQ.data}>
                   {(history) => (
-                    <div class="table-wrapper">
+                    <div class="table-wrapper" role="region" aria-label={t('cron.history_title')} tabindex="0">
                       <table>
                         <thead>
                           <tr>

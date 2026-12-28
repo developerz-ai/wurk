@@ -29,6 +29,8 @@ module Wurk
   # - The reaper reads each job once per run, not once per digest, and counts
   #   jobs in wurk's private lists as live (see Orphans::Reaper).
   # - `refresh_lock!` renews a running job's lock (LockRefresh); the gem has none.
+  # - A conflict says which jid holds the lock (Locksmith#holder), and a job that dies
+  #   or is deleted gives back its own lock only (Unlockable.release).
   # - No changelog debug logging (`debug_lua`), CLI, upgrade from v6 locks or
   #   version keys: there is nothing to upgrade from.
   module UniqueJobs

@@ -67,6 +67,12 @@ module Wurk
         details = item.slice(LOCK, QUEUE, CLASS, JID, LOCK_DIGEST).map { |key, value| "#{key}=#{value}" }
         "#{message} (#{details.join(' ')})"
       end
+
+      # Which job, and whose lock it met. Never its arguments.
+      def job_details(item, holder)
+        details = { CLASS => item['wrapped'] || item[CLASS], QUEUE => item[QUEUE], 'held_by' => holder }
+        details.compact.map { |key, value| "#{key}=#{value}" }.join(' ')
+      end
     end
   end
 end

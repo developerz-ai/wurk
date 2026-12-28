@@ -144,7 +144,7 @@ module Wurk
         # the spin this remembers it to avoid.
         gate.block!(::Process.clock_gettime(::Process::CLOCK_MONOTONIC)) if status == AT_CAPACITY
         nil
-      rescue StandardError
+      rescue StandardError, Wurk::Shutdown
         # The window #lmove guards: the ACK left its slot but never reached
         # Redis, so hand it back or a finished job runs a second time.
         defer_ack(ack) if ack

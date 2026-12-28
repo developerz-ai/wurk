@@ -130,11 +130,12 @@ export interface Stats {
   queues: QueueSummary[];
 }
 
+/** A field that cannot be read from the stored job is null. */
 export interface JobRecord {
-  jid: string;
-  class: string;
-  args: unknown[];
-  queue: string;
+  jid: string | null;
+  class: string | null;
+  args: unknown[] | null;
+  queue: string | null;
   enqueued_at: number | null;
   created_at: number | null;
 }
@@ -241,9 +242,9 @@ export interface Work {
   process_id: string;
   thread_id: string;
   queue: string;
-  jid: string;
-  class: string;
-  args: unknown[];
+  jid: string | null;
+  class: string | null;
+  args: unknown[] | null;
   run_at: number;
   elapsed_seconds: number;
 }

@@ -185,14 +185,15 @@ module Wurk
       # served and, since the nonce is inherited across fork, the rest of each
       # list's name, so neither a SCAN nor a liveness check is needed. One
       # pipelined LLEN finds the lists holding anything (none, after a drained
-      # exit) and raises rather than paying the pool's backoff once per list
-      # when Redis is away. Returns the jobs moved.
-      def reclaim_exited(pid, queue_names)
+      # exit) and raises when Redis is away, before any list is touched: `pool` is
+      # what it goes through, and the swarm's does not wait there. Returns the jobs
+      # moved.
+      def reclaim_exited(pid, queue_names, pool: @config.redis_pool)
         lists = queue_names.to_h do |name|
           public_q = Keys.queue(name)
           [Reliable.private_queue_name(public_q, pid: pid), public_q]
         end
-        lengths = redis(idempotent: true) { |c| c.pipelined { |p| lists.each_key { |l| p.call('LLEN', l) } } }
+        lengths = pool.with(idempotent: true) { |c| c.pipelined { |p| lists.each_key { |l| p.call('LLEN', l) } } }
         lists.zip(lengths).sum { |(list, public_q), len| len.positive? ? drain(list, public_q) : 0 }
       end
 

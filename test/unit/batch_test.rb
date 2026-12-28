@@ -234,6 +234,22 @@ class BatchTest < Wurk::Test::UnitCase
     assert_equal(0, @pool.with { |c| c.call('LLEN', "queue:#{@queue}") })
   end
 
+  # Nothing need be working `default` where another queue is the configured default, and
+  # the callbacks of an empty batch wait for this job. Sidekiq Pro 7.1.2 (#5914).
+  def test_the_marker_job_goes_to_the_configured_default_queue
+    previous = Wurk.default_job_options
+    Wurk.default_job_options = { 'queue' => 'low' }
+    batch = track(Wurk::Batch.new)
+    batch.jobs {}
+
+    marker = @pool.with { |c| c.call('LRANGE', 'queue:low', 0, -1) }.map { |raw| JSON.parse(raw) }
+                  .find { |job| job['bid'] == batch.bid }
+
+    assert_equal 'Sidekiq::Batch::Empty', marker&.fetch('class')
+  ensure
+    Wurk.default_job_options = previous
+  end
+
   # The empty-marker check keys off `total`; because BATCH_SCHEDULE moves it, a
   # scheduled-only block is NOT mistaken for empty. A misfire would BATCH_PUSH a
   # Batch::Empty marker → total would be 2.

@@ -67,7 +67,7 @@ module Wurk
                    report_after_attempts: nil)
         validate_attempts!(report_after_attempts)
         load_optional_sdk
-        config.server_middleware.add(Middleware, report_after_attempts)
+        config.server_middleware.add(Middleware)
         install_error_handler(config, filter_transport_errors, filtered_error_classes, report_after_attempts)
         install_death_handler(config)
         install_sdk_exclusions
@@ -80,7 +80,26 @@ module Wurk
         defined?(::Sentry) && ::Sentry.respond_to?(:initialized?) && ::Sentry.initialized?
       end
 
+      # Yields to capture `exception`. The SDK marks an exception it has sent with an
+      # instance variable, which a frozen one answers with FrozenError: the report is out
+      # by then. It gets the exception itself and not a copy, so that a host's own check
+      # for a second report of the same one still knows it.
+      #
+      # @api private
+      def capturing(exception)
+        yield
+      rescue FrozenError => e
+        raise unless names?(e, exception)
+      end
+
       private
+
+      # One raised by hand names no receiver.
+      def names?(error, exception)
+        error.receiver.equal?(exception)
+      rescue ArgumentError
+        false
+      end
 
       def validate_attempts!(attempts)
         return if attempts.nil? || (attempts.is_a?(::Integer) && attempts.positive?)

@@ -125,17 +125,19 @@ failure.
 As on Sidekiq, every job failure also reaches `config.error_handlers`, once,
 with the job's own exception and `context: "Job raised exception"`. The
 middleware claims each exception it saw, so the handler does not report those a
-second time; it reports a job failure only when the exception never passed
+second time. It reports a job failure in two cases: the exception never passed
 through the middleware (the job class failed to load, the Rails reloader or an
-earlier middleware raised), under the same terminal-attempt rule and job scope.
-It also reports the failures that are *not* a job:
+earlier middleware raised), under the same terminal-attempt rule; and the attempt
+[`report_after_attempts:`](#hearing-about-it-sooner) asks for, once the job's retry
+is booked. It also reports the failures that are *not* a job:
 
 | `context:` | Raised by |
 |---|---|
 | `"Job raised exception"` | a job failure the middleware never saw (see above) |
 | `"Error fetching job"` | the fetch loop (`Processor#fetch`) |
 | `"!shutdown"` | an exception escaping the processor run loop |
-| `"Internal exception!"` | an error escaping the retry layer itself (the job is requeued) |
+| `"Internal exception!"` | an error escaping the retry layer itself (the job is requeued, or moved to the dead set if it can never be booked) |
+| `"Error reporting a job failure to Sentry"` | the SDK raised while the middleware reported a job, for example because the exception's own `message` raises. The job keeps its own exception and its retries |
 | `"Invalid JSON"` | an unparseable payload, on its way to the dead set |
 | `"Error calling retries_exhausted"` / `"Failure scheduling retry via \`sidekiq_retry_in\`"` / `"Error calling death handler"` | a raising host callback inside the retry machinery |
 
@@ -171,15 +173,19 @@ So the last attempt is the one that arrives at the middleware with
 | `retry: false` | — | first failure |
 | `retry_for: 1.hour` | wall clock | first failure after `failed_at + retry_for` |
 
-Two cases the payload cannot predict, and where the report is therefore one
-attempt late or absent: a `sidekiq_retry_in` block returning `:discard` or
-`:kill`. Those are host decisions made after the middleware has already
-re-raised.
+One case the payload cannot predict: a `sidekiq_retry_in` block returning
+`:discard` or `:kill`, a decision made after the middleware has re-raised. The
+[death handler](#deaths-that-never-raised) reports those.
 
 `Wurk::Shutdown` is never reported. A job interrupted by a deploy is not
-acked — it stays in the private list and runs again on the next boot. Exceptions
+acked: it goes back to its queue and another worker runs it. Exceptions
 *caused by* a `Wurk::Shutdown` (user code that rescued it and raised something
 else) are skipped too, matching `JobRetry`'s own rule.
+
+A job settled without failing is not reported either, whatever its `retry` says: an
+over-limit job the [limiter](rate-limiting.md) puts back, an iterable job interrupted
+by a deploy, a job cut by its `deadline:`. An over-limit job that runs out of
+reschedules has died, and is reported.
 
 ---
 
@@ -199,17 +205,45 @@ failing job right away.
 ### Deaths that never raised
 
 `install!` also adds a death handler, for the deaths the terminal-attempt rule
-cannot predict: a job the reaper killed as a poison pill, and a `sidekiq_retry_in`
-block answering `:kill` or `:discard`. A failure already reported on its way to the
-dead set is not reported twice, and an operator's kill carries no exception and is
-not reported.
+cannot predict: a job the reaper killed as a poison pill, a `sidekiq_retry_in`
+block answering `:kill` or `:discard`, and an over-limit job out of reschedules. All
+but the poison pill are reported in the scope the job left behind: the tags, contexts,
+user and breadcrumbs it set are on the event. A failure already reported on its way to
+the dead set is not reported twice, and a job killed through the API or the dashboard
+(`Job killed by API`) is not reported.
+
+### Finding every dead job
+
+Every report of a job that will not run again carries the tag `wurk_died: true`, so one
+search finds them all:
+
+```text
+wurk_died:true
+```
+
+It means the job died: its death handlers run, and nothing will run it again by itself.
+It does not mean the payload was kept. What is in the dead set, and can be retried from
+the dashboard, depends on the job:
+
+| Death | In the dead set |
+|---|---|
+| retries exhausted, `sidekiq_retry_in` → `:kill`, poison pill, over-limit job out of reschedules | yes |
+| `retry: false` | no: the only failure is the last one |
+| `dead: false`, `sidekiq_retry_in` → `:discard`, `sidekiq_retries_exhausted` → `:discard` | no |
+
+An event without the tag is about a job that still has retries
+([`report_after_attempts:`](#hearing-about-it-sooner)) or about no job at all, with two
+exceptions, both reported before the payload is moved to the dead set: `wurk_context:
+"Invalid JSON"`, which has no job in it, and `"Internal exception!"`, where Wurk may
+still requeue the job. A death the death handler reported also has
+`wurk_context: dead`, as before.
 
 ## What each event carries
 
 | | |
 |---|---|
 | Transaction | `Wurk/<JobClass>` |
-| Tags | `queue`, `jid` |
+| Tags | `queue`, `jid`, and `wurk_died: true` when the job [will not run again](#finding-every-dead-job) |
 | Context (`wurk`) | `class`, `jid`, `queue`, `retry_count`, `created_at`, `enqueued_at` |
 
 Sentry groups issues by transaction name, and `sentry-sidekiq` names its
@@ -224,6 +258,10 @@ raw `jobstr` of an unparseable payload is dropped wholesale. Payloads routinely
 carry PII, tokens, and `encrypt: true` ciphertext; Sentry is not where any of
 that belongs. The context is an enumerated allow-list, so a payload key a future
 Wurk release starts stamping cannot leak into it by accident.
+
+A frozen exception is reported like any other, but the SDK cannot mark it as sent: a
+handler of your own that captures the same one sends a second event. `perform_inline`
+inside a job opens a scope on top of the outer job's, and leaves that one as it was.
 
 The integration sets a scope; it does not start a Sentry **transaction**, so
 jobs do not show up under Performance. Use
@@ -393,7 +431,7 @@ and what usually sits beside it, maps like this:
 | `config.sidekiq.report_after_job_retries = true`: one event, on the last attempt | the default: one event, on the last attempt (`retry: false` / `0`: the first) |
 | a hand-written death handler for jobs `sidekiq_retry_in` kills (`:kill`) early, because the gem never reported them ([sentry-ruby#1556](https://github.com/getsentry/sentry-ruby/issues/1556)) | built in: `Wurk::Sentry::DeathHandler` reports an early `:kill` or `:discard` once, tagged `wurk_context: dead`, and skips a death the last attempt already reported. Delete the hand-written one, or it reports a second time |
 | `config.excluded_exceptions += %w[Sidekiq::Shutdown]` | still valid (`Sidekiq::Shutdown` is `Wurk::Shutdown`), and `install!` adds the retry machinery's own signals in the server process. Keep it for the web process, or use `+= Wurk::Sentry.excluded_exceptions` |
-| `Sentry.configure_scope` inside `perform` | lands on the event: the middleware captures inside the job's scope |
+| `Sentry.configure_scope` inside `perform` | lands on the event, an early `:kill` or `:discard` included |
 
 The change in a Rails app:
 

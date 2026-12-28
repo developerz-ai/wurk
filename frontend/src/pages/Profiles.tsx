@@ -5,7 +5,6 @@ import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
 import { ActionsTh } from '../components/ActionsTh';
 import { absoluteTime, formatNumber, hoverTime } from '../utils';
-import { timeZone } from '../tz';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
@@ -88,7 +87,7 @@ export default function Profiles() {
                             <td><span class="obs-mono-cell">{p.jid}</span></td>
                             <td>
                               <Show when={p.started_at} fallback="—">
-                                {(startedAt) => <span title={hoverTime(startedAt(), timeZone)}>{absoluteTime(startedAt(), timeZone)}</span>}
+                                {(startedAt) => <span title={hoverTime(startedAt())}>{absoluteTime(startedAt())}</span>}
                               </Show>
                             </td>
                             <td>{formatNumber(Math.round(p.elapsed * 1000))} {t('common.ms')}</td>

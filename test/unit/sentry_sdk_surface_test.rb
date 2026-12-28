@@ -1,54 +1,18 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/real_sentry'
 require 'wurk/sentry'
 
 # Runs Wurk::Sentry against the *real* SDK. The other Sentry suites drive a
 # double, which can drift from the API it imitates — this one pins the seam:
 # a real `Sentry.init`, a real scope, real events off a dummy transport.
 class SentrySdkSurfaceTest < Wurk::Test::UnitCase
+  include RealSentry
+
   parallelize_me!
 
   class Boom < StandardError; end
-
-  # Required here, not at file scope: minitest-parallel_fork loads every test
-  # file in the parent and only then forks per class, so a top-level require
-  # would define `::Sentry` for every other worker — including the suites that
-  # install a double under that name, and the ones asserting its absence.
-  # sentry-ruby is a development-only dependency; skip if it isn't installed.
-  # CI always bundles the Gemfile, so a LoadError there is a broken install,
-  # not a missing optional gem: fail instead of skipping the whole surface.
-  def setup
-    super
-    require 'sentry-ruby'
-  rescue LoadError => e
-    raise if ENV['CI']
-
-    skip "sentry-ruby not installed (#{e.message})"
-  end
-
-  def teardown
-    ::Sentry.close if defined?(::Sentry) && ::Sentry.initialized?
-  ensure
-    super
-  end
-
-  # DummyTransport keeps every event in memory — no network, no background
-  # worker, no flush on exit.
-  def init_sentry!
-    ::Sentry.init do |config|
-      config.dsn = 'http://public@localhost/1'
-      config.background_worker_threads = 0
-      config.auto_session_tracking = false
-      # No auto-instrumentation: the redis patch would wrap the same
-      # redis-client this worker's Redis isolation runs through.
-      config.enabled_patches = []
-      config.transport.transport_class = ::Sentry::DummyTransport
-      config.sdk_logger = ::Logger.new(IO::NULL) if config.respond_to?(:sdk_logger=)
-    end
-  end
-
-  def events = ::Sentry.get_current_client.transport.events
 
   def job(overrides = {})
     { 'class' => 'MyJob', 'jid' => 'j1', 'queue' => 'critical', 'retry' => false,
@@ -110,7 +74,7 @@ class SentrySdkSurfaceTest < Wurk::Test::UnitCase
     init_sentry!
     run_failing_job
 
-    assert_equal({ queue: 'critical', jid: 'j1' }, events.first.tags)
+    assert_equal({ queue: 'critical', jid: 'j1', wurk_died: 'true' }, events.first.tags)
   end
 
   def test_event_carries_the_wurk_context_without_args

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import Queues from './Queues';
 import { t } from '../i18n';
@@ -67,6 +67,61 @@ describe('queue page ?direction=asc', () => {
     expect(await screen.findByRole('button', { name: t('queues.newest_first') })).toHaveAttribute('aria-pressed', 'false');
     await waitFor(() => expect(detailRequests(fetchMock).at(-1)!.url.searchParams.get('direction')).toBeNull());
     expect(history.get()).not.toContain('direction');
+  });
+});
+
+describe('queue page paging', () => {
+  const saved = { showModal: HTMLDialogElement.prototype.showModal, close: HTMLDialogElement.prototype.close };
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.assign(HTMLDialogElement.prototype, saved);
+  });
+
+  const job = (jid: string) => ({ jid, klass: `Job-${jid}`, args: [], queue: 'served', enqueued_at: 1, created_at: 1 });
+  const served = (page: number) => ({ name: 'served', size: 75, latency: 0, paused: false, page, max_page: 2, count: 25, jobs: [job(`p${page + 1}`)] });
+
+  it('opens the next queue on its first page, not on the page the last one was left on', async () => {
+    const fetchMock = stubFetch((url) => (url.pathname.endsWith('/api/queues') ? QUEUES : served(Number(url.searchParams.get('page')))));
+    const { history } = renderPage('/queues', '/queues', Queues);
+
+    fireEvent.click(await screen.findByText('served'));
+    fireEvent.click(await screen.findByRole('button', { name: t('queues.newest_first') }));
+    fireEvent.click(await screen.findByRole('button', { name: t('actions.next') }));
+    await waitFor(() => expect(history.get()).toContain('page=2'));
+    fireEvent.click(screen.getAllByRole('button', { name: t('common.close') })[0]);
+    await waitFor(() => expect(history.get()).toBe('/queues'));
+
+    fireEvent.click(screen.getByText('stranded'));
+    await waitFor(() => expect(requests(fetchMock).at(-1)!.url.pathname).toBe('/wurk/api/queues/stranded'));
+    const { searchParams } = requests(fetchMock).at(-1)!.url;
+    expect([searchParams.get('page'), searchParams.get('direction')]).toEqual(['0', null]);
+  });
+
+  it('keeps the pager, and the focus on it, while the next page loads', async () => {
+    let resolveSecond: (v: unknown) => void = () => {};
+    stubFetch((url) => {
+      if (url.pathname.endsWith('/api/queues')) return QUEUES;
+      return url.searchParams.get('page') === '1' ? new Promise((resolve) => (resolveSecond = resolve)) : served(0);
+    });
+    const { history } = renderPage('/queues', '/queues', Queues);
+    fireEvent.click(await screen.findByText('served'));
+
+    const next = await screen.findByRole('button', { name: t('actions.next') });
+    next.focus();
+    fireEvent.click(next);
+    await waitFor(() => expect(history.get()).toContain('page=2'));
+    expect(document.activeElement).toBe(next);
+
+    resolveSecond(served(1));
+    expect(await screen.findByText('Job-p2')).toBeInTheDocument();
+    expect(document.activeElement).toBe(next);
+    expect(history.get()).toContain('page=2');
   });
 });
 

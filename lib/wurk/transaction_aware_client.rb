@@ -31,16 +31,16 @@ module Wurk
       !Thread.current[Wurk::Batch::THREAD_KEY].nil?
     end
 
-    # @return [String] the pre-allocated jid (returned before the deferred push runs).
+    # The job waits in memory for the commit, so its args are copied now: a caller that
+    # goes on to edit the Hash it passed must not rewrite a job it has already pushed.
+    #
+    # @return [String, nil] the pre-allocated jid (returned before the deferred push
+    #   runs); inside a batch, what {Client#push} returns.
     def push(item)
-      item['jid'] ||= SecureRandom.hex(12)
+      return @redis_client.push(item) if batching?
 
-      if batching?
-        @redis_client.push(item)
-      else
-        register_after_commit { @redis_client.push(item) }
-      end
-
+      item = item.merge('jid' => item['jid'] || SecureRandom.hex(12), 'args' => copy(item['args']))
+      register_after_commit { @redis_client.push(item) }
       item['jid']
     end
 
@@ -50,6 +50,17 @@ module Wurk
     end
 
     private
+
+    # Not JobUtil.snapshot, whose trip through JSON would turn a Symbol into a String
+    # and hide it from the strict args check at the commit.
+    def copy(value)
+      case value
+      when ::Array then value.map { |element| copy(element) }
+      when ::Hash then value.transform_values { |element| copy(element) }
+      when ::String then value.dup
+      else value
+      end
+    end
 
     # Routes the push to the host's after-commit hook. AR 7.2+ exposes
     # `ActiveRecord.after_all_transactions_commit`, which runs the block now

@@ -6,10 +6,15 @@ module Wurk
     # and friends keep compiling and keep catching what they caught.
     class UniqueJobsError < ::RuntimeError; end
 
-    # `on_conflict: :raise`: the push meets a lock held by another job.
+    # `on_conflict: :raise`: the push meets a lock held by another job. `holder` is
+    # that job's jid (Wurk only; see Locksmith#holder for when it is nil).
     class Conflict < UniqueJobsError
-      def initialize(item)
-        super("Item with the key: #{item[LOCK_DIGEST]} is already scheduled or processing")
+      attr_reader :holder
+
+      def initialize(item, holder = nil)
+        @holder = holder
+        held_by = " (held_by=#{holder})" if holder
+        super("Item with the key: #{item[LOCK_DIGEST]} is already scheduled or processing#{held_by}")
       end
     end
 

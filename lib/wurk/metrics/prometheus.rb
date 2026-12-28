@@ -27,8 +27,9 @@ module Wurk
     #   * `wurk_fetch_errors_total`, `wurk_reaper_reclaimed_total` and the other
     #     ProcessCounters families, the Redis pool gauges and
     #     `wurk_job_duration_seconds` count in the memory of the process that
-    #     owns the port, so under a swarm they are a sample of one child. `rate`
-    #     them; a child restart resets them. The reclaim and poison-kill counters
+    #     owns the port, so under a swarm they are a sample of one child, counted
+    #     from its first scrape (ProcessFamilies.start_over). `rate` them; they reset whenever the
+    #     port changes hands. The reclaim and poison-kill counters
     #     add the swarm parent's own, read like the restart counters below.
     #   * `wurk_swarm_child_restarts_total` / `wurk_swarm_crash_streak` are the
     #     swarm parent's, read through Swarm::RestartCounters, so they survive
@@ -112,6 +113,7 @@ module Wurk
         @clock = clock
         @lock = ::Mutex.new
         @snapshot = nil
+        @counting_since = nil
       end
 
       # Cached Snapshot; `ok` false when Redis could not be read.
@@ -135,6 +137,7 @@ module Wurk
 
       # `swarm:` is a Swarm::RestartCounters::Snapshot, nil outside a swarm child.
       def render(expected_children: nil, fresh_window: 30, swarm: nil)
+        @counting_since ||= ProcessFamilies.start_over if swarm
         snap = snapshot
         out = +''
         build_info(out)
@@ -230,12 +233,14 @@ module Wurk
         Array(work).filter_map { |entry| entry[RUN_AT_RE, 1]&.to_f }.min
       end
 
+      # A payload some other producer wrote can hold anything, and a raise here
+      # fails the refresh, `/ready` included.
       def latency(payload)
         return 0.0 if payload.nil?
 
         job = ::JSON.parse(payload)
         Wurk::JobRecord.latency_from(job['enqueued_at'] || job['created_at'])
-      rescue ::JSON::ParserError, ::TypeError, ::NoMethodError
+      rescue ::JSON::ParserError, ::TypeError, ::NoMethodError, ::ArgumentError
         0.0
       end
 

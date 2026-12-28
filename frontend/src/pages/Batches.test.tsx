@@ -78,6 +78,23 @@ describe('Batches page', () => {
     expect(await screen.findByText('import b-tagged')).toBeInTheDocument();
   });
 
+  // Typed a letter at a time: Back has to leave the filter, not undo a letter.
+  it('does not add a history entry for every pause in typing a tag', async () => {
+    stubFetch(() => listing([batch('b-live')]));
+    const { history } = renderPage('/batches?dead=1', '/batches', Batches);
+    await screen.findByText('import b-live');
+    fireEvent.click(screen.getByRole('tab', { name: t('batches.active') }));
+    const box = screen.getByPlaceholderText(t('batches.tag_placeholder'));
+
+    for (const value of ['cu', 'customer']) {
+      fireEvent.input(box, { target: { value } });
+      await waitFor(() => expect(history.get()).toBe(`/batches?tag=${value}`));
+    }
+    history.back();
+
+    expect(history.get()).toBe('/batches?dead=1');
+  });
+
   it('stays on the next page while it loads over the previous page\'s rows', async () => {
     const pageOf = (n: number) => ({
       total: 60,

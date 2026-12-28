@@ -143,7 +143,7 @@ The soak report records evidence by minute for the cron probe under `verdict.cro
 |---|---|---|---|---|---|---|
 | 19,435 | 19,435 | 0 | 1 deferred ACK, 1 Redis outage | 0 | 3434/3434 | 3 SIGKILL (1 child, 2 parent), 1 SIGTERM, 5 rolling restarts, 2 Redis restarts, 1 pause |
 
-The 24h run is pending (`SOAK_MODE=long SOAK_DURATION=86400`). Report: [`soak_short.json`](benchmarks/2026-11-11/soak_short.json).
+No 24-hour run (`SOAK_MODE=long SOAK_DURATION=86400`) has been published. [`soak.yml`](../.github/workflows/soak.yml) runs the same harness for an hour every week. Report: [`soak_short.json`](benchmarks/2026-11-11/soak_short.json).
 
 ### Feature and dashboard costs
 
@@ -375,7 +375,7 @@ harness:
 | `WURK_BENCH_CMD_BASELINE` | `3` | `bench/command_count.rb` | commands per job the comparison treats as the baseline |
 | `WURK_BENCH_CMD_PLAIN_BEAT` | `5` | `bench/command_count.rb` | commands per heartbeat, no statsd client |
 | `WURK_BENCH_CMD_FOLLOWER_BEAT` | `6` | `bench/command_count.rb` | commands per heartbeat, statsd client, not the leader |
-| `WURK_BENCH_CMD_LEADER_BEAT` | `7` | `bench/command_count.rb` | commands per heartbeat, statsd client, leader |
+| `WURK_BENCH_CMD_LEADER_BEAT` | `8` | `bench/command_count.rb` | commands per heartbeat, statsd client, leader |
 | `WURK_BENCH_MEM_JOBS` | `2000` | `bench/memory.rb` | jobs executed per RSS sample |
 | `WURK_BENCH_MEM_SAMPLES` | `5` | `bench/memory.rb` | RSS samples taken |
 | `WURK_BENCH_SWARM_CHILDREN` | `2` | `bench/swarm_boot.rb` | children forked per boot sample |

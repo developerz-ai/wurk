@@ -43,7 +43,7 @@ $ARGUMENTS
 | lint | `bundle exec rubocop <files it edited>`; `cd frontend && bun run lint` only if it owns frontend files | `bin/check` |
 | tests | `bin/rake test TEST=<its own test files>` with `NCPU=1` | `bin/check` (`full` when ecosystem/parity paths touched) |
 
-**Concurrency 1 per agent** — 4 agents each forking the default worker count oversubscribe the box and the timeouts read as real failures. **Redis isolation:** `test_helper` assigns per-worker DBs, but every `NCPU=1` run lands on DB 1 — so give each concurrent agent its own `WURK_TEST_DB_OFFSET=<k>` (k = 0..3, one per agent) on every test command. Leave `REDIS_URL` as you found it: a fleet box hands the gate one on a private port, and `bin/check` probes whatever it names. Read any cross-test Redis failure with cross-talk in mind.
+**Concurrency 1 per agent** — 4 agents each forking the default worker count oversubscribe the box and the timeouts read as real failures. **Redis isolation:** without a `REDIS_URL` the suite refuses to start (exit 75), so each concurrent agent runs `eval "$(bin/redis env agent-<k>)"` in every shell that tests: its own server. A fleet box sets a `REDIS_URL` on a private port: leave that one, and give each agent its own `WURK_TEST_DB_OFFSET=<k>` (k = 0..3) instead, because every `NCPU=1` run lands on DB 1. Read any cross-test Redis failure with cross-talk in mind.
 
 ### Only the coordinator can do these
 

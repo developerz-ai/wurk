@@ -295,9 +295,22 @@ module Wurk
       # jid it is under is not the caller's to act on (see the module docs).
       def collapse(job, policy, pool)
         verify_json(job)
+        restamp!(job, ::Time.now.to_f + policy.params[:wait].to_f)
         outcome = Wurk::Debounce.schedule(job, pool: pool, **policy.params)
         log_collapsed(job, outcome)
         nil
+      end
+
+      # `expires_in` and `deadline` count from the scheduled time, as they do for a
+      # `perform_in` (JobUtil#clock_origin). Counted from the push, one no longer than
+      # `wait` was over before the job came due, and the job never ran.
+      def restamp!(job, at)
+        job.delete('expiry') if job['expires_in']
+        job.delete('deadline_at') if job['deadline']
+        job['at'] = at
+        stamp_expiry(job)
+        stamp_deadline(job)
+        job.delete('at')
       end
 
       # The payload on admission, so the push continues exactly as it would with

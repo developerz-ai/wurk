@@ -52,8 +52,22 @@ module Wurk
       end
 
       def repush(job, queue, command)
-        payload = Wurk.dump_json(Wurk::Encryption.seal(job))
+        payload = Wurk.dump_json(Wurk::Encryption.seal(as_fetched(job)))
         redis_pool.with { |conn| conn.call(command, "queue:#{queue}", payload) }
+      rescue RedisClient::Error, ConnectionPool::TimeoutError => e
+        raise Wurk::JobRetry::RepushFailed, "interrupted #{job['class']} could not go back on its queue: " \
+                                            "#{e.class}: #{e.message}"
+      end
+
+      # `perform` was given the hash's own arguments and may have changed them. The run
+      # that resumes gets them as they were fetched, as a retry does. A job no Processor
+      # runs (`perform_inline`) has only its hash.
+      def as_fetched(job)
+        payload = Wurk::Processor::WORK_STATE.dup.dig(Wurk::Component.tid, :payload)
+        fetched = payload && Wurk.load_json(payload)
+        return job unless fetched && fetched['jid'] == job['jid']
+
+        job.merge('args' => fetched['args'])
       end
     end
   end

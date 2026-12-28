@@ -32,6 +32,15 @@ class MetricsDeathsTest < Wurk::Test::UnitCase
 
   # The promote script writes its field with cjson: whatever json version is
   # installed, Ruby must write the same bytes.
+  # The kill has written the job to the dead set by then: a raise would have the
+  # processor count it as failed and run the job again.
+  def test_a_queue_name_that_is_not_utf8_does_not_fail_the_kill
+    payload = "{\"queue\":\"caf\xE9\",\"class\":\"J\",\"args\":[]}"
+
+    assert_equal "[\"caf\uFFFD\",\"J\"]", Deaths.field(payload)
+    assert Wurk::DeadSet.new.kill(payload)
+  end
+
   def test_field_is_the_bytes_redis_cjson_writes
     ['A/B', '</script>', "L\u2028S", 'Plain::Job', 'q"uote', "del\u007f", 'back\\slash'].each do |klass|
       cjson = @pool.with { |c| c.call('EVAL', 'return cjson.encode({ARGV[1], ARGV[2]})', 0, 'q', klass) }

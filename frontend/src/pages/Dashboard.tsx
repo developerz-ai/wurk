@@ -6,12 +6,12 @@ import { PageHeader } from '../components/PageHeader';
 import { Skeleton, SkeletonCards, SkeletonTable } from '../components/Skeleton';
 import { t } from '../i18n';
 import { useSSE } from '../hooks/useSSE';
-import { formatBucket, formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse } from '../utils';
-import { timeZone } from '../tz';
+import { formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse, withLabels } from '../utils';
 import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
 import { HealthNotices } from '../components/HealthNotices';
+import { RefreshError } from '../components/RefreshError';
 import { ariaBool } from '../aria';
 
 interface StatsData {
@@ -128,7 +128,7 @@ export default function Dashboard() {
   const series = createMemo(() => {
     const r = range();
     const points = rolledUp(historyQuery.data?.series ?? []);
-    return ('slice' in r ? points.slice(-r.slice) : points).map((p) => ({ ...p, label: formatBucket(p.at, r.bucket, timeZone) }));
+    return withLabels('slice' in r ? points.slice(-r.slice) : points);
   });
   const hasHistory = createMemo(() => series().some((p) => p.processed > 0 || p.failed > 0));
 
@@ -165,6 +165,8 @@ export default function Dashboard() {
         {(s) => (
           <div class="obs">
             <Header />
+            {/* While the stream is up the numbers come from it, whatever the last poll said. */}
+            <RefreshError when={statsQuery.isError && !sse.connected()} />
             <HealthNotices />
             <div class="obs-metrics">
               <a class="obs-card obs-metric obs-card--link" href={appHref('/metrics')}>
@@ -329,15 +331,15 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      <For each={s().queues}>
+                      <For each={s().queues} keyed={(q) => q.name}>
                         {(q) => (
                           <tr>
-                            <td style={{ 'font-weight': 500, color: 'var(--obs-text)' }}>{q.name}</td>
-                            <td>{formatNumber(q.size)}</td>
-                            <td title={`${q.latency.toFixed(3)}s`}>{formatDuration(q.latency)}</td>
+                            <td style={{ 'font-weight': 500, color: 'var(--obs-text)' }}>{q().name}</td>
+                            <td>{formatNumber(q().size)}</td>
+                            <td title={`${q().latency.toFixed(3)}s`}>{formatDuration(q().latency)}</td>
                             <td>
                               <Show
-                                when={q.paused}
+                                when={q().paused}
                                 fallback={<span class="obs-chip obs-chip--active">{t('dashboard.active')}</span>}
                               >
                                 <span class="obs-chip obs-chip--paused">{t('dashboard.paused')}</span>

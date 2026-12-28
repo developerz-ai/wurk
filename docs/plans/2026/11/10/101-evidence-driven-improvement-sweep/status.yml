@@ -4,36 +4,36 @@ status: in_progress        # not_started | in_progress | blocked | complete | su
 created_by: sebi
 worked_by: "sebi (Claude Code)"
 owner: sebi
-percent: 70
-current_focus: "Nothing open. 09 W7 (dashboard without Rails) shipped on owner sign-off 2026-11-19: `run Sidekiq::Web` serves the full dashboard through Wurk::Web::Dashboard. 12 T4 and 06 P6 shipped; the nightly soak (soak.yml) replaces the local 24h run."
+percent: 95
+current_focus: "Checked against the code on 2026-12-28. Nothing is being built. Three rows of this repository are open: 12 T1 (the 24h soak: no result is on record; soak.yml runs one hour a week), 04 D13 (no page on moving from Solid Queue, GoodJob, Resque or Delayed Job), 21 K6 (one HGET per batched job; caching it delays invalidate_all, so a human decides). 14-20 are tracked in their own repositories and cannot be checked from here."
 slices:
   - file: 01-ci-green-doc-truth.md
-    status: in_progress
-    percent: 80
+    status: complete
+    percent: 100
   - file: 02-reclaim-correctness.md
-    status: in_progress
-    percent: 90
+    status: complete
+    percent: 100
   - file: 03-boot-guards-preflight.md
-    status: in_progress
-    percent: 85
+    status: complete
+    percent: 100
   - file: 04-drop-in-surface.md
     status: in_progress
-    percent: 55
+    percent: 95
   - file: 05-errors-and-test-mode.md
     status: complete
     percent: 100
   - file: 06-perf-hot-path-boot.md
-    status: in_progress
-    percent: 90
+    status: complete
+    percent: 100
   - file: 07-algorithms.md
     status: complete
     percent: 100
   - file: 08-memory.md
-    status: in_progress
-    percent: 95
+    status: complete
+    percent: 100
   - file: 09-dashboard.md
-    status: in_progress
-    percent: 95
+    status: complete
+    percent: 100
   - file: 10-http-api-clients.md
     status: complete
     percent: 100
@@ -42,7 +42,7 @@ slices:
     percent: 100
   - file: 12-proof-harness.md
     status: in_progress
-    percent: 75
+    percent: 90
   - file: 13-human-decisions.md
     status: complete
     percent: 100
@@ -69,7 +69,7 @@ slices:
     percent: 40
   - file: 21-counters-and-read-caching.md
     status: in_progress
-    percent: 80
+    percent: 90
 decisions:
   - id: U3
     date: 2026-11-11
@@ -125,6 +125,7 @@ decisions:
     by: executor (owner granted full authority incl. HITL rows, 2026-11-11 in-session)
     decision: "Real Pro/Ent Redis dump from a customer: closed. It is customer data and adopter F is read-only; key shapes stay validated by the documented-shape parity oracles (test/parity) instead."
 evidence:
+  - "2026-12-28 closeout, each row looked up in the code. 01: C1-C8 and C10 shipped, C9 invalid. 02: R1-R3, R5, R6 shipped; R4 no longer matters to swarm children, whose parent reclaims by exact key (Reaper#reclaim_exited); R7 is covered by example tests (test/unit/fetcher_pro_private_list_test.rb), not by the seeded property test. 03: G1-G15 shipped or proven unnecessary (G6, G9); G5's gauge is wurk_queue_consumers, and there is no per-child 'child i/N' line. 04: D1-D11 shipped (sidekiq-throttled measured and unsupported); D12 declined with the reasons in docs/idea/14-ecosystem-compat.md, Skylight never tried; D13 not written. 06: P2, L5, L6 dropped by measurement, the rest shipped. 08: shipped; docs/deployment.md gives the allocator commands to measure with, no jemalloc numbers are published. 09: shipped; multi-shard Web.with stays deferred. 12: T2-T6 shipped (T5: the ruleset requires the 3.2 leg). 21: K1-K5 shipped."
   - "release 1.15.0: PR #922 merged (5ea710e); rubygems wurk 1.15.0; tag v1.15.0 -> 5ea710e; GitHub Release v1.15.0 latest (03:24Z); demo /demo/build 5ea710e. Carries wave 5a #920 (856fe0f; review: 16 threads, 6 fixed + 1 comment fix, 9 declined with evidence; stand-in pools deregistered from Metrics::PoolRegistry after compat legs caught the leak) and wave 5b #921 (be7d7e3; review: 10 threads, 7 fixed, 3 declined)."
   - "1.15.0 live at every adopter: done; detail kept in that adopter's repository (this tree is public)"
   - "12 T2: PR #923 merged (9720d46): test/integration/mixed_fleet_test.rb runs real Sidekiq 8.1 + wurkswarm on one Redis via the soak ledger, own non-required CI job. Proved for plain + scheduled jobs: no loss/dup with both fleets on one queue, cross-side scheduled promotion, ms timestamps read both ways, TERM-stopped Wurk returns private lists, SIGKILLed Wurk host leaves them for a Wurk reaper (stock Sidekiq has no reclaim). docs/migrate-from-sidekiq.md now offers a rolling cutover for stock Sidekiq 8 only; 7.x/Pro/Ent stay drain-only."
@@ -163,4 +164,4 @@ evidence:
   - "wave 1 slice 'unique': Duration unique_for (string TTL ignored on release), retry_for Duration written as null, timeout/deadline Durations written as strings - fixed; follow-up: read side of Middleware::Timeout#bound_for for already-queued string timeouts."
   - "slice 19: done; detail kept in the infrastructure repository (this tree is public)"
 notes: "Written 2026-11-10 from 5 read-only sweeps at v1.11.1 @ f6f509e. Sweeps 3-5 ran no tests, benches or Redis; rows marked inferred/suspect need a reproducing test first. Wave-4 cost cuts proceed only where wave-2 measurements justify them. adopter F is read-only. Human decisions U1-U11 in 13."
-last_updated: 2026-11-19
+last_updated: 2026-12-28

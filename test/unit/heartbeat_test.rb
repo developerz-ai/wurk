@@ -633,6 +633,36 @@ class HeartbeatTest < Wurk::Test::UnitCase
     end
   end
 
+  # --- memory jumps -----------------------------------------------------
+
+  def test_a_jump_between_two_beats_names_the_jobs_in_flight
+    log = StringIO.new
+    @config.logger = ::Logger.new(log)
+    hb = build_heartbeat
+    rss = [800, 5000, 5000]
+    hb.define_singleton_method(:memory_usage_kb) { rss.shift * 1024 }
+    hb.beat!
+
+    Wurk::Processor::WORK_STATE.track("hb-mem-#{object_id}", queue: 'q', payload: '{"class":"BigJob","jid":"j1"}',
+                                                             run_at: Time.now.to_i) { 2.times { hb.beat! } }
+
+    assert_equal 1, log.string.scan('RSS jumped to 5000 MB').size
+    assert_includes log.string, 'Running now: BigJob jid=j1 (started'
+  end
+
+  # The beat has already popped the queued signals: a raise here would drop them.
+  def test_a_failure_to_describe_the_jump_does_not_lose_the_queued_signals
+    hb = build_heartbeat
+    rss = [800, 5000]
+    hb.define_singleton_method(:memory_usage_kb) { rss.shift * 1024 }
+    hb.beat!
+    @pool.with { |c| c.call('LPUSH', "#{@identity}-signals", 'TSTP') }
+
+    sigs = Wurk::Processor::WORK_STATE.track("hb-mem-#{object_id}", queue: 'q', payload: 'p', run_at: 1) { hb.beat! }
+
+    assert_equal ['TSTP'], sigs
+  end
+
   private
 
   def with_cgroup(files)

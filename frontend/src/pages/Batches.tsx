@@ -58,7 +58,8 @@ export default function Batches() {
   const dead = () => search.dead === '1';
   const tag = () => search.tag ?? '';
   const setDead = (on: boolean) => setSearch({ dead: on ? '1' : undefined, page: undefined });
-  const setTag = (v: string) => setSearch({ tag: v || undefined, page: undefined });
+  // Typed a letter at a time, so not a history entry each.
+  const setTag = (v: string) => setSearch({ tag: v || undefined, page: undefined }, { replace: true });
 
   onSettled(() => {
     document.title = `${t('nav.batches')} — Wurk`;
@@ -133,24 +134,23 @@ export default function Batches() {
                       </tr>
                     </thead>
                     <tbody>
-                      <For each={sorted()}>
+                      <For each={sorted()} keyed={(b) => b.bid}>
                         {(batch) => {
-                          const done = batch.total - batch.pending;
-                          const pct = batch.total > 0 ? (done / batch.total) * 100 : 0;
+                          const pct = () => (batch().total > 0 ? ((batch().total - batch().pending) / batch().total) * 100 : 0);
                           return (
                             <tr>
                               <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                                <a href={appHref(`/batches/${batch.bid}`)} title={batch.bid}>
-                                  {truncate(batch.bid, 14)}
+                                <a href={appHref(`/batches/${batch().bid}`)} title={batch().bid}>
+                                  {truncate(batch().bid, 14)}
                                 </a>
                               </td>
-                              <td title={batch.description ?? ''}>{truncate(batch.description ?? '—', 40)}</td>
-                              <td>{formatNumber(batch.total)}</td>
-                              <td style={{ color: batch.pending > 0 ? 'var(--warning)' : 'var(--success)' }}>
-                                {formatNumber(batch.pending)}
+                              <td title={batch().description ?? ''}>{truncate(batch().description ?? '—', 40)}</td>
+                              <td>{formatNumber(batch().total)}</td>
+                              <td style={{ color: batch().pending > 0 ? 'var(--warning)' : 'var(--success)' }}>
+                                {formatNumber(batch().pending)}
                               </td>
-                              <td style={{ color: batch.failures > 0 ? 'var(--danger)' : undefined }}>
-                                {formatNumber(batch.failures)}
+                              <td style={{ color: batch().failures > 0 ? 'var(--danger)' : undefined }}>
+                                {formatNumber(batch().failures)}
                               </td>
                               <td style={{ width: '100px' }}>
                                 <div style={{ display: 'flex', 'align-items': 'center', gap: '0.5rem' }}>
@@ -158,17 +158,17 @@ export default function Batches() {
                                     <div
                                       class="progress-bar-fill"
                                       style={{
-                                        width: `${pct}%`,
-                                        background: batch.failures > 0 ? 'var(--danger)' : 'var(--success)',
+                                        width: `${pct()}%`,
+                                        background: batch().failures > 0 ? 'var(--danger)' : 'var(--success)',
                                       }}
                                     />
                                   </div>
                                   <span style={{ 'font-size': '11px', color: 'var(--text-muted)', 'min-width': '32px' }}>
-                                    {Math.round(pct)}%
+                                    {Math.round(pct())}%
                                   </span>
                                 </div>
                               </td>
-                              <td>{batch.created_at ? relativeTime(batch.created_at) : '—'}</td>
+                              <td>{batch().created_at ? relativeTime(batch().created_at!) : '—'}</td>
                             </tr>
                           );
                         }}

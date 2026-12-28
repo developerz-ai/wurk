@@ -6,6 +6,7 @@ import { useParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { formatNumber, relativeTime, truncate } from '../utils';
 import { SkeletonCards } from '../components/Skeleton';
+import { RefreshError } from '../components/RefreshError';
 import { appHref, basePath } from '../basePath';
 import { getJSON, post } from '../http';
 import { notifyError } from '../toast';
@@ -270,7 +271,9 @@ export default function FlowDetail() {
           </div>
         </div>
       </Match>
-      <Match when={q.isError || !q.data}>
+      {/* Gate on the payload, not isError: a failed background poll flips isError
+          while the last good payload is still cached. RefreshError says so inline. */}
+      <Match when={!q.data}>
         <div class="empty-state" style={{ color: 'var(--danger)' }}>{t('common.error')}</div>
       </Match>
       <Match when={q.data}>
@@ -279,6 +282,7 @@ export default function FlowDetail() {
             !(meta.data?.read_only ?? false) && (data().state === 'running' || data().state === 'failed');
           return (
             <div>
+              <RefreshError when={q.isError} />
               <div class="section-header" style={{ gap: '0.75rem' }}>
                 <a href={appHref('/flows')} class="btn btn-sm">← {t('nav.flows')}</a>
                 <h1 class="page-title" style={{ margin: 0, 'font-family': 'monospace', 'font-size': '16px' }}>

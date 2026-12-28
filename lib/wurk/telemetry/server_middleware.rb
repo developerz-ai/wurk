@@ -64,6 +64,12 @@ module Wurk
       def call(_worker, job, queue, &)
         span = start(job, queue)
         ::OpenTelemetry::Trace.with_span(span, &)
+      rescue Wurk::JobRetry::Dead => e
+        # A Handled like those below, but nothing was put back: the job is in the
+        # dead set. The class alone, because what failed to decrypt may be quoted
+        # in the error's message.
+        span&.status = ::OpenTelemetry::Trace::Status.error("Job moved to the dead set: #{(e.cause || e).class}")
+        raise
       rescue Wurk::JobRetry::Handled, Wurk::Job::Interrupted
         # The canonical not-an-error list (see Batch::ServerMiddleware): a
         # cooperative interruption, and every `Handled` — which is where

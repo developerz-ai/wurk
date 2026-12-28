@@ -92,13 +92,14 @@ function QueueJobs(props: { name: string }) {
 
   const query = useQuery<QueueDetail>(() => ({
     queryKey: ['queue', props.name, page(), asc()],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       getJSON<QueueDetail>(
         `${basePath()}/api/queues/${encodeURIComponent(props.name)}?page=${page() - 1}&count=${PAGE_SIZE}${asc() ? '&direction=asc' : ''}`,
       ),
   }));
 
-  useServedPage(page, setPage, () => query.data);
+  useServedPage(page, setPage, () => query.data, () => query.isPlaceholderData);
 
   // Delete one job from the queue by jid (server LREMs the exact payload).
   const deleteJob = useMutation(() => {
@@ -128,7 +129,7 @@ function QueueJobs(props: { name: string }) {
     };
   });
 
-  useResetPageOnEmpty(page, setPage, () => !query.isPending && !!query.data, () => (query.data?.jobs.length ?? 0) === 0);
+  useResetPageOnEmpty(page, setPage, () => !!query.data && !query.isPlaceholderData, () => (query.data?.jobs.length ?? 0) === 0);
 
   const { sorted, sort, toggle } = useSort(() => query.data?.jobs ?? [], JOB_SORT);
 
@@ -269,9 +270,13 @@ function QueueJobs(props: { name: string }) {
     const params = useParams();
     const navigate = useNavigate();
     const [selectedQueue, setSelectedQueue] = createSignal<string | null>(params.name ?? null);
+    const [, setSearch] = useSearchParams();
+    // The page and the direction belong to the queue being closed; left in the
+    // URL, the next queue would open on them.
     const closeQueue = () => {
       setSelectedQueue(null);
       if (params.name) navigate('/queues', { replace: true });
+      else setSearch({ page: undefined, direction: undefined }, { replace: true });
     };
     const meta = useMeta();
     const readOnly = () => meta.data?.read_only ?? false;
@@ -427,7 +432,7 @@ function QueueJobs(props: { name: string }) {
                                 <span class="badge badge-warning">{t('dashboard.paused')}</span>
                               </Show>
                               <Show when={q().consumers === 0 && q().size > 0}>
-                                <span class="badge badge-error ml-1" title={t('queues.no_consumer_hint')}>
+                                <span class="badge badge-error" style={{ 'margin-inline-start': '0.3rem' }} title={t('queues.no_consumer_hint')}>
                                   {t('queues.no_consumer')}
                                 </span>
                               </Show>

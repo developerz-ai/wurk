@@ -4,6 +4,7 @@ require 'etc'
 
 require_relative 'component'
 require_relative 'fetcher/oom_drain'
+require_relative 'heartbeat/memory_step'
 require_relative 'keys'
 require_relative 'lua'
 require_relative 'processor'
@@ -115,13 +116,16 @@ module Wurk
       @first_heartbeat = true
       @rtt_us = 0
       @known_queues = []
+      @rss_kb = 0
+      @memory_step = MemoryStep.new(config)
     end
 
     # Pipelined beat. Returns the drained signals as Array<String> on
     # success, or nil if Redis raised — the next successful beat refires
     # `:heartbeat` so partition recovery is observable.
     def beat!
-      sigs, @rtt_us = pipelined_beat
+      work, started = Processor::WORK_STATE.snapshot
+      sigs, @rtt_us = pipelined_beat(work)
       @last_beat_at = Time.now.to_f
       if @first_heartbeat
         @first_heartbeat = false
@@ -129,6 +133,7 @@ module Wurk
       end
       fire_event(:beat, oneshot: false)
       emit_statsd_gauges
+      watch_memory(work, started)
       sigs
     rescue StandardError => e
       @first_heartbeat = true
@@ -164,8 +169,7 @@ module Wurk
     # A beat that refreshes nothing queues no EVALSHA and so cannot reach the
     # recovery arm at all: for an install that caps no queue this is the same
     # single pipeline it was.
-    def pipelined_beat
-      work_snapshot = Processor::WORK_STATE.dup
+    def pipelined_beat(work_snapshot)
       t0 = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :microsecond)
       redis(idempotent: true) do |conn|
         Wurk::Lua::Loader.pipelined_eval(conn) { |pipe, eval_method| write_beat(pipe, work_snapshot, eval_method) }
@@ -221,7 +225,7 @@ module Wurk
         'busy', busy.to_s,
         'beat', Time.now.to_f.to_s,
         'quiet', @quiet_proc.call.to_s,
-        'rss', memory_usage_kb.to_s,
+        'rss', (@rss_kb = memory_usage_kb).to_s,
         'rtt_us', @rtt_us.to_s
       ]
     end
@@ -432,6 +436,14 @@ module Wurk
           tags: ["queue:#{queue}", "process:#{@identity}"]
         )
       end
+    end
+
+    # After the write, on the figure that write sampled. Rescued on its own: a raise
+    # here would lose the signals the beat has already popped.
+    def watch_memory(work, started)
+      @memory_step.observe(@rss_kb, work, started)
+    rescue StandardError => e
+      handle_exception(e, { context: 'heartbeat memory' })
     end
 
     # Linux first via /proc/self/statm[1] (resident pages × page size);

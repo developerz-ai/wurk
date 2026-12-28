@@ -43,6 +43,7 @@ class ShimPinTest < Wurk::Test::UnitCase
 
   def test_no_doc_outside_the_list_prints_the_recipe
     docs = Dir.glob(%w[README.md docs/**/*.md docs/site/*.txt ecosystem/**/*.md], base: ROOT)
+    docs.delete('docs/site/llms-full.txt') # what `rake docs:llms_full` builds from the others; gitignored
     holders = docs.reject { |rel| rel.start_with?('docs/plans/', 'docs/changelog/') }
                   .select { |rel| File.read(File.join(ROOT, rel)).match?(RECIPE) }
 

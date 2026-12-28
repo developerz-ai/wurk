@@ -64,7 +64,7 @@ module Wurk
         reschedule(job, exc, limiter)
       end
 
-      # nil (concurrent/leaky/points never set it) → the default 20.
+      # nil (a limiter built from its class, without the option) → the default 20.
       def reschedule_cap(limiter)
         return DEFAULT_RESCHEDULE unless limiter
 
@@ -75,9 +75,29 @@ module Wurk
       def reschedule(job, exc, limiter)
         backoff_proc = (limiter && limiter.options[:backoff]) || Wurk::Limiter.config.backoff
         delay = backoff_proc.call(limiter, job, exc).to_f
-        later = job.merge('at' => ::Time.now.to_f + delay)
-        let_go(job) unless Wurk::Batch::Repush.push(job) { Wurk::Client.new.push(later) }
+        later = as_fetched(job).merge('at' => ::Time.now.to_f + delay)
+        let_go(job) unless put_back(job, later)
         raise Rescheduled
+      end
+
+      # Unbuffered, because this run is acked next and that removes the only other copy.
+      # A push Redis refused is no failure of the job either: {JobRetry::RepushFailed}.
+      def put_back(job, later)
+        Wurk::Batch::Repush.push(job) { Wurk::Client::Buffered.unbuffered { Wurk::Client.new.push(later) } }
+      rescue RedisClient::Error, ConnectionPool::TimeoutError => e
+        raise Wurk::JobRetry::RepushFailed, "rate-limited #{job['class']} could not be rescheduled: " \
+                                            "#{e.class}: #{e.message}"
+      end
+
+      # `perform` was given the job hash's own arguments and may have changed them before
+      # the limiter refused it. They go back as they were fetched, like those of a retry.
+      # A job no Processor runs (`perform_inline`) has only its hash.
+      def as_fetched(job)
+        payload = Wurk::Processor::WORK_STATE.dup.dig(Wurk::Component.tid, :payload)
+        fetched = payload && Wurk.load_json(payload)
+        return job unless fetched && fetched['jid'] == job['jid']
+
+        job.merge('args' => fetched['args'])
       end
 
       # Client middleware halted the reschedule, and this run is about to be acked:
@@ -97,7 +117,7 @@ module Wurk
       # the run as Dead: acked and not retried, but a failure in the counters and
       # the log, since the job never ran.
       def route_to_dead(job, exc)
-        record = job.merge(
+        record = as_fetched(job).merge(
           'error_class' => exc.class.name,
           'error_message' => "#{DEAD_REASON}: #{exc.message} (overrated=#{job['overrated']})",
           'failed_at' => ::Process.clock_gettime(::Process::CLOCK_REALTIME, :millisecond)

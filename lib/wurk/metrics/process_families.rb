@@ -46,6 +46,17 @@ module Wurk
           out
         end
 
+        # At a swarm child's first scrape. The port passes to a sibling when its
+        # owner exits, and the sibling has counted since the swarm booted: next to
+        # the owner's last values, its totals would read as events of the last few
+        # seconds. Nothing but `/metrics` reads these counts in such a process.
+        # Answers when it did, for the caller to do it once.
+        def start_over
+          ProcessCounters.reset!
+          History::ACCUMULATOR.reset_lifetime!
+          ::Time.now
+        end
+
         private
 
         # `reaper_reclaimed` counts every OrphanReclaim move in this process;

@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/solid-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/solid-query';
 import { useQuery, useMutation } from '../query';
 import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { Pagination, maxPageOf } from '../components/Pagination';
@@ -73,12 +73,13 @@ export default function Limiters() {
   // UI is 1-indexed for humans; the API is 0-indexed, so send page - 1.
   const q = useQuery<LimitersResponse>(() => ({
     queryKey: ['limiters', page()],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       getJSON<LimitersResponse>(`${basePath()}/api/limiters?page=${page() - 1}&count=${PAGE_SIZE}`),
     refetchInterval: 5000,
   }));
 
-  useServedPage(page, setPage, () => q.data);
+  useServedPage(page, setPage, () => q.data, () => q.isPlaceholderData);
 
   // Drops the limiter's stats/state keys (counters → 0); skips CSRF, see
   // ApiController#skip_forgery_protection.
@@ -88,7 +89,7 @@ export default function Limiters() {
     onError: notifyError,
   }));
 
-  useResetPageOnEmpty(page, setPage, () => !q.isPending && !!q.data, () => (q.data?.limiters.length ?? 0) === 0);
+  useResetPageOnEmpty(page, setPage, () => !!q.data && !q.isPlaceholderData, () => (q.data?.limiters.length ?? 0) === 0);
 
   const { sorted, sort, toggle } = useSort(() => q.data?.limiters ?? [], SORT);
 
@@ -131,49 +132,46 @@ export default function Limiters() {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={sorted()}>
+                    <For each={sorted()} keyed={(l) => l.name}>
                       {(limiter) => {
-                        const s = limiter.status;
-                        const used = s?.used ?? 0;
-                        const limit = s?.limit ?? null;
-                        const pct = limit && limit > 0 ? Math.min((used / limit) * 100, 100) : 0;
-                        const color = pct > 90 ? 'var(--danger)' : pct > 70 ? 'var(--warning)' : 'var(--success)';
-                        const available = s?.['available?'] ?? true;
+                        const used = () => limiter().status?.used ?? 0;
+                        const limit = () => limiter().status?.limit ?? null;
+                        const pct = () => (limit() ? Math.min((used() / limit()!) * 100, 100) : 0);
+                        const color = () => (pct() > 90 ? 'var(--danger)' : pct() > 70 ? 'var(--warning)' : 'var(--success)');
                         // Concurrent rows carry extra metric counters — show them on hover.
-                        const metricTitle = s
-                          ? Object.entries(s)
-                              .filter(([k]) => !['used', 'limit', 'reset_at', 'available?'].includes(k))
-                              .map(([k, v]) => `${k}=${v}`)
-                              .join('  ')
-                          : '';
+                        const metricTitle = () =>
+                          Object.entries(limiter().status ?? {})
+                            .filter(([k]) => !['used', 'limit', 'reset_at', 'available?'].includes(k))
+                            .map(([k, v]) => `${k}=${v}`)
+                            .join('  ');
                         return (
                           <tr>
-                            <td style={{ 'font-weight': 500 }} title={limiter.name}>{limiter.name}</td>
-                            <td><span class="badge badge-accent">{limiter.type}</span></td>
-                            <td style={{ 'font-variant-numeric': 'tabular-nums' }} title={metricTitle}>
-                              {formatNumber(used)}
+                            <td style={{ 'font-weight': 500 }} title={limiter().name}>{limiter().name}</td>
+                            <td><span class="badge badge-accent">{limiter().type}</span></td>
+                            <td style={{ 'font-variant-numeric': 'tabular-nums' }} title={metricTitle()}>
+                              {formatNumber(used())}
                             </td>
                             <td style={{ 'font-variant-numeric': 'tabular-nums' }}>
-                              {limit == null ? '∞' : formatNumber(limit)}
+                              {limit() === null ? '∞' : formatNumber(limit()!)}
                             </td>
                             <td style={{ width: '160px' }}>
                               <Show
-                                when={limit != null}
+                                when={limit() !== null}
                                 fallback={<span style={{ color: 'var(--text-muted)' }}>—</span>}
                               >
                                 <div style={{ display: 'flex', 'align-items': 'center', gap: '0.5rem' }}>
                                   <div class="progress-bar-track" style={{ flex: 1 }}>
-                                    <div class="progress-bar-fill" style={{ width: `${pct}%`, background: color }} />
+                                    <div class="progress-bar-fill" style={{ width: `${pct()}%`, background: color() }} />
                                   </div>
                                   <span style={{ 'font-size': '12px', color: 'var(--text-muted)', 'min-width': '36px' }}>
-                                    {Math.round(pct)}%
+                                    {Math.round(pct())}%
                                   </span>
                                 </div>
                               </Show>
                             </td>
                             <td>
                               <Show
-                                when={available}
+                                when={limiter().status?.['available?'] ?? true}
                                 fallback={<span class="badge badge-danger">{t('limiters.exhausted')}</span>}
                               >
                                 <span class="badge badge-success">{t('limiters.available')}</span>
@@ -184,7 +182,7 @@ export default function Limiters() {
                                 <button
                                   class="btn btn-sm"
                                   disabled={reset.isPending}
-                                  onClick={() => confirmReset(limiter.name)}
+                                  onClick={() => confirmReset(limiter().name)}
                                 >
                                   {t('actions.reset')}
                                 </button>

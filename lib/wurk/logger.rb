@@ -44,7 +44,7 @@ module Wurk
           ctxt.each do |k, v|
             line << ' '
             append_value(line, k) << '='
-            v.is_a?(Array) ? line << v.join(',') : append_value(line, v)
+            v.is_a?(Array) ? line << utf8(v.join(',')) : append_value(line, v)
           end
           line
         end
@@ -68,32 +68,43 @@ module Wurk
         # `"#{value}"` would build the rendered String and then a copy of it.
         def append_value(line, value)
           line << case value
-                  when String then value
+                  when String then utf8(value)
                   when Symbol then value.name
                   when Integer, Float then value.to_s
                   else "#{value}" # rubocop:disable Style/RedundantInterpolation
                   end
         end
+
+        # An HTTP body or a driver's message is often ASCII-8BIT. Next to anything
+        # else that is not ASCII it would raise out of the log call, into the job or
+        # the report of its failure. The bytes stay as they are.
+        def utf8(text)
+          text = "#{text}" unless text.is_a?(::String) # rubocop:disable Style/RedundantInterpolation
+          return text if text.encoding == ::Encoding::UTF_8 || text.ascii_only?
+
+          ::String.new(text, encoding: ::Encoding::UTF_8)
+        end
       end
 
       class Pretty < Base
         def call(severity, time, _program_name, message)
+          text = utf8(message)
           # One literal, not two joined by `\`: Ruby builds each half of a
           # continued string and then a third to join them.
-          "#{SEVERITY_COLORS[severity]} #{time.utc.iso8601(3)} #{pid_tag} tid=#{tid}#{format_context}: #{message}\n"
+          "#{SEVERITY_COLORS[severity]} #{time.utc.iso8601(3)} #{pid_tag} tid=#{tid}#{format_context}: #{text}\n"
         end
       end
 
       # Pretty without the ANSI colour codes (Sidekiq 8.0.8+).
       class Plain < Base
         def call(severity, time, _program_name, message)
-          "#{severity} #{time.utc.iso8601(3)} #{pid_tag} tid=#{tid}#{format_context}: #{message}\n"
+          "#{severity} #{time.utc.iso8601(3)} #{pid_tag} tid=#{tid}#{format_context}: #{utf8(message)}\n"
         end
       end
 
       class WithoutTimestamp < Pretty
         def call(severity, _time, _program_name, message)
-          "#{SEVERITY_COLORS[severity]} #{pid_tag} tid=#{tid}#{format_context}: #{message}\n"
+          "#{SEVERITY_COLORS[severity]} #{pid_tag} tid=#{tid}#{format_context}: #{utf8(message)}\n"
         end
       end
 
@@ -108,7 +119,27 @@ module Wurk
           }
           ctx = Wurk::Context.current
           hash[:ctx] = ctx unless ctx.empty?
-          "#{::JSON.generate(hash)}\n"
+          "#{generate(hash)}\n"
+        end
+
+        private
+
+        # JSON has no form for bytes that are not UTF-8, nor for NaN. Replaced, not
+        # raised, for the reason #utf8 gives.
+        def generate(hash)
+          ::JSON.generate(hash)
+        rescue ::JSON::GeneratorError, ::EncodingError
+          ::JSON.generate(encodable(hash))
+        end
+
+        def encodable(value)
+          case value
+          when ::Hash then value.to_h { |k, v| [utf8(k).scrub, encodable(v)] }
+          when ::Array then value.map { |v| encodable(v) }
+          when nil, true, false, ::Integer then value
+          when ::Float then value.finite? ? value : value.to_s
+          else utf8(value).scrub
+          end
         end
       end
     end

@@ -163,9 +163,9 @@ function ProcessDetail(props: { proc: Process }) {
       </div>
 
       <div style={{ ...statLabelStyle, 'margin-bottom': '0.25rem' }}>{t('table.queues')}</div>
-      <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '0.25rem', 'margin-bottom': '1rem' }}>
+      <div class="busy-queues" style={{ 'margin-bottom': '1rem' }}>
         <For each={props.proc.queues}>
-          {(q) => <span class="badge badge-muted">{q}</span>}
+          {(q) => <span class="badge badge-muted" title={q}>{q}</span>}
         </For>
       </div>
 
@@ -222,7 +222,7 @@ function QueueChips(props: { queues: string[]; open: boolean; onToggle: () => vo
 
   return (
     <div class="busy-queues" aria-label={t('table.queues')}>
-      <For each={shown()}>{(q) => <span class="badge badge-muted">{q}</span>}</For>
+      <For each={shown()}>{(q) => <span class="badge badge-muted" title={q}>{q}</span>}</For>
       <Show when={hidden() > 0}>
         <button
           type="button"

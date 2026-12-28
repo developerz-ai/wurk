@@ -1,5 +1,7 @@
 # Every test that reads docs, policy or workflow files. `bin/rake test:guards` runs
-# them. The demo test is here too: `rake test` globs test/ alone.
+# these, and a docs-only pull request runs them instead of the full suite.
+# test/unit/guard_manifest_test.rb fails if a test that reads such a file is missing.
+# The demo test is here too: `rake test` globs test/ alone.
 demo/test/demo_canary_test.rb
 test/integration/ecosystem_watcher_test.rb
 test/integration/rails_config_runners_test.rb
@@ -27,7 +29,6 @@ test/unit/examples_ops_test.rb
 test/unit/forbidden_claims_test.rb
 test/unit/global_test_mode_guard_test.rb
 test/unit/guard_manifest_test.rb
-# test/unit/guard_manifest_test.rb fails if a test that reads such a file is missing.
 test/unit/llms_full_test.rb
 test/unit/llms_txt_test.rb
 test/unit/maintainer_policy_contract_test.rb
@@ -54,4 +55,3 @@ test/unit/test_workflow_permissions_test.rb
 test/unit/toolchain_pins_test.rb
 test/unit/topology_workflow_test.rb
 test/unit/wiki_pages_test.rb
-# these, and a docs-only pull request runs them instead of the full suite.

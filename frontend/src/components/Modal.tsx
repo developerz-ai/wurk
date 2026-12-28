@@ -91,7 +91,8 @@ export default function Modal(props: ModalProps) {
             <Icon name="xmark" />
           </button>
         </div>
-        <div class="modal-body">{shown()?.children}</div>
+        {/* Focusable, so that the arrow keys can scroll a body of plain text. */}
+        <div class="modal-body" role="region" aria-labelledby={titleId} tabindex="0">{shown()?.children}</div>
         <Show when={props.footer}>
           <div class="modal-footer">{props.footer}</div>
         </Show>

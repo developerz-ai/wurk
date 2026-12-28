@@ -185,9 +185,13 @@ module Wurk
 
     private
 
+    # A thread without a unit may be sending the ACK of a job it finished, which the
+    # interrupt cuts short too, so the last flush waits for those as well.
     def unwind_then_requeue(cleanup, units)
       interrupt(cleanup, units.values)
-      requeue_as_they_end(units)
+      deadline = monotonic + UNWIND_GRACE
+      requeue_as_they_end(units, deadline)
+      wait_for_unwind(cleanup, deadline - monotonic)
     ensure
       # Also flushes the ACKs of the threads that ended, with nothing left to move.
       capsule.fetcher.bulk_requeue(units.values)
@@ -195,8 +199,7 @@ module Wurk
 
     # Drops from `units` what it has put back. A refused requeue leaves the rest to
     # the caller's, at the end of the wait: one more try, not one every poll.
-    def requeue_as_they_end(units)
-      deadline = monotonic + UNWIND_GRACE
+    def requeue_as_they_end(units, deadline)
       until units.empty? || monotonic >= deadline
         ended = units.reject { |worker, _| running?(worker) }
         return wait_for_unwind(units.keys, deadline - monotonic) unless requeued?(ended.values)

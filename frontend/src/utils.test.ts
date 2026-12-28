@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { hourlyChange, lastTwoHours, relativeTime, absoluteTime, hoverTime, formatCompact, formatDuration, formatKb, rolledUp, truncate } from './utils';
+import { hourlyChange, lastTwoHours, relativeTime, absoluteTime, hoverTime, formatCompact, formatDuration, formatKb, rolledUp, truncate, withLabels } from './utils';
 
 // Fixed instant so every ladder rung lands on a deterministic value; jsdom
 // resolves navigator.language to en-US, so unqualified expectations are English.
@@ -50,6 +50,47 @@ describe('relativeTime', () => {
     expect(ago(59.4)).toBe('59 seconds ago');
     expect(ago(59.6)).toBe('1 minute ago');
     expect(ago(3599.6)).toBe('1 hour ago');
+  });
+});
+
+/** A fresh `./utils`, for a visitor who picked `zone` in the timezone menu. */
+async function utilsInZone(zone: string) {
+  localStorage.setItem('wurk.tz', zone);
+  vi.resetModules();
+  return import('./utils');
+}
+
+// "yesterday" and "last year" name a date; the time elapsed does not settle it.
+describe('relativeTime near a date boundary', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+    vi.resetModules();
+  });
+
+  const read = async (now: string, at: string, zone = 'UTC') => {
+    vi.setSystemTime(new Date(now));
+    return (await utilsInZone(zone)).relativeTime(Date.parse(at) / 1000);
+  };
+
+  it('says yesterday and tomorrow only of the day before and the day after', async () => {
+    expect(await read('2026-12-28T08:00:00Z', '2026-12-26T22:00:00Z')).toBe('1 day ago');
+    expect(await read('2026-12-28T08:00:00Z', '2026-12-27T01:00:00Z')).toBe('yesterday');
+    expect(await read('2026-12-28T15:00:00Z', '2026-12-30T02:00:00Z')).toBe('in 1 day');
+    expect(await read('2026-12-28T15:00:00Z', '2026-12-29T18:00:00Z')).toBe('tomorrow');
+  });
+
+  it('goes by the date in the zone the visitor picked', async () => {
+    // 05:00 on the 29th in Tokyo, so the 27th there is two days back.
+    expect(await read('2026-12-28T20:00:00Z', '2026-12-27T14:00:00Z', 'Asia/Tokyo')).toBe('1 day ago');
+    expect(await read('2026-12-28T20:00:00Z', '2026-12-27T14:00:00Z', 'UTC')).toBe('yesterday');
+  });
+
+  it('does not call January last year in December', async () => {
+    expect(await read('2026-12-28T12:00:00Z', '2026-01-02T12:00:00Z')).toBe('1 year ago');
+    expect(await read('2026-12-28T12:00:00Z', '2025-12-20T12:00:00Z')).toBe('last year');
+    expect(await read('2026-01-04T12:00:00Z', '2026-12-30T12:00:00Z')).toBe('in 1 year');
   });
 });
 
@@ -129,7 +170,7 @@ describe('relativeTime across locales', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    document.getElementById('wurk-root')?.remove();
+    for (const root of document.querySelectorAll('#wurk-root')) root.remove();
     vi.resetModules();
   });
 
@@ -243,6 +284,13 @@ describe('absoluteTime', () => {
     expect(absoluteTime(Infinity)).toBe('');
   });
 
+  // `perform_at` handed microseconds: past what a Date can hold, where Intl
+  // throws, and one such job took the whole Scheduled page down.
+  it('guards a timestamp no calendar reaches', () => {
+    expect(absoluteTime(1.79e15)).toBe('');
+    expect(hoverTime(1.79e15)).toBe('');
+  });
+
   it('renders the requested zone', () => {
     expect(absoluteTime(AT, 'UTC')).toMatch(/^Feb 2, 2026, 2:40:00\sAM$/);
     expect(absoluteTime(AT, 'America/New_York')).toMatch(/^Feb 1, 2026, 9:40:00\sPM$/);
@@ -251,6 +299,14 @@ describe('absoluteTime', () => {
 
   it('defaults to the runtime zone', () => {
     expect(absoluteTime(AT)).toBe(absoluteTime(AT, Intl.DateTimeFormat().resolvedOptions().timeZone));
+  });
+
+  it('defaults to the zone the visitor picked, once there is one', async () => {
+    const tokyo = await utilsInZone('Asia/Tokyo');
+    expect(tokyo.absoluteTime(AT)).toMatch(/^Feb 2, 2026, 11:40:00\sAM$/);
+    expect(tokyo.hoverTime(AT)).toMatch(/^Feb 2, 2026, 11:40:00\sAM · 2026-02-02T02:40:00\.000Z$/);
+    localStorage.clear();
+    vi.resetModules();
   });
 
   // 05:30 UTC on 2026-11-01 is inside the hour New York repeats when DST ends.
@@ -276,6 +332,31 @@ describe('hoverTime', () => {
   it('carries the local rendering and the UTC ISO string', () => {
     const title = hoverTime(AT, 'America/New_York');
     expect(title).toMatch(/^Feb 1, 2026, 9:40:00\sPM · 2026-02-02T02:40:00\.000Z$/);
+  });
+});
+
+describe('withLabels', () => {
+  const labels = async (count: number, step: number) => {
+    const { withLabels: label } = await utilsInZone('UTC');
+    const from = Date.UTC(2026, 11, 28) / 1000;
+    localStorage.clear();
+    vi.resetModules();
+    return label(Array.from({ length: count }, (_, i) => ({ at: from + i * step }))).map((p) => p.label);
+  };
+
+  it('gives the time alone while the points stay within a day', async () => {
+    expect((await labels(1440, 60)).slice(0, 2)).toEqual(['00:00', '00:01']);
+  });
+
+  // "14:20" on a week of points says nothing about which day.
+  it('adds the date once they span more', async () => {
+    expect((await labels(2016, 300)).slice(0, 2)).toEqual(['12/28, 00:00', '12/28, 00:05']);
+    expect((await labels(720, 3600)).at(-1)).toBe('1/26, 23:00');
+  });
+
+  it('keeps the rest of each point', () => {
+    expect(withLabels([{ at: NaN, size: 3 }])).toEqual([{ at: NaN, size: 3, label: '' }]);
+    expect(withLabels([])).toEqual([]);
   });
 });
 

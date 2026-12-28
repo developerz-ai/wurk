@@ -74,7 +74,7 @@ class UniqueJobsRerunTest < Wurk::Test::UnitCase
 
     def finish
       @fiber.resume
-    rescue Wurk::Shutdown, ArgumentError
+    rescue Wurk::Shutdown, Wurk::Job::Interrupted, ArgumentError
       :ended
     end
   end
@@ -128,7 +128,7 @@ class UniqueJobsRerunTest < Wurk::Test::UnitCase
 
   # ---- the incident -------------------------------------------------------
 
-  # TREASURY-F1P: the re-run's lock survives the end of the run before it, for
+  # The re-run's lock survives the end of the run before it, for
   # every type whose lock is held during `perform`, however that run ends.
   [Jobs::Running, Jobs::Both].product([Wurk::Shutdown, ArgumentError, nil]).each do |klass, outcome|
     name = klass.get_sidekiq_options['lock']
@@ -367,6 +367,29 @@ class UniqueJobsRerunTest < Wurk::Test::UnitCase
       again = rerun(job)
 
       assert_predicate again, :entered?
+      again.finish
+
+      assert_empty holders(held_digest(job))
+    end
+  end
+
+  # An iterable job stops at a deploy, or when its share of run time is used up, and is
+  # put back to go on from its cursor, which is kept under its jid. In a conflict it
+  # would be dropped there, half done.
+  [Jobs::Running, Jobs::Both].product([Wurk::Job::Interrupted, Wurk::IterableJob::Paused]).each do |klass, reason|
+    name = klass.get_sidekiq_options['lock']
+
+    define_method("test_#{name}_an_iterable_job_that_stops_with_#{reason}_comes_back_past_its_successor") do
+      push(klass, 'acct-1')
+      job = payload(klass)
+      old = job_run(job, reason).start
+      push(klass, 'acct-1')
+      old.finish
+
+      assert_equal [job['jid']], holders(held_digest(job)), 'the stopped job lost its runtime lock'
+      again = job_run(job).start
+
+      assert_predicate again, :entered?, 'the stopped job was dropped'
       again.finish
 
       assert_empty holders(held_digest(job))

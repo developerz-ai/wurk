@@ -178,3 +178,22 @@ describe('Dashboard tile captions', () => {
     expect(fetch.mock.calls.some(([url]) => url.includes('/api/history/1h'))).toBe(true);
   });
 });
+
+// The stream sends every queue again every two seconds.
+describe('Dashboard queue rows', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('updates a row in place instead of rebuilding the table', async () => {
+    const queue = (size: number) => ({ name: 'mailers', size, latency: 1, paused: false });
+    let size = 5;
+    stubFetch((url) => (url.pathname.includes('/api/history/') ? HISTORY : url.pathname.endsWith('/api/stats') ? { ...STATS, queues: [queue(size)] } : []));
+    const { client } = renderPage('/', '/', Dashboard);
+    const row = (await screen.findByText('mailers')).closest('tr')!;
+
+    size = 250;
+    await client.invalidateQueries({ queryKey: ['stats'] });
+
+    await waitFor(() => expect(screen.getByText('mailers').closest('tr')).toHaveTextContent('250'));
+    expect(row).toHaveTextContent('250');
+  });
+});

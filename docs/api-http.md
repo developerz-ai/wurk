@@ -184,6 +184,10 @@ Wurk.configuration.api_enqueue_classes = %w[Billing::Charge ReportJob]
 Wurk.configuration.api_enqueue_classes = :any
 ```
 
+A `wrapped` key must name a listed class too: the worker runs that class's retry blocks
+when the job fails. The exception is an Active Job, whose class is inside `args` and is not
+checked. Listing `Sidekiq::ActiveJob::Wrapper` therefore allows every Active Job class.
+
 Unset (the default), only an `admin` token may enqueue at all — an
 `enqueue`-scoped token enqueues nothing until you either grant it `admin` or
 write a list.
@@ -286,6 +290,9 @@ Idempotency-Key: order-42-charge
   `409 request_in_progress` with `Retry-After: 1`.
 - Only a *successful* (2xx) response is recorded. A rejected request (`400`,
   `413`, ...) releases the key, so the corrected request can reuse it.
+- When the connection to Redis drops before it confirms the write, nobody knows
+  whether the write landed. The key stays claimed until it expires, and a repeat gets
+  `409 request_in_progress` instead of running a second time.
 
 No header, no behavior change and no extra round trip — this is entirely
 opt-in.

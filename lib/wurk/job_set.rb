@@ -244,20 +244,14 @@ module Wurk
     # Per-row JSON rescue so a single malformed entry can't shadow a valid
     # match at the same score.
     def delete_by_jid(score, jid)
-      Wurk.redis do |conn|
-        rows = conn.call('ZRANGEBYSCORE', @name, score.to_f, score.to_f)
-        mentioning(rows, jid).each do |raw|
-          parsed = begin
-            Wurk.load_json(raw)
-          rescue ::JSON::ParserError
-            nil
-          end
-          next unless parsed && parsed['jid'] == jid
-
-          gone = conn.call('ZREM', @name, raw).to_i.positive?
-          note_removal if gone
-          return gone
+      rows = Wurk.redis { |conn| conn.call('ZRANGEBYSCORE', @name, score.to_f, score.to_f) }
+      mentioning(rows, jid).each do |raw|
+        parsed = begin
+          Wurk.load_json(raw)
+        rescue ::JSON::ParserError
+          nil
         end
+        return zrem_member(@name, raw) if parsed && parsed['jid'] == jid
       end
       false
     end
@@ -286,9 +280,27 @@ module Wurk
     end
 
     def zrem_member(name, value)
-      gone = Wurk.redis { |conn| conn.call('ZREM', name, value) }.to_i.positive?
+      gone = zrem(name, [value]).first
       note_removal if gone && name == @name
       gone
+    end
+
+    # For each of `values`, whether this call removed it. Whoever removes a job is the
+    # one to push or kill it, so a lost reply must not read as "another process has it",
+    # which is what redis-client's own re-send would answer. The members were just read
+    # from the set, so the ones gone after a lost reply count as removed here: if another
+    # process did take one, the job runs twice instead of never.
+    def zrem(name, values)
+      send_zrem(name, values).map { |removed| removed.to_i.positive? }
+    rescue *RedisPool::PRE_APPLY_ERRORS
+      raise
+    rescue RedisClient::ConnectionError
+      send_zrem(name, values)
+      values.map { true }
+    end
+
+    def send_zrem(name, values)
+      Wurk.redis { |conn| conn.pipelined { |pipe| values.each { |value| pipe.call_once('ZREM', name, value) } } }
     end
 
     # Members this instance has removed, the offset #each compensates by.
@@ -475,8 +487,8 @@ module Wurk
 
     # [entries the pipelined ZREM removed, entries it missed].
     def split_by_zrem(entries)
-      gone = Wurk.redis { |conn| conn.pipelined { |pipe| entries.each { |e| pipe.call('ZREM', @name, e.value) } } }
-      hits, misses = entries.zip(gone).partition { |_, removed| removed.to_i.positive? }
+      gone = zrem(@name, entries.map(&:value))
+      hits, misses = entries.zip(gone).partition { |_, removed| removed }
       note_removal(hits.size)
       [hits.map(&:first), misses.map(&:first)]
     end

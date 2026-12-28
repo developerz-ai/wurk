@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { screen } from '@solidjs/testing-library';
+import { fireEvent, screen } from '@solidjs/testing-library';
 import type { Component } from 'solid-js';
 import { renderPage, stubFetch } from './test-page';
 import { t } from './i18n';
@@ -8,6 +8,7 @@ import Limiters from './pages/Limiters';
 import Cron from './pages/Cron';
 import Profiles from './pages/Profiles';
 import FlowDetail from './pages/FlowDetail';
+import Dead from './pages/Dead';
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -56,5 +57,33 @@ describe('scroll areas', () => {
     for (const name of [t('flows.graph'), t('flows.nodes')]) {
       expect(await screen.findByRole('region', { name })).toHaveAttribute('tabindex', '0');
     }
+  });
+
+  // jsdom has no <dialog> modality, and hides what is in a closed one.
+  const openDialogs = () => {
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = () => {};
+  };
+
+  it('are reachable by keyboard in a cron loop\'s history', async () => {
+    openDialogs();
+    stubFetch((url) => (url.pathname.endsWith('/history') ? { history: [[NOW, 'jid1']] } : FIXTURES.cron));
+    renderPage('/cron', '/cron', Cron);
+    fireEvent.click(await screen.findByText('TickJob'));
+
+    await screen.findByText('jid1');
+    expect(screen.getByRole('region', { name: t('cron.history_title') })).toHaveAttribute('tabindex', '0');
+  });
+
+  it('are reachable by keyboard in a backtrace', async () => {
+    openDialogs();
+    const entry = { jid: 'j1', klass: 'DeadJob', args: [], error_class: 'E', error_message: 'm', at: NOW, score: NOW };
+    stubFetch((url) => (url.pathname.endsWith('/api/dead') ? { total: 1, page: 0, count: 25, entries: [entry] } : { ...entry, error_backtrace: ['app.rb:1'] }));
+    renderPage('/dead', '/dead', Dead);
+    fireEvent.click(await screen.findByText('DeadJob'));
+
+    expect(await screen.findByText('app.rb:1')).toHaveAttribute('tabindex', '0');
   });
 });

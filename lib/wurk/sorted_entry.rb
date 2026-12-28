@@ -151,15 +151,16 @@ module Wurk
     #
     # Remove-then-push: a push that raises (client validation, a middleware,
     # Redis) would otherwise leave the job in neither place. The original
-    # bytes go back at the original score before the error propagates.
+    # bytes go back at the original score before the error propagates. An `ensure`,
+    # because a request timeout or a Ctrl-C passes by every `rescue StandardError`.
     def remove_job
       return nil unless @parent.remove_job(self)
 
       begin
         yield value
-      rescue StandardError
-        restore_after_failed_push
-        raise
+        handled = true
+      ensure
+        restore_after_failed_push unless handled
       end
       item
     end

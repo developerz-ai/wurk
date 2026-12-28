@@ -286,9 +286,13 @@ module Wurk
       begin
         flush_state
       rescue StandardError => flush_error
-        Wurk.configuration.handle_exception(flush_error, { context: 'iterable job state save', jid: jid })
+        report_failed_save(flush_error)
       end
       raise e
+    end
+
+    def report_failed_save(error)
+      Wurk.configuration.handle_exception(error, { context: 'iterable job state save', jid: jid })
     end
 
     def finalize_complete
@@ -310,8 +314,14 @@ module Wurk
       delete_state
     end
 
+    # Without the save the job resumes from its last checkpoint. Raising instead would
+    # make the interruption a failure, and a job with `retry: false` would never resume.
     def finalize_interrupted
-      flush_state(final: true)
+      begin
+        flush_state(final: true)
+      rescue RedisClient::Error, ConnectionPool::TimeoutError => e
+        report_failed_save(e)
+      end
       on_cancel if @cancelled_at
       on_stop
     end

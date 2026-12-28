@@ -353,8 +353,10 @@ module Wurk
         end
       end
 
+      # Read like {#read_only=}: a `true` taken for "off" would leave the dashboard
+      # writable for someone who asked for the opposite.
       def env_read_only?
-        ENV['WURK_WEB_READ_ONLY'] == '1'
+        !FALSEY_STRINGS.include?(ENV['WURK_WEB_READ_ONLY'].to_s.strip.downcase)
       end
 
       def init_extensions!
@@ -479,7 +481,7 @@ module Wurk
 
       def call(env)
         method = env['REQUEST_METHOD']
-        path = env['PATH_INFO'].to_s
+        path = routed_path(env)
         config = Wurk::Web.config
         return forbidden(FORBIDDEN_BODY) unless config.authorized?(env, method, path)
 
@@ -501,6 +503,14 @@ module Wurk
       end
 
       private
+
+      # The path as both routers behind this gate read it, and as a Rails `mount`
+      # hands it over. `map` in a config.ru does not squeeze it, and a hook that
+      # asks for a role on `/api/retries` must not miss `//api/retries`.
+      def routed_path(env)
+        path = "/#{env['PATH_INFO']}".squeeze('/')
+        path == '/' ? path : path.delete_suffix('/')
+      end
 
       def forbidden(body)
         [403, FORBIDDEN_HEADERS.dup, [body]]

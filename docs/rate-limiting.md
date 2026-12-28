@@ -30,17 +30,20 @@ one-line gem swap; use either name.
 
 | Type | Bounds | Pick it when | Constructor |
 |---|---|---|---|
-| `concurrent` | How many blocks may run **at the same time** | You have N connections/seats/licenses and care about simultaneity, not rate | `concurrent(name, limit, wait_timeout: 5, lock_timeout: 30, policy: :raise, backoff: nil, ttl: 7776000)` |
+| `concurrent` | How many blocks may run **at the same time** | You have N connections/seats/licenses and care about simultaneity, not rate | `concurrent(name, limit, wait_timeout: 5, lock_timeout: 30, policy: :raise, backoff: nil, ttl: 7776000, reschedule: 20)` |
 | `bucket` | Operations per **calendar period**, reset at the top of the unit | The remote API says "1000 per hour", counted per clock hour | `bucket(name, count, interval, wait_timeout: 5, backoff: nil, ttl: 7776000, reschedule: 20)` |
 | `window` | Operations per **sliding window** ending now | The remote API says "60 in any 60 seconds" — no boundary to burst across | `window(name, count, interval, wait_timeout: 5, backoff: nil, ttl: 7776000, reschedule: 20)` |
-| `leaky` | Burst size **plus** a steady drain rate | You may burst up to N but must average out to a fixed rate | `leaky(name, bucket_size, drain, wait_timeout: 5, backoff: nil, ttl: 7776000)` |
-| `points` | Non-uniform **cost** per operation | Calls differ in weight (API "credits", token budgets) | `points(name, initial_points, refill_per_second, backoff: nil, ttl: 7776000)` |
+| `leaky` | Burst size **plus** a steady drain rate | You may burst up to N but must average out to a fixed rate | `leaky(name, bucket_size, drain, wait_timeout: 5, backoff: nil, ttl: 7776000, reschedule: 20)` |
+| `points` | Non-uniform **cost** per operation | Calls differ in weight (API "credits", token budgets) | `points(name, initial_points, refill_per_second, backoff: nil, ttl: 7776000, reschedule: 20)` |
 | `unlimited` | Nothing | Tests, or swapping a limiter out at a call site | `unlimited(*ignored, **ignored)` |
 
 `ttl` (default `90 * 24 * 3600`) is the Redis TTL on the limiter's keys, refreshed on
 every use. **Values under `86_400` are raised to `86_400`** — a metadata hash that
 expires mid-job orphans slots. (Earlier releases raised `ArgumentError`; Sidekiq
 Enterprise accepts any value, so a short `ttl` must not break boot.)
+
+Options in seconds take a number or an ActiveSupport duration (`ttl: 2.weeks`,
+`lock_timeout: 5.minutes`).
 
 ### concurrent
 
@@ -84,7 +87,7 @@ API.within_limit { Partner.get(...) }
 FAST = Sidekiq::Limiter.window("burst", 5, 10)   # 5 per any 10 seconds
 ```
 
-- `interval` accepts the same symbols **or a raw Integer of seconds**.
+- `interval` accepts the same symbols **or a raw Integer of seconds** (or `30.seconds`).
 - Backed by a ZSET of timestamps, trimmed to `now - interval` on every acquire.
   No boundary to burst across.
 - `within_limit(used: n)` charges `n` entries in one atomic script.
@@ -116,8 +119,9 @@ end
 
 - `estimate:` is **required** and must be positive; otherwise `ArgumentError`.
 - The block is yielded a handle. `handle.points_used(actual)` applies the
-  signed delta `estimate - actual` — positive refunds, negative charges more.
-  The balance is clamped to `[0, initial_points]`. Calling it is optional.
+  signed delta `estimate - actual` — positive refunds, negative charges more —
+  to the balance as it is then, with what refilled while the block ran. The
+  balance is clamped to `[0, initial_points]`. Calling it is optional.
 - **`points` never waits.** If the refilled balance is below `estimate` it
   raises `OverLimit` immediately; it has no `wait_timeout`.
 
@@ -186,10 +190,11 @@ registered in the default server chain, catches `OverLimit`, and:
 1. Increments `job['overrated']` on the job hash.
 2. If the limiter's `reschedule` is `0`, re-raises — the job goes through the
    normal retry/dead pipeline like any other error.
-3. Otherwise re-pushes the job onto the **same queue** at `Time.now + backoff`
-   and raises an internal skip signal, so the run counts as neither success nor
-   failure: no retry is booked, no failure is recorded, and an enclosing batch
-   acks nothing.
+3. Otherwise re-pushes the job onto the **same queue** at `Time.now + backoff`,
+   with the arguments it was given even if `perform` had changed them, and raises
+   an internal skip signal: no retry is booked and an enclosing batch acks
+   nothing. The run still counts as failed; see [What a wait
+   costs](#what-a-wait-costs).
 4. When `job['overrated']` reaches the `reschedule` cap (default `20`), the
    **poison brake** fires: the job goes straight to the dead set with
    `error_message` prefixed `rate_limited:`, death handlers run, and the
@@ -202,9 +207,46 @@ The backoff is `limiter.options[:backoff]` if set, else
 with jitter. A proc receives `(limiter, job_hash, exception)` and returns
 seconds.
 
-Only `bucket` and `window` take a `reschedule:` keyword. `concurrent`, `leaky`
-and `points` have no such option, so the middleware applies the default cap of
-20 to them.
+Every type takes `reschedule:`. An exception from `config.errors` that carries no
+limiter gets the default cap of 20.
+
+### What a wait costs
+
+A wait *inside* `within_limit`, up to `wait_timeout`, costs a busy thread and
+nothing else. A reschedule ends the run, and each one is counted like this:
+
+| Where | One reschedule |
+|---|---|
+| Processed total (`stat:processed`) | +1 |
+| Failed total (`stat:failed`) | **+1** |
+| Job metrics (dashboard **Metrics**, `j\|…` buckets) | +1 execution, **+1 failure**, no runtime |
+| StatsD | `jobs.count`, `jobs.failure` and the duration; not `jobs.retried`, not `jobs.rate_limited` |
+| Job log | `start`, then `fail`, both at INFO |
+| `config.error_handlers`, `Wurk::Sentry` | nothing |
+| Retry set, `retry_count`, `error_class` | nothing; only `overrated` goes up |
+| Batch `failures` and `pending` | nothing |
+| Status row (`track: true`) | `failed` with the `OverLimit`, until the job runs again |
+
+So a limiter that turns many jobs away raises the failure rate without anything
+having failed, and an alert on that rate has to allow for it. This is deliberate:
+the count is how you see a limiter that keeps refusing work
+([divergence](idea/parity-divergences.md#an-over-limit-run-counts-as-failed-although-it-ends-in-a-jobretryskip)).
+To keep waits out of the failed count, rescue it yourself and enqueue the work
+again. That is a new job, and the run that made it a success: `overrated` no longer
+bounds how often it comes back, a batch does not wait for it unless you push it in
+`batch.jobs { … }`, and `unique_for:` drops it as a duplicate of the running one.
+
+```ruby
+def perform(id)
+  API.within_limit { Partner.sync(id) }
+rescue Sidekiq::Limiter::OverLimit
+  self.class.perform_in(rand(30..90), id)
+end
+```
+
+Server middleware you `add` runs inside the limiter's and sees the `OverLimit`
+itself, so one that counts or reports exceptions must let it pass uncounted.
+Middleware outside the limiter's sees a `Sidekiq::JobRetry::Skip` instead.
 
 ### Global config
 
@@ -424,9 +466,10 @@ Ruby if you need to zero a bucket mid-period. And there is no Delete button —
 - **`bucket` bursts across boundaries.** A full bucket at 10:59:59 plus a full
   one at 11:00:00 is `2 × count` inside two seconds. Use `window` when the
   upstream limit is a rolling one.
-- **Clock skew across app hosts still matters for `wait_timeout`.** The limiter
-  state itself is safe — every Lua script reads Redis `TIME` — but the wait
-  deadlines are measured on the calling host. Run NTP.
+- **Clock skew across app hosts moves a reschedule, not a limit.** Limiter state
+  is on Redis's clock and a wait is on the host's monotonic one. The time a
+  refused job is put back for is the host's `Time.now` plus the backoff, as for
+  any `perform_in`. Run NTP.
 - **`policy: :ignore` silently drops work.** The block never runs and the job
   is acked as a success. Only use it for work that is genuinely optional.
 - **Blocking a worker thread is real capacity.** A `wait_timeout` of 5 seconds
