@@ -18,6 +18,16 @@ def redis(*args) = Sidekiq.redis { |c| c.call(*args) }
 def waiting = redis('LLEN', 'queue:default')
 def mailbox(path) = JSON.parse(Net::HTTP.get(URI("http://mailbox:8025/api/v1/#{path}")))
 
+# Polls until the block is true. Stops the run when the swarm is gone or `seconds` are over.
+def wait_until(swarm, what, seconds:, every:)
+  deadline = Time.now + seconds
+  until yield
+    abort "the swarm exited before #{what}, see swarm.log" if Process.wait(swarm, Process::WNOHANG)
+    abort "gave up after #{seconds} s waiting for #{what}, see swarm.log" if Time.now > deadline
+    sleep every
+  end
+end
+
 def born(pid)
   File.stat("/proc/#{pid}").ctime
 rescue SystemCallError
@@ -44,7 +54,7 @@ end
 
 swarm = Process.spawn({ 'WURK_COUNT' => WORKERS.to_s }, 'bundle exec wurkswarm -r ./app.rb',
                       out: '/out/swarm.log', err: '/out/swarm.log')
-sleep 0.2 until Sidekiq::ProcessSet.new.size == WORKERS
+wait_until(swarm, "#{WORKERS} workers", seconds: 60, every: 0.2) { Sidekiq::ProcessSet.new.size == WORKERS }
 sleep 3
 
 sold = now
@@ -54,12 +64,15 @@ kills = []
 [KILLS - 1, 0].max.times do |i|
   wait = (sold / 1000.0) + FIRST + (i * EVERY) - Time.now.to_f
   sleep wait if wait.positive?
-  break if waiting.zero?
+  kill = nil
+  wait_until(swarm, 'a busy worker', seconds: 60, every: 0.001) do
+    waiting.zero? || (kill = crash(swarm, 'clock'))
+  end
+  break unless kill
 
-  sleep 0.001 until (kill = crash(swarm, 'clock'))
   kills << kill
 end
-sleep 0.001 until waiting.zero?
+wait_until(swarm, 'an empty queue', seconds: 600, every: 0.001) { waiting.zero? }
 kills << crash(swarm, 'last tickets') if KILLS.positive?
 kills.compact!
 

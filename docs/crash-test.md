@@ -63,11 +63,12 @@ seat 975 in `ask-3`:
 |---|---|
 | 2 ms before | the mailbox stamped the first mail |
 | 0 | `kill -9` |
-| 32 ms after | another worker started the job, asked, and was not shown the mail |
+| 32 ms after | another worker started the job. It then asked and was not shown the mail; the time of the answer is not in the records |
 | 242 ms after | the mailbox stamped the second mail |
 
-Mailpit stamps a mail when it starts to store it, and a search finds it only once it is
-stored. The question came in between. Any check that is separate from the action has such
+Our explanation, which fits the records but is not measured in them: Mailpit stamps a mail
+when it starts to store it, a search finds it only once it is stored, and the question came
+in between. Any check that is separate from the action has such
 a gap, so asking first makes doubles rarer and is not a guarantee. An idempotency key that
 the remote service honours moves the check to the side that acts
 ([guards](idempotency.md#guards)). This test did not try one.
@@ -90,10 +91,10 @@ You need Docker and bash, and any Ruby for the table. The programs are in
 [`docs/benchmarks/2026-12-28/`](benchmarks/2026-12-28/).
 
 ```bash
-for i in 1 2 3; do bench/crash_test/run.sh "tmp/crash-test/run-$i"; done
-for i in 1 2 3; do CHECK=ask bench/crash_test/run.sh "tmp/crash-test/ask-$i"; done
-for d in tmp/crash-test/*; do cp "$d/run.json" "$d.json"; done
-ruby bench/crash_test/table.rb tmp/crash-test/*.json
+out=$(mktemp -d)
+for i in 1 2 3; do CHECK= bench/crash_test/run.sh "$out/run-$i"; done
+for i in 1 2 3; do CHECK=ask bench/crash_test/run.sh "$out/ask-$i"; done
+ruby bench/crash_test/table.rb "$out"/{run,ask}-*/run.json
 ```
 
 The table above, from the published records:
@@ -115,9 +116,9 @@ with the event `start`, `sent` or `skip` and the time counted from the push. `ki
 what each crashed worker held.
 
 The programs were tidied for this page after the runs: an unused option removed, versions
-pinned, comments rewritten, long parts split. The job and the crashes are the same. We ran the
-published version once each way on the same day: all 1,000 tickets arrived both times, 17
-of them twice without the question and none twice with it.
+pinned, time limits added, long parts split. The job and the crashes are the same. We ran
+the published version once each way on the same day: all 1,000 tickets arrived both times,
+18 of them twice without the question and none twice with it.
 
 ## The numbers, one sentence each
 
