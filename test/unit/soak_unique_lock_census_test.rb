@@ -7,6 +7,7 @@ require_relative '../../bench/soak/run'
 class SoakUniqueLockCensusTest < Wurk::Test::UnitCase
   def setup
     super
+    require_redis_server!
     @dir = Dir.mktmpdir('soak-unique-census')
     @redis = WurkSoak::RedisServer.new(dir: @dir).start
     @control = @redis.client

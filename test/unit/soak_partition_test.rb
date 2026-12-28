@@ -13,6 +13,7 @@ class SoakPartitionTest < Wurk::Test::UnitCase
 
   def setup
     super
+    require_redis_server!
     @dir = Dir.mktmpdir('soak-partition')
     @server = WurkSoak::RedisServer.new(dir: @dir, proxy: true)
     @server.start

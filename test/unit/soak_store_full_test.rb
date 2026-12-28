@@ -7,6 +7,7 @@ require_relative '../../bench/soak/run'
 class SoakStoreFullTest < Wurk::Test::UnitCase
   def setup
     super
+    require_redis_server!
     @dir = Dir.mktmpdir('wurk-soak-store-full')
     @store = WurkSoak::RedisServer.new(dir: @dir).start
     @client = @store.client
