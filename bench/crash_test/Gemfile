@@ -1,0 +1,10 @@
+# frozen_string_literal: true
+
+# The versions of the published runs, in a bundle of its own: the test installs
+# the released gem, not this checkout.
+source 'https://rubygems.org'
+
+gem 'net-smtp', '0.5.2'
+gem 'prawn', '2.5.0'
+gem 'rqrcode', '3.2.0'
+gem 'wurk', '1.26.0'

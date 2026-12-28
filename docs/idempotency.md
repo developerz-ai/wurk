@@ -65,6 +65,8 @@ and a lost job is worse than one that runs twice.
 
 ## Related
 
+- [Crash test](crash-test.md): how often it happened when workers were killed, and what
+  asking first changed.
 - [Reliability](reliability.md): reliable fetch, the reaper, graceful shutdown.
 - [Deployment](deployment.md): signals, drain budgets, rolling restarts.
 - [Retries](retries.md): backoff and the retry budget.
