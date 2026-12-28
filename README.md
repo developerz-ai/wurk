@@ -188,6 +188,7 @@ Wurk is not ahead of stock Sidekiq. The published comparison (wurk 1.4.0 vs side
 
 - **[Running workers](https://github.com/developerz-ai/wurk/blob/main/docs/running.md)** and the **[configuration reference](https://github.com/developerz-ai/wurk/blob/main/docs/configuration.md)**: every option, environment variable, YAML key and flag.
 - **[Secrets](https://github.com/developerz-ai/wurk/blob/main/docs/secrets.md)**, **[idempotency](https://github.com/developerz-ai/wurk/blob/main/docs/idempotency.md)** and **[job format](https://github.com/developerz-ai/wurk/blob/main/docs/job-format.md)**, for pushing jobs from other languages.
+- **[Crash test](https://github.com/developerz-ai/wurk/blob/main/docs/crash-test.md)**: 1,000 jobs, nine workers killed, what arrived and what arrived twice, with the programs to repeat it.
 - **[Website](https://developerz-ai.github.io/wurk/)**, **[wiki](https://github.com/developerz-ai/wurk/wiki)** with short orientation pages, and all of **[docs/](https://github.com/developerz-ai/wurk/tree/main/docs)**.
 - **[API reference (YARD)](https://developerz-ai.github.io/wurk/api/)**, internal classes included. The supported surface is what the parity specs define: [OSS](https://github.com/developerz-ai/wurk/blob/main/docs/target/sidekiq-free.md), [Pro](https://github.com/developerz-ai/wurk/blob/main/docs/target/sidekiq-pro.md), [Enterprise](https://github.com/developerz-ai/wurk/blob/main/docs/target/sidekiq-ent.md).
 - **[llms.txt](https://developerz-ai.github.io/wurk/llms.txt)**, the map for AI agents.

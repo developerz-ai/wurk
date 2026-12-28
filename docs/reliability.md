@@ -439,6 +439,8 @@ dying will happen a second time. Wurk cannot know how far the first attempt got.
 This is the at-least-once contract, and it is identical to Sidekiq Pro's.
 The mitigation is idempotent jobs, not configuration.
 
+The [crash test](crash-test.md) counts it: nine workers killed over 1,000 jobs, six times.
+
 ### Poison pills
 
 A job that crashes its worker *every* time would loop forever. Every reclaimed

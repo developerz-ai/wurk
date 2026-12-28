@@ -33,6 +33,7 @@ module WurkDocs
       docs/iterable-jobs.md
       docs/reliability.md
       docs/idempotency.md
+      docs/crash-test.md
       docs/middleware.md
       docs/api.md
       docs/api-http.md
