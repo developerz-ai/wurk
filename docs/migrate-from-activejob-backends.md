@@ -39,7 +39,9 @@ You need Redis 7 or newer, configured not to evict (`maxmemory-policy noeviction
    included, and a `retry_on` retry of an old job is enqueued through the new adapter, so it moves
    to Wurk by itself.
 
-5. **Stop the old worker when nothing is waiting there**, then remove its gem and its tables.
+5. **Stop the old worker once nothing enqueues there and nothing is waiting there**, then remove its
+   gem and its tables. If you started with one class, move the others first: until every class has
+   switched, an empty backend is only empty for the moment.
 
    | Backend | Empty when |
    |---|---|
@@ -53,8 +55,14 @@ You need Redis 7 or newer, configured not to evict (`maxmemory-policy noeviction
 A job scheduled for next month keeps the old worker alive until next month. To finish earlier,
 enqueue it again on Wurk and delete the old one.
 
-**Going back** is the same in reverse: set the old adapter, and leave `wurk` running until its
-queues, scheduled set and retry set are empty.
+**Going back** is the same in reverse: set the old adapter, turn the old scheduler on again, and
+leave `wurk` running until its queues, scheduled set and retry set are empty. Wurk's recurring jobs
+need a step of their own: a loop lives in Redis and keeps firing after its `register` line is gone.
+Deploy without the `config.periodic` block, then remove the loops once:
+
+```ruby
+Wurk::Cron::LoopSet.new.each { |loop_| Wurk::Cron.unregister(loop_.lid) }
+```
 
 The Solid Queue path was run end to end with Solid Queue 1.7.2, Rails 8.1 and Wurk 1.27.0:
 waiting, scheduled and `retry_on` jobs were all enqueued before the switch, and each ran once per
@@ -189,6 +197,9 @@ class Archive
   include Sidekiq::Job
   sidekiq_options queue: "file_serve"
   def perform(repo_id) = Repository.find(repo_id).archive
+
+  # Until Resque is empty: jobs waiting there still call Archive.perform.
+  def self.perform(repo_id) = new.perform(repo_id)
 end
 Archive.perform_async(7)
 ```
@@ -207,5 +218,8 @@ class ActivateUserJob < ApplicationJob       # after
 end
 ActivateUserJob.perform_later(user, device)
 ```
+
+Calls already stored in `delayed_jobs` name the object and its method, so keep both, and the gem,
+until the table is empty.
 
 `.delay` on a class that includes `Sidekiq::Job` raises, as it does in Sidekiq 7 and later.

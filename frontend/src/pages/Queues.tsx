@@ -3,7 +3,7 @@ import { useQuery, useMutation } from '../query';
 import { queuesQuery } from '../routeQueries';
 import { queueTrends, TREND_MINUTES, type QueueSeries, type QueueTrend } from '../queueTrend';
 import { optimistic, statsPatch, type OptimisticContext, type Patch } from '../optimistic';
-import { createMemo, createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
+import { createEffect, createMemo, createSignal, onSettled, For, Show, Switch, Match } from 'solid-js';
 import { useNavigate, useParams, useSearchParams } from '@solidjs/router';
 import { Pagination, maxPageOf } from '../components/Pagination';
 import { useServedPage } from '../hooks/useServedPage';
@@ -381,8 +381,12 @@ function QueueJobs(props: { name: string }) {
     const { sorted, sort, toggle } = useSort(rows, QUEUE_SORT);
     // Not in the URL: `?page=` there is the open queue's job page.
     const [listPage, setListPage] = createSignal(1);
-    // The last page can empty under the reader; show the one before it.
+    // The last page can empty under the reader: show the one before it, and stay
+    // there when the queues come back.
     const shownPage = () => Math.min(listPage(), Math.max(1, Math.ceil(sorted().length / LIST_PAGE_SIZE)));
+    createEffect(shownPage, (page) => {
+      if (page !== listPage()) setListPage(page);
+    });
     const shownNames = createMemo(() =>
       sorted()
         .slice((shownPage() - 1) * LIST_PAGE_SIZE, shownPage() * LIST_PAGE_SIZE)

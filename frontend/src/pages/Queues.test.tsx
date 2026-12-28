@@ -95,6 +95,12 @@ describe('Queues list paging', () => {
     await screen.findByText('q0000');
     expect(names()).toHaveLength(40);
     expect(screen.queryByRole('button', { name: t('actions.next') })).toBeNull();
+
+    queues = many(150);
+    await client.refetchQueries({ queryKey: ['queues'] });
+
+    await waitFor(() => expect(names()).toHaveLength(100));
+    expect(names()[0]).toBe('q0000');
   });
 });
 
