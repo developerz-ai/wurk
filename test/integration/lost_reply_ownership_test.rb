@@ -244,12 +244,11 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
   def test_an_interrupt_after_part_of_a_page_was_removed_puts_that_part_back
     fail_jobs(3)
     set = Wurk::RetrySet.new
-    def set.zrem(name, values) = super.tap { |gone| gone[-1] = false }
+    def set.zrem(name, values) = super(name, values[0..-2]) << false
     def set.delete_by_jid(*) = raise(Interrupt)
 
     assert_raises(Interrupt) { set.retry_all }
-    assert_operator retries, :>=, 2
-    assert_equal 0, enqueued
+    assert_equal [0, 3], [enqueued, retries]
   end
 
   def test_a_removal_on_a_dead_connection_is_made_again

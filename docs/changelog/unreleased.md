@@ -57,7 +57,7 @@
 - A request whose JSON body is no object is refused. Its filter was not seen, and a filtered "delete all" then deleted everything. The dashboard without Rails (`run Sidekiq::Web`) also refuses a body that cannot be parsed, for the same reason.
 - The dashboard without Rails: a refused live stream gives its slot back, and one broken extension no longer takes every page down.
 - Extensions: a route parameter is decoded once, so `C++` and `eu/us` arrive as sent.
-- HTTP API: one unreadable job no longer fails a whole list, a path that is not UTF-8 is a 404 (a 400 where it is a queue name or a jid), and a queue clear whose reply was lost is not repeated under the same `Idempotency-Key`.
+- HTTP API: one unreadable job no longer fails a whole list, a path that is not UTF-8 is a 404 (a 400 where it is a name or an id), and a queue clear whose reply was lost is not repeated under the same `Idempotency-Key`.
 
 ### Errors, logs and metrics
 
