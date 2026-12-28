@@ -18,7 +18,7 @@ group :development, :test do
   gem 'rubocop-rake', '~> 0.7.1', require: false
   # The Cobertura formatter on fast_rspec's own SimpleCov. It still names simplecov as a
   # dependency, so whatever needs SimpleCov requires fast_rspec first (test/support/coverage_profile.rb).
-  gem 'simplecov-cobertura', '~> 3.2', require: false
+  gem 'simplecov-cobertura', '~> 4.0', require: false
 
   gem 'benchmark-ips'
   gem 'memory_profiler'
