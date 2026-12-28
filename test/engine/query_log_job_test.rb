@@ -115,8 +115,9 @@ class QueryLogJobTest < Wurk::Test::EngineCase
   # A custom tag that raises fails the query it tags.
   def test_the_stand_in_answers_every_reader_active_job_has
     job = Wurk::QueryLogJob.new(ContextJob, 'jid' => 'j1', 'queue' => 'low')
+    # Rails 7.1 has one of its own, `_scheduled_at_time`.
     readers = ActiveJob::Core.public_instance_methods(false).select do |name|
-      name.match?(/\w\z/) && ActiveJob::Core.instance_method(name).arity.zero? && name != :serialize
+      name.match?(/\A[a-z]\w*\z/) && ActiveJob::Core.instance_method(name).arity.zero? && name != :serialize
     end
 
     assert_includes readers, :executions

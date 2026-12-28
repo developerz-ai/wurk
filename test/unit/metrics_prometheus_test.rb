@@ -266,6 +266,8 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
   # Prometheus holds the old owner's last values: the sibling's own would read as
   # events of the last scrape interval, whether they are above or below those.
   def test_a_swarm_child_counts_from_its_first_scrape
+    # The classes of tests that ran before would push this one into `other`.
+    Wurk::Metrics::History::ACCUMULATOR.send(:start_empty)
     count = lambda do
       Wurk::Metrics::ProcessCounters.increment(:client_buffer_drops)
       Wurk::Metrics::History::ACCUMULATOR.add(nil, 'PromTakeoverJob', 0, 25, true)
