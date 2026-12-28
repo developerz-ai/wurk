@@ -197,3 +197,18 @@ describe('Dashboard queue rows', () => {
     expect(row).toHaveTextContent('250');
   });
 });
+
+describe('Dashboard queue table', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('draws the 100 deepest queues, however many there are', async () => {
+    const queues = Array.from({ length: 300 }, (_, i) => ({ name: `q${i}`, size: 300 - i, latency: 0, paused: false }));
+    stubFetch((url) => (url.pathname.includes('/api/history/') ? HISTORY : { ...STATS, queues }));
+    renderPage('/', '/', Dashboard, { toasts: false });
+
+    expect(await screen.findByText('q0')).toBeInTheDocument();
+    expect(screen.getAllByText(/^q\d+$/).map((cell) => cell.textContent)).toEqual(queues.slice(0, 100).map((q) => q.name));
+  });
+});

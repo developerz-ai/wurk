@@ -19,6 +19,7 @@ module WurkDocs
     # large to inline, and not the migration-path narrative an agent needs first.
     DOCS = %w[
       docs/migrate-from-sidekiq.md
+      docs/migrate-from-activejob-backends.md
       docs/running.md
       docs/configuration.md
       docs/deployment.md

@@ -230,6 +230,10 @@ function QueueJobs(props: { name: string }) {
     );
   }
 
+  // Rows drawn at a time. The API answers with every queue, so sorting and paging
+  // happen here: drawing 10,000 rows at once held the page for seconds.
+  const LIST_PAGE_SIZE = 100;
+
   // The server draws at most this many series per request
   // (Wurk::Metrics::Query::MAX_QUEUE_SERIES), so ask for the deepest queues.
   const MAX_TRENDS = 25;
@@ -375,6 +379,25 @@ function QueueJobs(props: { name: string }) {
     });
 
     const { sorted, sort, toggle } = useSort(rows, QUEUE_SORT);
+    // Not in the URL: `?page=` there is the open queue's job page.
+    const [listPage, setListPage] = createSignal(1);
+    // The last page can empty under the reader; show the one before it.
+    const shownPage = () => Math.min(listPage(), Math.max(1, Math.ceil(sorted().length / LIST_PAGE_SIZE)));
+    const shownNames = createMemo(() =>
+      sorted()
+        .slice((shownPage() - 1) * LIST_PAGE_SIZE, shownPage() * LIST_PAGE_SIZE)
+        .map((row) => row.name),
+    );
+    let table: HTMLDivElement | undefined;
+    const showPage = (page: number) => {
+      setListPage(page);
+      // The rows scroll inside their frame, which would stay at the bottom.
+      if (table) table.scrollTop = 0;
+    };
+    const sortBy = (key: string) => {
+      showPage(1);
+      toggle(key);
+    };
     const byName = createMemo(() => new Map(rows().map((q) => [q.name, q])));
     // A row a poll just dropped can be read once more before it is disposed; it
     // keeps its last value for that read.
@@ -400,25 +423,25 @@ function QueueJobs(props: { name: string }) {
               <RefreshError when={query.isError} />
 
               <Show when={sorted().length > 0} fallback={<div class="empty-state">{t('common.empty')}</div>}>
-                <div class="table-wrapper">
+                <div class="table-wrapper" ref={(el) => (table = el)}>
                   {/* Rows keyed by queue name: a waiting queue's latency changes on
                       every poll, and keying on the row object would remount it,
                       dropping focus from its buttons. */}
                   <table>
                     <thead>
                       <tr>
-                        <SortableTh label={t('table.name')} sortKey="name" sort={sort()} onSort={toggle} />
-                        <SortableTh label={t('table.size')} sortKey="size" sort={sort()} onSort={toggle} />
-                        <SortableTh label={t('table.latency')} sortKey="latency" sort={sort()} onSort={toggle} />
-                        <SortableTh label={t('table.trend')} sortKey="trend" sort={sort()} onSort={toggle} />
-                        <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={toggle} />
+                        <SortableTh label={t('table.name')} sortKey="name" sort={sort()} onSort={sortBy} />
+                        <SortableTh label={t('table.size')} sortKey="size" sort={sort()} onSort={sortBy} />
+                        <SortableTh label={t('table.latency')} sortKey="latency" sort={sort()} onSort={sortBy} />
+                        <SortableTh label={t('table.trend')} sortKey="trend" sort={sort()} onSort={sortBy} />
+                        <SortableTh label={t('table.status')} sortKey="status" sort={sort()} onSort={sortBy} />
                         <Show when={!readOnly()}>
                           <ActionsTh />
                         </Show>
                       </tr>
                     </thead>
                     <tbody>
-                      <For each={sorted().map((row) => row.name)}>
+                      <For each={shownNames()}>
                         {(name) => {
                           const q = latest(() => byName().get(name));
                           return (
@@ -468,6 +491,9 @@ function QueueJobs(props: { name: string }) {
                   </tbody>
                 </table>
               </div>
+              <Show when={sorted().length > LIST_PAGE_SIZE}>
+                <Pagination page={shownPage()} total={sorted().length} count={LIST_PAGE_SIZE} onChange={showPage} />
+              </Show>
             </Show>
 
             <Modal

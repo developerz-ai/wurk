@@ -29,6 +29,9 @@ class HardJob < ApplicationJob
 end
 ```
 
+Coming from Solid Queue, GoodJob, Resque or Delayed Job:
+[migrate-from-activejob-backends.md](migrate-from-activejob-backends.md).
+
 ---
 
 ## Migrating apps already on `:sidekiq`
@@ -65,7 +68,7 @@ The wrapper's `provider_job_id` is set to the Wurk `jid`, so
 
 | Behavior | Detail |
 |---|---|
-| **Transaction-safe enqueue** | `enqueue_after_transaction_commit?` is `true`. A job enqueued inside a DB transaction is pushed only after that transaction commits, so you never dispatch a job whose row hasn't landed. Matches Sidekiq. |
+| **Enqueue inside a transaction** | Pushed at once, unless the job class sets `self.enqueue_after_transaction_commit = true` (Rails 7.2+; `load_defaults 8.2` sets it for all). Before that Rails leaves it off, and without it a job can run before its row is committed, or for a row that was rolled back. The adapter answers `enqueue_after_transaction_commit?` with `true` as Sidekiq's does, but only Rails 7.2 asks, and its own default is `:never`. |
 | **Bulk enqueue** | `enqueue_all` (Rails 7.1+ `perform_all_later`) groups jobs by class and queue and pushes each group in one `push_bulk` pipeline. |
 | **`sidekiq_options` on AJ classes** | Native Active Job classes gain `sidekiq_options` (retry count, queue, etc.) via `Wurk::Job::Options`, so existing `sidekiq_options retry: 5`-style config on an AJ class keeps working. |
 | **Quiet on shutdown** | The adapter's `stopping?` flips `true` on the `:quiet` lifecycle event, so Active Job's own shutdown checks behave as under Sidekiq. |
