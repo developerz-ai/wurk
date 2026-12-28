@@ -96,7 +96,7 @@ GEM
     drb (2.3.0)
     erb (6.0.7)
     erubi (1.13.1)
-    fiddle (1.1.8)
+    fiddle (1.1.9)
     globalid (1.5.0)
       activesupport (>= 6.1)
     i18n (1.15.2)
@@ -120,6 +120,7 @@ GEM
       net-smtp
     marcel (1.2.1)
     mini_mime (1.1.5)
+    mini_portile2 (2.8.9)
     minitest (6.1.0)
       drb (~> 2.0)
       prism (>= 1.5, < 3)
@@ -133,6 +134,9 @@ GEM
     net-smtp (0.5.2)
       net-protocol
     nio4r (2.7.5)
+    nokogiri (1.20.0)
+      mini_portile2 (~> 2.8.2)
+      racc (~> 1.4)
     nokogiri (1.20.0-aarch64-linux-gnu)
       racc (~> 1.4)
     nokogiri (1.20.0-aarch64-linux-musl)
@@ -152,6 +156,7 @@ GEM
     pp (0.6.4)
       prettyprint
     prettyprint (0.2.1)
+    prism (2.2.0)
     prism (2.2.0-aarch64-linux-gnu)
     prism (2.2.0-aarch64-linux-musl)
     prism (2.2.0-arm-linux-gnu)
@@ -211,7 +216,7 @@ GEM
       prism (>= 1.6.0)
       rbs (>= 4.0.0)
       tsort
-    redis-client (0.31.0)
+    redis-client (0.32.0)
       connection_pool
     reline (0.7.0)
       io-console (~> 0.5)
@@ -223,6 +228,8 @@ GEM
       bigdecimal
       concurrent-ruby (~> 1.0, >= 1.0.2)
       logger
+    sqlite3 (2.10.2)
+      mini_portile2 (~> 2.8.0)
     sqlite3 (2.10.2-aarch64-linux-gnu)
     sqlite3 (2.10.2-aarch64-linux-musl)
     sqlite3 (2.10.2-arm-linux-gnu)
