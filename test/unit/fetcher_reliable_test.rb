@@ -374,6 +374,19 @@ class FetcherReliableTest < Wurk::Test::UnitCase
     assert_equal 0, llen(private_queue)
   end
 
+  # Manager#hard_shutdown raises this into a thread wherever it is, and it is no
+  # StandardError.
+  def test_a_fetch_cut_by_the_shutdown_hands_the_held_ack_back
+    enqueue('fetch-cut')
+    @fetcher.retrieve_work.acknowledge
+    @fetcher.queues_cmd
+
+    with_dead_redis(Wurk::Shutdown) { assert_raises(Wurk::Shutdown) { @fetcher.retrieve_work } }
+    @fetcher.flush_pending_acks
+
+    assert_equal 0, llen(private_queue)
+  end
+
   # One fetcher is shared by every processor thread, so a held ACK belongs to
   # the thread that finished the job: another thread's fetch must not send it
   # (it would be paying for work it isn't doing, and the owning thread would
@@ -961,10 +974,10 @@ class FetcherReliableTest < Wurk::Test::UnitCase
   # pool so the assertions that follow can read Redis. `before_raise` fires in
   # place of the write the caller expected to land, for a test that has to reach
   # into the window a failing call holds open.
-  def with_dead_redis(before_raise: nil)
+  def with_dead_redis(error = DeadRedis, before_raise: nil)
     @capsule.define_singleton_method(:redis) do |**_opts, &_blk|
       before_raise&.call
-      raise DeadRedis
+      raise error
     end
     yield
   ensure

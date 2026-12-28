@@ -626,6 +626,20 @@ class ConfigurationTest < Wurk::Test::UnitCase
     assert_match(/backtrace_marker/, io.string)
   end
 
+  def test_default_error_handler_names_an_error_whose_message_raises
+    log = StringIO.new
+    @config.logger = Wurk::Logger.new(log)
+    unreadable = Class.new(StandardError) { def message = raise(NoMethodError, 'broken') }
+    self.class.const_set(:Unreadable, unreadable)
+
+    @config.handle_exception(unreadable.new, { jid: 'abc123' })
+
+    assert_match(/Unreadable \(its message raised NoMethodError\)/, log.string)
+    assert_match(/jid=abc123/, log.string)
+  ensure
+    self.class.send(:remove_const, :Unreadable)
+  end
+
   def test_default_error_handler_uses_detailed_message_in_prod
     io = StringIO.new
     @config.logger = ::Logger.new(io)

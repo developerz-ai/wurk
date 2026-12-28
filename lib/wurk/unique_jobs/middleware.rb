@@ -88,11 +88,10 @@ module Wurk
     end
 
     # `SidekiqUniqueJobs::Server.configure(config)`: the reaper on startup and the
-    # death handler that frees a dead job's lock.
+    # death handler that frees the locks a dead job holds.
     class Server
       DEATH_HANDLER = lambda do |job, _exception|
-        digest = job['lock_digest']
-        Digests.new.delete_by_digest(digest) if digest
+        Unlockable.release(job) if job[LOCK_DIGEST]
       end
 
       def self.configure(config)

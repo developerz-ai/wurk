@@ -12,7 +12,9 @@ Wurk::Engine.routes.draw do
   root to: 'dashboard#index'
 
   # JSON APIs consumed by the SPA. Nested under whatever mount the host chose.
-  scope :api, defaults: { format: :json } do
+  # `format: false`: `/api/busy/stop.json` would be a second path to the same
+  # action, one the host's authorization hook has no reason to know.
+  scope :api, format: false, defaults: { format: :json } do
     get  'meta',             to: 'api#meta'
     get  'stats',            to: 'api#stats'
     get  'queues',           to: 'api#queues'
@@ -143,9 +145,9 @@ Wurk::Engine.routes.draw do
   # an upload already made (Sidekiq uploads on the GET; #101 W5). `:key` is
   # "<token>-<jid>". The `/data` route is declared first so it wins over the
   # bare `:key` match. Spec: docs/target/sidekiq-free.md §25.4.
-  get  'profiles/:key/data', to: 'profiles#data',   as: :profile_data, constraints: { key: %r{[^/]+} }
-  get  'profiles/:key',      to: 'profiles#show',   as: :profile,      constraints: { key: %r{[^/]+} }
-  post 'profiles/:key',      to: 'profiles#upload', as: :profile_upload, constraints: { key: %r{[^/]+} }
+  get  'profiles/:key/data', to: 'profiles#data', as: :profile_data, format: false, constraints: { key: %r{[^/]+} }
+  get  'profiles/:key', to: 'profiles#show', as: :profile, constraints: { key: %r{[^/]+} }
+  post 'profiles/:key', to: 'profiles#upload', as: :profile_upload, constraints: { key: %r{[^/]+} }
 
   # Third-party Web extensions (#187): server-rendered route + assets. The SPA's
   # Extension page fetches `ext/:name/<subpath>` and embeds the returned HTML;
@@ -153,7 +155,7 @@ Wurk::Engine.routes.draw do
   # An /ext URL with no matching registered extension falls through to the SPA
   # shell inside the controller (it's the SPA's own /ext/:tab client route).
   match 'ext/:name(/*subpath)', to: 'extensions#show', via: %i[get post put patch delete], as: :extension,
-                                format: false, defaults: { subpath: '' }, constraints: { name: %r{[^/]+} }
+                                format: false, constraints: { name: %r{[^/]+} }
   get 'ext-assets/:name/*file', to: 'extensions#asset', as: :extension_asset,
                                 format: false, constraints: { name: %r{[^/]+} }
 

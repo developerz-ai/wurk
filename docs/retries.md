@@ -70,11 +70,12 @@ one-line gem swap.
 
 8. **The scheduler promotes it.** One `Scheduled::Poller` thread per process
    wakes on a randomized interval and drains both the `retry` and `schedule`
-   ZSETs via an atomic Lua pop-by-score, pushing each due job back onto
-   `queue:<name>`. The poll cadence scales with the number of live processes
+   ZSETs: it claims the due jobs for 60 seconds, pushes each one back onto
+   `queue:<name>`, and only then removes it from its set, so a crash in between
+   delays a job and never loses it. The poll cadence scales with the number of live processes
    (`process_count * config[:average_scheduled_poll_interval]`, default `5`),
    so total scheduler traffic against Redis stays roughly constant as you add
-   processes. The first sweep of a freshly booted process waits 10 seconds so a
+   processes. The first sweep of a freshly booted process waits 10 to 15 seconds so a
    fleet-wide deploy doesn't dogpile Redis.
 
 9. **A worker picks it up again**, and the loop repeats from step 1 — with
@@ -95,8 +96,9 @@ Redis structures involved, all unnamespaced and identical to Sidekiq:
 | `stat:failed`, `stat:failed:YYYY-MM-DD` | STRING | Failure counters |
 
 > **A `SIGKILL`ed process is not a failure.** The in-flight payload never
-> leaves the per-process private list, so it is reclaimed by the reaper on the
-> next boot and re-run — no `retry_count` bump, no dead-set entry.
+> leaves the per-process private list, so the reaper puts it back once the dead
+> process's heartbeat is gone ([when](reliability.md#the-reaper)) and it runs again:
+> no `retry_count` bump, no dead-set entry.
 
 ---
 
@@ -197,7 +199,7 @@ end
   *left* of each, not between the configured numbers. A bound whose remaining
   budget is shorter than the remaining drain fires first and the job retries
   normally; otherwise graceful shutdown unwinds the job with `Wurk::Shutdown`
-  instead and the payload is reclaimed from the private list on the next boot.
+  instead and the payload goes back to its queue.
   So a 30s `timeout:` can still beat a 10s drain: an attempt already 25s in has
   5s of budget left when the `TERM` lands.
 - A worker can declare `timeout:`, `deadline:`, both, or neither — they answer
@@ -280,8 +282,9 @@ If the block itself raises, the exception is routed to your error handlers with
 context `"Failure scheduling retry via \`sidekiq_retry_in\`"` and the default
 formula is used. A broken backoff block can't strand a job.
 
-For ActiveJob and other wrapper classes, the block is looked up on the wrapped
-class (`jobhash["wrapped"]`) first and falls back to the wrapper's own block.
+For ActiveJob and other wrapper classes, the block is the wrapped class's
+(`jobhash["wrapped"]`) or none, never the wrapper's: every wrapped class shares
+the wrapper, so its block would apply to all of them.
 
 ---
 
@@ -457,10 +460,24 @@ end
 
 Each mutation removes the entry from Redis first and only re-pushes if the
 removal actually succeeded, so two operators clicking "Retry" at the same
-moment can't produce two copies of the job.
+moment can't produce two copies of the job. If the connection drops before Redis
+answers the removal, the job counts as removed and is pushed: a second copy is
+possible then, a lost job is not.
 
-`retry_all` and `kill_all` loop until the set is empty and are **not**
-transactional — an error mid-iteration leaves the set partially processed.
+A push that fails or is interrupted puts the entry back at its old score, and so does
+a removal that Redis never answers. That is best effort. When Redis refuses that write
+too, or is still away, the last copy of the job is one ERROR line in the log, with the
+job's JSON (its arguments as [`redact_args`](configuration.md) leaves them):
+
+```text
+ERROR: retry entry lost unless the set still has it, ZADD refused (RedisClient::CannotConnectError): {"class":"ChargeJob",…}
+```
+
+After an error from a retry or a kill, look for that line before you count on the entry
+still being in its set.
+
+`retry_all` and `kill_all` go through the set a page at a time and are **not**
+transactional: a lost connection raises and leaves the rest of the set in place.
 
 ---
 

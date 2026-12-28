@@ -111,6 +111,26 @@ class MetricsAccumulatorTest < Wurk::Test::UnitCase
     assert_equal(((MINUTE + 10)..(MINUTE + cap + 9)).to_a, @acc.drain[nil].keys.sort)
   end
 
+  # `perform_inline` records in a web process or a console, which has no flusher.
+  def test_a_process_that_never_flushes_retains_the_same_cap
+    cap = Wurk::Metrics::Accumulator::MAX_RETAINED_MINUTES
+    (cap + 10).times { |i| add(minute: MINUTE + i) }
+
+    assert_equal(((MINUTE + 10)..(MINUTE + cap + 9)).to_a, @acc.drain[nil].keys.sort)
+  end
+
+  def test_a_forked_child_starts_from_zero
+    add(ms: 10)
+    pid = fork do
+      add(ms: 25)
+      exit!([@acc.lifetime['FooJob'].first(2), @acc.drain[nil][MINUTE]['FooJob'].first(3)] == [[1, 25], [1, 0, 25]])
+    end
+    _, status = Process.wait2(pid)
+
+    assert_predicate status, :success?, 'the child reported what its parent had counted'
+    assert_equal [1, 10], @acc.lifetime['FooJob'].first(2)
+  end
+
   def test_lifetime_keeps_successes_per_class_and_survives_drain
     2.times { add(ms: 10) }
     add(ms: 25)

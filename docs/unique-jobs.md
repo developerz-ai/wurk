@@ -115,6 +115,7 @@ and leaves that job's lock alone.
 | The push is refused (bad arguments, an error from Redis) | the lock that push took is released | same |
 | The connection drops during the push | lock retained: the job may have been written | same |
 | Manual kill from the dashboard or `RetrySet#kill` | **lock retained** until TTL expiry | already released |
+| Skipped: past its `expires_in` or `deadline`, or cancelled with its batch (`invalidate_all`) | lock released: the job is over and never runs again | same |
 | Process crash (SIGKILL, OOM) | lock retained until TTL expiry | depends on whether `perform` had started |
 
 Every release is an atomic compare-and-delete in Lua: the key is deleted only
@@ -195,6 +196,12 @@ is deliberately held across the whole retry chain — that is the point of the
 mode — so the retry window must fit inside `unique_for` or a duplicate becomes
 enqueueable mid-retry. When that has happened (or with `:start`, where the lock
 was gone before the first run), the retry and the duplicate both run.
+
+With `retry_queue:` a failed job goes back to another queue than the one its lock is
+keyed by. The lock stays where it was taken and is released there. The retried payload
+no longer says which queue that was, so Wurk takes the class's own (an ActiveJob
+carries its queue in its arguments): a job pushed elsewhere with `set(queue:)` that
+fails and is retried on a `retry_queue:` keeps its lock until the TTL.
 
 **Batches.** Batch jobs go through the same client middleware, and the batch
 counters are incremented by the push that the middleware halts. A deduped job
@@ -479,15 +486,15 @@ logs once that it did. Nothing is ever locked twice.
 | `config.add_lock`, `config.add_strategy` | ✅ |
 | `lock_args_method:` a Proc or a Symbol; a `lock_args` / `unique_args` class method; the same in `default_job_options` | ✅ the method sees the args after a JSON round trip. A String is ignored, as by the gem |
 | `lock_ttl:` (Integer, String, Proc, Symbol, Duration), `config.lock_ttl` | ✅ plus the wait until `at` for a scheduled job |
-| `lock_timeout:`, `config.lock_timeout` | ✅ how long a runtime lock waits for the holder; `nil` waits 1 s, as the gem does, and a wait is capped at 5 s |
+| `lock_timeout:`, `config.lock_timeout` | ✅ how long a job already in line for a free runtime lock waits for its turn; `nil` waits 1 s, as the gem does, and a wait is capped at 5 s. A job that meets a lock another job holds does not wait: it goes to its `on_conflict` at once |
 | `lock_prefix:`, `lock_limit:`, `lock_info:` | ✅ |
-| `on_conflict:` `:log`, `:reject` (to the dead set, death handlers not called), `:reschedule` (`schedule_in:`, default 5 s), `:raise` (`SidekiqUniqueJobs::Conflict`), `:replace`, and `{ client:, server: }` | ✅ |
+| `on_conflict:` `:log`, `:reject` (to the dead set, death handlers not called), `:reschedule` (`schedule_in:`, default 5 s), `:raise` (`SidekiqUniqueJobs::Conflict`), `:replace`, and `{ client:, server: }` | ✅ and a conflict says [who holds the lock](#who-holds-the-lock-wurk-only) |
 | `unique_across_queues:`, `unique_across_workers:`, the `apartment` field | ✅ |
 | `config.enabled`, `logger`, `logger_enabled`, `max_history`, `digest_algorithm`, `on_conflict` | ✅ |
 | `config.reaper` (`:ruby`, `:lua`, `:none`), `reaper_count`, `reaper_interval`, `reaper_timeout` | ✅ see below |
 | `SidekiqUniqueJobs::Server.configure`, its death handler, `after_unlock`, `SidekiqUniqueJobs.reflect { … }` | ✅ |
 | `Digests` / `ExpiringDigests` (`entries`, `page`, `count`, `delete_by_digest`, `delete_by_pattern`), `Locksmith`, `LockDigest`, `Lock`, `Unlockable`, `Changelog`, `Lock::Validator::DEPRECATED_KEYS`, `validate_worker` | ✅ |
-| A job deleted through the API (`Queue#clear`, `ScheduledSet#delete`, the dashboard) releases its lock | ✅ |
+| A job deleted through the API (`Queue#clear`, `Queue#delete_job`, `ScheduledSet#delete`, the dashboard) releases its lock | ✅ its own only, see below. `Queue#delete_by_class` returns a count, not the jobs: their locks wait for the TTL or the reaper |
 | `Script::LuaError` | ✅ raised for a failed script, matched as the gem matches it |
 | `debug_lua`, `locksmith_executor`, `reaper_resurrector_*`, `raise_on_config_error` | accepted, no effect: no Lua debug log, no executor (a wait blocks on its own connection), the reaper campaigns every interval anyway |
 | `require "sidekiq_unique_jobs/web"` | ✅ the gem's Locks, Expiring Locks and Changelogs tabs on Wurk's dashboard, with their filter, paging, per-lock page and deletes (deletes are POSTs, see below) |
@@ -501,7 +508,8 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
   then, and is dropped otherwise.
 - `on_conflict: :reject` is reported by the gem's validator as wrong for the client
   side, and still sends the duplicate to the dead set there.
-- A job whose lock went to another jid while it waited does not run.
+- A job whose lock went to another jid while it waited does not run. The gem says so
+  only through a reflection; Wurk also logs a WARN with its class, queue and jid.
 
 ### Differences that change nothing in Redis
 
@@ -509,12 +517,30 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
   `uniquejobs:digests` without declaring it, which Dragonfly and a strict Redis
   refuse with `Script::LuaError`; the native scripts (`lib/wurk/lua/unique_jobs_*.lua`)
   declare every key. The gem's version-upgrade scripts are not carried at all.
-- **The reaper is bounded.** It reads every queue, private list, schedule, retry set
+- **The reaper is bounded.** It reads every queue, private list, waiting flow job, schedule, retry set
   and running job once per run, twice to catch a job moving between two reads,
   instead of once per digest. It counts a dead worker's private list as live (the
   gem cannot see those). At most `reaper_count` digests per run, stopping at
   `reaper_timeout`; skipped when the queues hold more than 1,000 jobs, as the gem
   skips it (and above a schedule and retry bound, below). One process runs it, the one holding `uniquejobs:reaper`, gem or native.
+  Orphaned locks are also left alone while any running job was created in the last
+  `reaper_timeout` plus 10 seconds, as in the gem, so on a fleet that is never idle the
+  reaper frees few of them. Set a `lock_ttl`. A lock taken again while the reaper was
+  still reading is not deleted, nor is the runtime lock of a job that started meanwhile.
+- **A job that dies or is deleted gives back its own lock**, the push lock and the
+  runtime lock, and no other job's. The gem deletes every key of the digest, whoever
+  holds it: the lock of the job queued behind an `until_executing` one that then died,
+  all the slots of a `lock_limit`, or, when the dead set is cleared, the locks that the
+  duplicates `on_conflict: :reject` buried there had been refused.
+- **A wake signal is not a holder.** An unlock leaves a `1` in `:QUEUED` for five
+  seconds. The gem counts it as another job, so an `until_and_while_executing` job
+  that came to run without its push lock in that time was dropped with nobody there.
+- **A lost hand-off is taken up again.** A run cut off between its `BLMOVE` and the lock
+  script, or whose `BLMOVE` reply was lost, gets the lock on the next try. In the gem
+  that jid is refused from then on, although nobody holds the lock.
+- **A failed job on its `retry_queue:` keeps the digest it was pushed with.** The queue is
+  part of the digest: computed again it names another lock, and the first is never
+  released.
 - **A runtime lock's wait blocks its own connection**, not a thread pool's.
 - **A `:PRIMED` list always expires.** It holds the entry a waiting lock moved
   out of `:QUEUED`, for the lock script to take out in the same call. Wurk gives
@@ -536,6 +562,10 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
 - **The reaper also skips a run when the schedule and retry sets hold more than
   100,000 jobs between them.** It reads both whole, twice, to know a lock is free;
   above that it leaves every lock to its TTL rather than block on the read.
+- **A run that cannot read every open [flow](flows.md) deletes no orphan.** That read has
+  `reaper_timeout` seconds of its own, and a flow it did not reach could hold the job of any
+  lock. The next run starts over, so with a flow backlog that never fits, orphans wait for
+  their TTL, or for a higher `reaper_timeout`.
 
 `on_conflict: :replace` looks for the job to replace in its queue, then the schedule,
 then the retry set. While the three hold at most 2,000 entries together, one script does
@@ -549,6 +579,26 @@ stays and the new push is dropped, as when the older job is already running.
 When several pushes replace the same job at once, one of them survives: a push that loses
 the lock it has just freed is dropped and leaves the winner alone. In the gem it deletes
 the winner as well, and none is left.
+
+### Who holds the lock (Wurk only)
+
+A refusal carries the jid that has the lock, read by the script that refused, so it
+cannot be out of date by the time you ask:
+
+- `on_conflict: :log` writes the gem's line and then the job and the holder, never the
+  arguments: `Skipping job with id (JID) because lock_digest: (DIGEST) already exists
+  (class=ChargeJob queue=payments held_by=JID)`.
+- `on_conflict: :raise` raises a `Conflict` whose `#holder` is that jid. It is in the
+  message too.
+- A strategy of your own (`config.add_strategy`, a subclass of
+  `SidekiqUniqueJobs::OnConflict::Strategy`) reads `holder` in its `call`.
+
+With a `lock_limit` above 1 there are several holders and it is one of them, as a rule
+the last to take a slot. It is `nil` when a wait ran out without meeting anyone.
+
+`on_conflict: :reschedule` that cannot push the job again, because client middleware
+halts the push or the class is not loaded in the process, logs a WARN with the same
+details: that job is gone, with no retry and no death handler.
 
 ### Renewing a long run's lock: `refresh_lock!` (Wurk only)
 
@@ -633,6 +683,8 @@ did: the job is requeued and walks back into it. The gem releases it, and the lo
 goes to whoever is waiting; the interrupted job then comes back to a conflict, which
 drops it, buries it or pushes it again as another job. Other jobs of the
 digest meet the lock as held until the re-run ends, or its TTL or the reaper frees it.
+The same goes for an [iterable job](iterable-jobs.md) that stops to go on later, at a
+deploy or when `max_iteration_runtime` is up.
 
 For the same reason an `until_and_while_executing` job that still holds its runtime
 lock runs when it comes back, although its push lock may be a successor's by now. The

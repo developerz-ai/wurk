@@ -191,12 +191,14 @@ class ApiReadOnlyTest < Wurk::Test::UnitCase
     end
   end
 
-  def test_the_environment_variable_is_exact
-    %w[0 true yes on].each do |value|
-      with_env('WURK_API_READ_ONLY', value) do
-        assert_equal 200, call('POST', "/v1/queues/#{@queue}/pause")[0], value
+  # The words the dashboard's switch reads, so one value cannot freeze one and not the other.
+  def test_the_environment_variable_reads_words
+    { '0' => 200, 'false' => 200, 'off' => 200, '' => 200, 'true' => 403, 'yes' => 403, 'on' => 403 }
+      .each do |value, expected|
+        with_env('WURK_API_READ_ONLY', value) do
+          assert_equal expected, call('POST', "/v1/queues/#{@queue}/pause")[0], value.inspect
+        end
       end
-    end
   end
 
   # --- the setting itself -------------------------------------------------

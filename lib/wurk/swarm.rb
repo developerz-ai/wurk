@@ -56,7 +56,9 @@ module Wurk
     # through the capsule main pool reopened, at capsule size (>= 10), the very
     # sockets step 3 had just closed; the next respawn/restart fork then
     # inherited them. Dedicated and torn down before every fork, so no child
-    # ever sees a parent socket.
+    # ever sees a parent socket. What it asks can wait for the next tick, so it
+    # takes no backoff: against a stalled Redis that held the supervise loop, and with it a
+    # TERM, for 18 seconds a probe.
     SUPERVISOR_POOL_SIZE = 1
     SUPERVISOR_POOL_NAME = 'swarm-supervisor'
 
@@ -96,6 +98,12 @@ module Wurk
     # re-relaying TSTP on this cadence for the rest of its life — quiet is
     # one-way and idempotent in the child, so repeats cost one syscall each.
     REQUIET_INTERVAL = RETERM_INTERVAL
+
+    # How long after a failed reclaim the next ones are left to the periodic sweep.
+    # With Redis stalled an attempt takes seconds, on the thread that reaps, respawns
+    # and signals, and a fleet that stops or crashes together would pay that once per
+    # child.
+    RECLAIM_PAUSE = 10
 
     # USR2 is relayed (log reopen) — without a trap, a logrotate config that
     # signals the master pid would hit USR2's default disposition and kill the
@@ -160,6 +168,7 @@ module Wurk
       @liveness = build_liveness(heartbeat_timeout)
       @memory_watch = build_memory_watch(memory_limit)
       @orphan_reaper = Fetcher::Reaper.new(config)
+      @reclaim_paused_until = nil
       init_fork_unsafe_handles
     end
 
@@ -623,9 +632,12 @@ module Wurk
     # A child that exited for want of Redis never fetched, and is skipped. A
     # failure here leaves the lists to the periodic sweep, as before.
     def reclaim_child_lists(pid, slot)
-      moved = @orphan_reaper.reclaim_exited(pid, child_queue_names(slot))
+      return if @reclaim_paused_until && monotonic < @reclaim_paused_until
+
+      moved = @orphan_reaper.reclaim_exited(pid, child_queue_names(slot), pool: supervisor_pool)
       logger.info { "swarm: returned #{moved} job(s) held by child #{pid} to their queues" } if moved.positive?
     rescue StandardError => e
+      @reclaim_paused_until = monotonic + RECLAIM_PAUSE
       handle_exception(e, { context: 'swarm-reclaim' })
     ensure
       @restart_counters&.record_reclaims
@@ -835,7 +847,7 @@ module Wurk
     end
 
     def supervisor_pool
-      @supervisor_pool ||= @config.new_redis_pool(SUPERVISOR_POOL_SIZE, SUPERVISOR_POOL_NAME)
+      @supervisor_pool ||= @config.new_redis_pool(SUPERVISOR_POOL_SIZE, SUPERVISOR_POOL_NAME, conn_attempts: 1)
     end
 
     # ConnectionPool#shutdown is terminal, so the reference has to go with the

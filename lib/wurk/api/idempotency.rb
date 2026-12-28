@@ -123,6 +123,13 @@ module Wurk
         Thread.current[::Wurk::Client::WRITE_STATE_KEY] = nil
       end
 
+      # For a write that does not go through Client, which marks its own: from here
+      # on, a lost reply leaves the outcome unknown.
+      def write
+        Thread.current[::Wurk::Client::WRITE_STATE_KEY] &&= :attempted
+        yield
+      end
+
       def outcome_unknown?(error)
         case Thread.current[::Wurk::Client::WRITE_STATE_KEY]
         when :applied then true

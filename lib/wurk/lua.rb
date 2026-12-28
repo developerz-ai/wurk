@@ -262,23 +262,27 @@ module Wurk
     # `nf` absent: the caller derived the slot from `lf`, so refuse once `lf`
     # has reached it — that is the exhausted-schedule case, where the winner
     # cleared `nf` and a loser would otherwise re-fire the very same slot.
-    # KEYS = [loops:<lid>]
-    # ARGV = [expected `nf` (or the derived slot), new `lf`, new `nf` ('' → HDEL)]
+    # The receipt is this one attempt's: found, the same attempt won before and is
+    # asking again (Cron::Claim).
+    # KEYS = [loops:<lid>, receipt]
+    # ARGV = [receipt ttl, expected `nf` (or the derived slot), new `lf`, new `nf` ('' → HDEL)]
     # Returns 1 when this caller claimed the slot, 0 otherwise.
     CRON_CLAIM_FIRE = <<~LUA
+      if redis.call("exists", KEYS[2]) == 1 then return 1 end
       local key = KEYS[1]
       local cur = redis.call("hget", key, "nf")
       if cur and cur ~= "" then
-        if cur ~= ARGV[1] then return 0 end
+        if cur ~= ARGV[2] then return 0 end
       else
         local lf = tonumber(redis.call("hget", key, "lf") or "")
-        if lf and lf >= tonumber(ARGV[1]) then return 0 end
+        if lf and lf >= tonumber(ARGV[2]) then return 0 end
       end
-      redis.call("hset", key, "lf", ARGV[2])
-      if ARGV[3] == "" then
+      redis.call("set", KEYS[2], "1", "ex", ARGV[1])
+      redis.call("hset", key, "lf", ARGV[3])
+      if ARGV[4] == "" then
         redis.call("hdel", key, "nf")
       else
-        redis.call("hset", key, "nf", ARGV[3])
+        redis.call("hset", key, "nf", ARGV[4])
       end
       return 1
     LUA

@@ -122,6 +122,15 @@ class ApiAppTest < Wurk::Test::UnitCase
     assert_equal 'POST', headers['allow']
   end
 
+  # Puma passes a raw byte in the request line through; no answer that quotes the
+  # path back may raise over it.
+  def test_a_path_that_is_not_text_is_answered
+    path = "/v1/caf\xE9".b
+
+    assert_equal 404, get(path)[0]
+    assert_equal 401, call(env_for('GET', path).except('HTTP_AUTHORIZATION'))[0]
+  end
+
   def test_router_captures_reach_the_handler_decoded
     _status, _headers, body = RoutesApp.new(config: config).call(env_for('GET', '/v1/echo/two%20words'))
 

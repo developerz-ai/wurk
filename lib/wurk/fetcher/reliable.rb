@@ -178,7 +178,9 @@ module Wurk
           config.redis(idempotent: true) do |conn|
             conn.pipelined { |pipe| pending.each_value { |uows| uows.each { |uow| uow.write_ack(pipe) } } }
           end
-        rescue StandardError
+        # Shutdown is Manager#hard_shutdown cutting a stalled flush short; its own
+        # flush, at the end, is what sends these.
+        rescue StandardError, Wurk::Shutdown
           restore_pending_acks(pending)
           raise
         end
@@ -472,7 +474,7 @@ module Wurk
           end
         end
         job ? unit_of_work(public_q, priv, name, job) : nil
-      rescue StandardError
+      rescue StandardError, Wurk::Shutdown
         # The ACK left its slot but never reached Redis. Hand it back so a
         # later flush still retires the job — otherwise a finished job sits in
         # the private list until the next boot's reaper runs it again.

@@ -28,7 +28,7 @@ The Rails console and the test environment skip the auto-fork automatically.
 | `TSTP` | Quiet: stop fetching, finish in-flight. **One-way — there is no resume.** `TERM` to finish |
 | `USR1` | Rolling restart of the swarm's children, one slot at a time |
 | `USR2` | Child reopens log files (logrotate) |
-| `KILL` | Safe — private-list entries stay in Redis and are reclaimed on next boot |
+| `KILL` | Safe — private-list entries stay in Redis and go back to their queues: about 1s after a swarm child dies, 90s and more after a whole pod or host does ([[Reliability]]) |
 
 ## `USR1` recycles memory, it does not deploy code
 

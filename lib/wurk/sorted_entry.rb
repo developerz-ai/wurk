@@ -94,19 +94,24 @@ module Wurk
     def error? = !item['error_class'].nil?
 
     # Puts the original bytes back at the original score, after this entry was
-    # removed and its push failed. Internal: #remove_job and JobSet's batched
-    # retry_all, which removes a page before pushing it.
+    # removed and its push failed, or after a removal that Redis never answered.
+    # Internal: #remove_job, JobSet's removals, and its batched retry_all, which
+    # removes a page before pushing it.
+    #
+    # NX, because after such a removal the entry can still be there, at a score the
+    # scheduler has since leased it with.
     #
     # Past maxmemory the push is refused, and so is a plain ZADD putting the
     # entry back. Dragonfly refuses both forms: all that is left is the log.
     def restore_after_failed_push
       Wurk.redis do |conn|
-        conn.call('ZADD', @parent.name, @score, value)
+        conn.call('ZADD', @parent.name, 'NX', @score, value)
       rescue RedisClient::OutOfMemoryError => e
         Fetcher::OomDrain.zadd(conn, e, @parent.name, @score, value)
       end
     rescue StandardError => e
-      Wurk.logger.error("#{@parent.name} entry lost, ZADD refused (#{e.class}): #{loggable_payload}")
+      Wurk.logger.error("#{@parent.name} entry lost unless the set still has it, ZADD refused (#{e.class}): " \
+                        "#{loggable_payload}")
     end
 
     # For an entry already out of its set whose push client middleware halted (a
@@ -151,15 +156,16 @@ module Wurk
     #
     # Remove-then-push: a push that raises (client validation, a middleware,
     # Redis) would otherwise leave the job in neither place. The original
-    # bytes go back at the original score before the error propagates.
+    # bytes go back at the original score before the error propagates. An `ensure`,
+    # because a request timeout or a Ctrl-C passes by every `rescue StandardError`.
     def remove_job
       return nil unless @parent.remove_job(self)
 
       begin
         yield value
-      rescue StandardError
-        restore_after_failed_push
-        raise
+        handled = true
+      ensure
+        restore_after_failed_push unless handled
       end
       item
     end

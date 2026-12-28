@@ -160,8 +160,9 @@ module Wurk
         started = monotonic_ms
         success = false
         begin
-          yield
+          result = yield
           success = true
+          result
         rescue Wurk::Job::Interrupted, Wurk::Job::DeadlineExceeded
           # Same arm, same reasons as Metrics::History#call (#394): a cooperative
           # interruption passes through here before InterruptHandler turns it
@@ -208,6 +209,10 @@ module Wurk
         end
         base[:sample_rate] = job['dd_rate'].to_f if job.key?('dd_rate')
         base
+      rescue StandardError => e
+        # The host's proc, ahead of `perform`: raising out of it would fail the job.
+        self.class.send(:handle_error, e)
+        { tags: default_tags(klass, queue), sample_rate: DEFAULT_SAMPLE_RATE }
       end
 
       def default_tags(klass, queue)

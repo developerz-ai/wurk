@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render, screen } from '@solidjs/testing-library';
 import { AreaChart, LineChart, BarChart } from './index';
-import { smoothPath } from './util';
+import { pickXTicks, smoothPath } from './util';
 
 // jsdom has no layout engine and (in v29) no ResizeObserver, so the charts —
 // which only draw once their container reports a non-zero size — would render an
@@ -136,6 +136,27 @@ describe('the vertical axis', () => {
     const el = chart(4_500_000);
     const room = Number(el.querySelector('line')!.getAttribute('x1'));
     for (const label of texts(el).filter((text) => text?.endsWith('M'))) expect(room).toBeGreaterThan(label!.length * 6.6);
+  });
+});
+
+describe('pickXTicks', () => {
+  const CHAR_PX = 6.6;
+  const labels = (n: number, text: string) => Array.from({ length: n }, () => text);
+
+  // The last label ends at the plot's edge and the others sit centred on their
+  // point, so two of them need one and a half labels between their points.
+  it.each([
+    ['an hour of minutes', 60, '08:08', 64],
+    ['16 bars', 16, '08:08', 40],
+    ['a month of hours', 719, '12/28, 14:00', 56],
+  ])('never prints the last label over the one before it: %s', (_name, n, text, gap) => {
+    for (let plotW = 200; plotW <= 1600; plotW += 7) {
+      const ticks = pickXTicks(labels(n, text), plotW, gap);
+      const [before, last] = ticks.slice(-2);
+      expect(ticks[0]).toBe(0);
+      expect(last).toBe(n - 1);
+      expect(((last - before) * plotW) / (n - 1)).toBeGreaterThanOrEqual(text.length * CHAR_PX * 1.5);
+    }
   });
 });
 

@@ -20,6 +20,9 @@ export const DOT_STROKE = 'var(--bg)';
 // Time runs to the right in every locale. Under `rtl` a text-anchor of "end" is
 // the left edge, which put the labels inside the plot.
 export const LTR = { direction: 'ltr' } as const;
+// The text of a label still runs the way its own language does: laid out left to
+// right, an Arabic "21/12, 08:55" comes out as "2108:55 ,12/".
+const LABEL = { 'unicode-bidi': 'plaintext' } as const;
 
 export interface Datum {
   label: string;
@@ -142,7 +145,7 @@ export function yScale(maxVal: number, allowDecimals = true): { max: number; tic
 
 // preserveStartEnd + minTickGap: keep both endpoints and thin the interior to
 // whatever fits without overlapping, estimating label width from char count at
-// 11px monospace.
+// 11px monospace. The last interior tick goes when the end is too close to it.
 export function pickXTicks(labels: string[], plotW: number, minGap: number): number[] {
   const n = labels.length;
   if (n <= 1) return n === 1 ? [0] : [];
@@ -153,7 +156,9 @@ export function pickXTicks(labels: string[], plotW: number, minGap: number): num
   const step = Math.ceil((n - 1) / (maxTicks - 1));
   const idx: number[] = [];
   for (let i = 0; i < n; i += step) idx.push(i);
-  if (idx[idx.length - 1] !== n - 1) idx.push(n - 1);
+  const last = idx[idx.length - 1];
+  if (last !== 0 && ((n - 1 - last) * plotW) / (n - 1) < slot) idx.pop();
+  idx.push(n - 1);
   return idx;
 }
 
@@ -206,13 +211,14 @@ export function Frame(props: {
         )}
       </For>
       <Show when={props.unit}>
-        <text x={0} y={11} text-anchor="start" fill={AXIS_TICK} font-size="11" font-family={MONO}>
+        <text style={LABEL} x={0} y={11} text-anchor="start" fill={AXIS_TICK} font-size="11" font-family={MONO}>
           {props.unit}
         </text>
       </Show>
       <For each={props.yTicks}>
         {(v) => (
           <text
+            style={LABEL}
             x={props.geo.left - 6}
             y={props.yAt(v)}
             text-anchor="end"
@@ -228,6 +234,7 @@ export function Frame(props: {
       <For each={props.xTicks}>
         {(i) => (
           <text
+            style={LABEL}
             x={props.xAt(i)}
             y={props.geo.height - props.geo.bottom + 14}
             text-anchor={i === 0 ? 'start' : i === last() ? 'end' : 'middle'}

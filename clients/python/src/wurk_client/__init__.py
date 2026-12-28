@@ -49,7 +49,9 @@ class WurkAPIError(WurkError):
 
     `type` is the stable slug documented in docs/api-http.md's error table
     (e.g. ``"job_not_found"``, ``"read_only"``) — the field a caller should
-    branch on, never `detail`, which is prose for a human.
+    branch on, never `detail`, which is prose for a human. It is ``"unknown"``
+    for an answer that is not Wurk's: a proxy's error page, a redirect, or a
+    wrong base URL.
     """
 
     def __init__(self, status: int, problem: Mapping[str, Any]):
@@ -73,6 +75,18 @@ class RateLimitedError(WurkAPIError):
 class _Response:
     status: int
     body: Any
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Followed, a 301 or 302 would turn a POST into a GET, losing the job, and
+    hand the bearer token to whatever host it names.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
 
 
 class Client:
@@ -118,8 +132,7 @@ class Client:
         arguments; see docs/api-http.md's job-key table for the full set.
         """
         payload = {"class": job_class, "args": list(args), "queue": queue, **job_options}
-        response = self._call("POST", "/jobs", body=payload, idempotency_key=idempotency_key)
-        return response.get("jid")
+        return self._call("POST", "/jobs", body=payload, idempotency_key=idempotency_key, field="jid")["jid"]
 
     def bulk(
         self,
@@ -140,8 +153,7 @@ class Client:
             "queue": queue,
             **envelope_options,
         }
-        response = self._call("POST", "/jobs/bulk", body=payload, idempotency_key=idempotency_key)
-        return response.get("jids", [])
+        return self._call("POST", "/jobs/bulk", body=payload, idempotency_key=idempotency_key, field="jids")["jids"]
 
     def cancel(self, jid: str, *, score: float | None = None) -> dict:
         """`DELETE /jobs/:jid`. Removes a not-yet-run job from `schedule` or
@@ -168,7 +180,7 @@ class Client:
 
     def queues(self) -> list[dict]:
         """`GET /queues` — every queue's name, size, latency, paused state."""
-        return self._call("GET", "/queues").get("queues", [])
+        return self._call("GET", "/queues", field="queues")["queues"]
 
     def queue(self, name: str, *, page: int = 0, count: int = 25) -> dict:
         """`GET /queues/:name` — gauges plus a page of the jobs waiting in it."""
@@ -227,13 +239,18 @@ class Client:
         body: Any = None,
         query: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
+        field: str | None = None,
     ) -> Any:
         response = self._request(method, f"{_VERSION_PREFIX}{path}", body=body, query=query,
                                   idempotency_key=idempotency_key)
-        if response.status >= 400:
+        # Below 400 as well: a redirect, or the 200 of a sign-in page, did nothing.
+        if response.status >= 300 or not isinstance(response.body, dict):
             problem = response.body if isinstance(response.body, dict) else {"detail": str(response.body)}
             error_cls = RateLimitedError if response.status == 429 else WurkAPIError
             raise error_cls(response.status, problem)
+        # JSON from a proxy or another app: read as Wurk's, it would say "dropped" or "empty".
+        if field is not None and field not in response.body:
+            raise WurkAPIError(response.status, {"detail": f"no {field!r} in the answer"})
         return response.body
 
     def _request(
@@ -265,10 +282,12 @@ class Client:
 
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as raw:
+            with _opener.open(request, timeout=self._timeout) as raw:
                 return _Response(status=raw.status, body=_parse(raw.read()))
         except urllib.error.HTTPError as error:
             with error:
+                if error.code < 400:
+                    return _Response(error.code, f"redirected to {error.headers.get('Location')}")
                 return _Response(status=error.code, body=_parse(error.read()))
 
 
@@ -285,9 +304,7 @@ def _path_segment(value: str) -> str:
 
 
 def _parse(raw_bytes: bytes) -> Any:
-    if not raw_bytes:
-        return {}
     try:
         return json.loads(raw_bytes)
-    except json.JSONDecodeError:
+    except ValueError:  # not JSON, or not in an encoding JSON allows
         return raw_bytes.decode("utf-8", errors="replace")

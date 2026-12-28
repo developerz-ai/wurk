@@ -2,6 +2,8 @@
 
 **A 100% drop-in replacement for Sidekiq + Sidekiq Pro + Sidekiq Enterprise. Free forever — Pro and Enterprise parity in one gem, no license check.**
 
+**Wurk is production ready** and runs the background jobs of production apps today. The [crash test](https://github.com/developerz-ai/wurk/blob/main/docs/crash-test.md) shows what happens when workers are killed mid-job, and [[Reliability]] what is and is not guaranteed.
+
 Same Redis keys, same job JSON, same Ruby DSL. Swap one line in your `Gemfile` and your existing jobs, batches, limiters, cron entries, and live Redis data keep working untouched.
 
 ```ruby
@@ -35,13 +37,13 @@ Try it before installing anything: **[wurk.demo.developerz.ai](https://wurk.demo
 | [[The Dashboard]] | Mount it, secure it (Devise/Warden/Sorcery), read-only mode |
 | [[Retries and the Dead Set]] | Backoff, exhaustion, the morgue, poison pills |
 | [[Reliability]] | At-least-once: reliable fetch, the reaper, and where a job can still be lost |
-| [[Unique Jobs]] | Enqueue-time dedup, and the silence when it isn't on |
+| [[Unique Jobs]] | Enqueue-time dedup, and how quietly it fails when it isn't on |
 | [[Periodic, Limiters and Batches]] | Cron, the five rate limiters, batches with callbacks |
 | [[Wurk Extras]] | Flows, job status, tracing, HTTP API — **Wurk-only** |
 | [[Encryption]] | Transparent AES-256-GCM argument encryption with key rotation |
 | [[Kubernetes Probes]] | Liveness and readiness endpoints for orchestrators |
 
-These are **orientation** pages: what a thing is, the smallest working example, the gotchas. The full reference — 30 documents covering every option, adapter, and API — lives in [docs/](https://github.com/developerz-ai/wurk/tree/main/docs) on `main`, and each page links its own.
+These are **orientation** pages: what a thing is, the smallest working example, the gotchas. The full reference, with every option, adapter and API, lives in [docs/](https://github.com/developerz-ai/wurk/tree/main/docs) on `main`, and each page links its own.
 
 ## Feature matrix
 

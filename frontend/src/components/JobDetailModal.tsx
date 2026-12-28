@@ -164,7 +164,7 @@ export default function JobDetailModal(props: JobDetailModalProps) {
 
             <Show when={backtrace() && backtrace()!.length > 0}>
               <Field label={t('job.backtrace')}>
-                <pre class="job-backtrace">{backtrace()!.join('\n')}</pre>
+                <pre class="job-backtrace" tabindex="0">{backtrace()!.join('\n')}</pre>
               </Field>
             </Show>
             {/* Sized like the backtrace block it stands in for (.job-backtrace's

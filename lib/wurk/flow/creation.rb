@@ -23,12 +23,11 @@ module Wurk
     # bound its pipeline and may flush early, whereas a flow has no legal
     # partial flush, and nil is how that is spelled.
     #
-    # Payloads are built the way {Wurk::Client#push} builds one and for the
-    # same reasons: {Wurk::JobUtil} normalizes and verifies, then the client
-    # middleware chain runs. Every node's job goes through it — including the
-    # ones this write only records — because a chain that ran for some nodes
-    # and not others would produce a graph whose payloads disagree about what a
-    # job of this app looks like.
+    # Payloads are built by {Wurk::Client#prepare_push}, the half of a push that
+    # normalizes, runs the client middleware chain and verifies. Every node's
+    # job goes through it — including the ones this write only records — because
+    # a chain that ran for some nodes and not others would produce a graph whose
+    # payloads disagree about what a job of this app looks like.
     class Creation
       include Wurk::JobUtil
 
@@ -51,32 +50,48 @@ module Wurk
       # flow says what it is waiting for rather than showing a bare marker.
       PIPE_SENTINEL_PREFIX = 'wurk.flow.pipe:'
 
+      # The options that bound a job from its enqueue on, and the absolute time
+      # each is stamped as.
+      WINDOWS = { 'expires_in' => 'expiry', 'deadline' => 'deadline_at' }.freeze
+
       def initialize(flow, config: nil)
         @flow   = flow
         @config = config || Wurk.configuration
+        @client = Wurk::Client.new(config: @config)
       end
 
       # @return [Array<Hash>] every node's payload, in node-index order. The
       #   graph is in Redis by the time this returns.
       # @raise [Flow::InvalidGraph] a node's job cannot be enqueued as declared.
       def call
-        payloads = build_payloads
-        write(payloads)
+        buffer = Wurk::Batch::Buffer.new([], nil)
+        payloads = build_payloads(buffer)
+        argv = script_argv(payloads)
+        built = true
+        write(payloads, argv)
         emit_enqueued(payloads)
         payloads
+      ensure
+        release_claims(buffer.payloads) unless built
       end
 
       private
 
-      def build_payloads
+      def build_payloads(buffer)
         check_retention!
-        buffer = Wurk::Batch::Buffer.new([], nil)
         without_enclosing_batch do
           @flow.nodes.each { |node| buffer.add([payload_for(node)]) }
         end
-        payloads = by_node_index(buffer.drain)
+        payloads = by_node_index(buffer.payloads)
         check_pipes!(payloads)
         payloads
+      end
+
+      # What the middleware of a refused graph's nodes claimed (a unique lock, a
+      # throttle slot) goes back: none of their jobs exists, and the next push of
+      # the same work would be dropped as their duplicate.
+      def release_claims(payloads)
+        payloads.each { |payload| Wurk::Client.abandon_rejected_enqueue(payload) }
       end
 
       # The one pipe refusal that needs a normalized payload to see, so it
@@ -143,12 +158,7 @@ module Wurk
         # is opt-in per job. The builder has already refused the one case where
         # this would overrule the caller rather than fill in for them.
         item['track'] = true if node.feeds_pipe?
-        normed = normalize_item(item)
-        built  = @config.client_middleware.invoke(normed['class'], normed, normed['queue'], @config.redis_pool) do
-          verify_json(normed)
-          normed
-        end
-        built || refuse_halted(node)
+        @client.prepare_push(item) || refuse_halted(node)
       end
 
       # A halted node is a graph that cannot run: its dependents wait on a job
@@ -170,12 +180,24 @@ module Wurk
       # lost reply finds the flow key already there and writes nothing, so the
       # pool may retry a connection error that a non-idempotent write would have
       # to give up on.
-      def write(payloads)
+      #
+      # Only an error reply can prove that nothing was written. After a lost
+      # connection the flow may be there, and its nodes keep what they claimed.
+      def write(payloads, argv)
         keys = [Keys.flow(@flow.fid), Keys::FLOWS_SET, 'batches', 'queues', Keys::SCHEDULE, *node_keys(payloads)]
-        argv = script_argv(payloads)
         Wurk.redis(idempotent: true) do |conn|
           Wurk::Lua::Loader.eval_cached(conn, :flow_create, keys: keys, argv: argv)
         end
+      rescue RedisClient::CommandError
+        release_claims(payloads) if nothing_written?
+        raise
+      end
+
+      # The flow's record is the script's first write.
+      def nothing_written?
+        Wurk.redis(idempotent: true) { |conn| conn.call('EXISTS', Keys.flow(@flow.fid)) }.to_i.zero?
+      rescue RedisClient::Error, ConnectionPool::TimeoutError
+        false
       end
 
       # Four declared keys per node, in the same topological order as the
@@ -214,7 +236,29 @@ module Wurk
       # beside it for whichever script releases the node.
       def envelope(node, payload)
         payload['enqueued_at'] = now_in_millis if node.root? && !payload.key?('at')
-        Wurk.dump_json(node_fields(node, payload).merge(edge_fields(node)))
+        windows = window_fields(node, payload)
+        stored = stamps_first(payload, windows)
+        Wurk.dump_json(node_fields(node, stored).merge(edge_fields(node), windows))
+      end
+
+      # A waiting node is enqueued when it is released, maybe hours from now, so its
+      # windows open then: `lua/flow_advance.lua` stamps them anew. Counted from creation,
+      # they closed on a node whose upstream took longer, and a skipped job counts as
+      # done: the flow succeeded without it. A node with an `at:` keeps the stamps it
+      # has, measured from that time.
+      def window_fields(node, payload)
+        WINDOWS.to_h do |option, stamp|
+          waits = !node.root? && !payload.key?('at') && payload[option] && payload[stamp]
+          [option, waits ? payload[option].to_f.to_s : '']
+        end
+      end
+
+      # The stamps the release replaces, in WINDOWS order at the head of the payload, the one
+      # place the script can tell them from an argument. They stay in it for a Wurk 1.26
+      # worker, which releases the payload as stored: without them the job had no window.
+      def stamps_first(payload, windows)
+        stamps = WINDOWS.filter_map { |option, stamp| stamp unless windows[option].empty? }
+        payload.slice(*stamps).merge(payload)
       end
 
       def node_fields(node, payload)

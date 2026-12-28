@@ -105,7 +105,10 @@ module Wurk
       # call that moved it, so this is reached only by an entry nothing will take.
       PRIMED_TTL_MS = 60_000
 
-      attr_reader :key, :job_id, :config, :item
+      # `holder`: the jid that had the lock when this one was refused it, read by the
+      # script that refused. nil before a refusal, and after one that met nobody (a
+      # wait that ran out). With a `lock_limit` above 1 it is the last to take a slot.
+      attr_reader :key, :job_id, :config, :item, :holder
 
       def initialize(item, _redis_pool = nil)
         @item = item
@@ -133,6 +136,7 @@ module Wurk
         UniqueJobs.redis do |conn|
           result, elapsed = timed { run_script(:unique_jobs_queue_and_lock, conn, argv + [token]) }
           jid, owned = result
+          @holder = owned unless jid
           next unless jid == job_id && valid_for?(elapsed)
 
           @sync_locked = true
@@ -189,7 +193,8 @@ module Wurk
       private
 
       def acquired_sync?(conn)
-        jid, elapsed = timed { run_script(:unique_jobs_queue_and_lock, conn, argv) }
+        result, elapsed = timed { run_script(:unique_jobs_queue_and_lock, conn, argv) }
+        jid, @holder = result
         return false unless jid == job_id && valid_for?(elapsed)
 
         @sync_locked = true
@@ -199,6 +204,7 @@ module Wurk
 
       def acquired_blocking?(conn, wait)
         jid, elapsed = timed { run_script(:unique_jobs_queue, conn, argv) }
+        @holder = jid unless jid == job_id
         return false unless jid && [job_id, '1'].include?(jid) && valid_for?(elapsed)
 
         write_lock_info(conn)
@@ -211,7 +217,7 @@ module Wurk
         timeout = (wait || config.timeout).to_i
         timeout = 1 if timeout.zero?
         primed_jid = pop_queued(conn, timeout)
-        return true if [job_id, '1'].include?(primed_jid)
+        return true if [job_id, '1'].include?(primed_jid) || handed_off?(conn)
 
         reflect(:timeout, item) unless config.wait_for_lock?
         false
@@ -232,6 +238,10 @@ module Wurk
         end
         moved
       end
+
+      # A move whose reply is lost with its connection is sent again, and waits on the
+      # list it has just emptied. The entry is in PRIMED: the lock script decides.
+      def handed_off?(conn) = !conn.call('LPOS', key.primed, job_id).nil?
 
       # A lock whose script outran its own TTL is not trusted, as in the gem.
       def valid_for?(elapsed_ms)

@@ -291,7 +291,7 @@ Notes:
 
 Set a callable on the middleware class to override tags or sample rate per job.
 It receives `(klass, job, queue)` and returns a hash; a non-hash return is
-ignored:
+ignored. One that raises goes to `error_handlers`, and the job runs with the defaults:
 
 ```ruby
 # config/initializers/wurk.rb
@@ -422,7 +422,7 @@ range selector (`1h` / `24h` / `7d` / `30d`) picks the rollup bucket:
 | Panel | Source |
 |-------|--------|
 | Throughput & failures area chart | `GET /api/history/:bucket?window=` → `jr\|…` rollups |
-| Queue depth bars | `GET /api/queue-history/:bucket?window=` → `qm\|…` gauges |
+| Queue depth bars, each the deepest sample in its stretch | `GET /api/queue-history/:bucket?window=` → `qm\|…` gauges |
 | Queue latency lines | same endpoint, `latency` field |
 | Top job types table | `GET /api/metrics?minutes=&substr=` → `Query.top_jobs` |
 | Per-class modal (click a row) | `GET /api/metrics/:klass?minutes=` / `?hours=` → `Query.for_job` |
@@ -490,14 +490,19 @@ Alongside the families listed in [deployment](deployment.md), the health listene
 | `wurk_process_redis_rtt_seconds{pid=}` | Round trip of the process's last heartbeat write | per process; a rising floor is Redis or network latency |
 | `wurk_process_oldest_job_seconds{pid=}` | Age of the longest-running job in the process; 0 when idle | alert above your longest legitimate job: a wedged processor keeps the heartbeat alive |
 | `wurk_process_pss_bytes{pid=}` | Proportional set size from `/proc/<pid>/smaps_rollup`: shared pages split across the processes sharing them, so it sums to the pod's real footprint (Linux only; absent elsewhere) | per child; compare with `wurk_process_rss_bytes` |
-| `wurk_job_duration_seconds{class=}` | Histogram of successful job run times since the process started, on Sidekiq's 26 histogram buckets. The first 20 classes the process ran keep their name, the rest are summed as `class="other"` | `histogram_quantile` over `rate(..._bucket)`; a sample of one child |
+| `wurk_job_duration_seconds{class=}` | Histogram of successful job run times since the process started (in a swarm child, since its first scrape), on Sidekiq's 26 histogram buckets. The first 20 classes the process ran keep their name, the rest are summed as `class="other"` | `histogram_quantile` over `rate(..._bucket)`; a sample of one child |
 | `wurk_swarm_child_restarts_total{reason=}` | Children the swarm parent replaced: `crash` (died on its own), `liveness` (heartbeat stood still, see `swarm_heartbeat_timeout`), `recycle` (over `memory_limit_mb`), `rolling` (USR1) | `increase`; the parent's own count, so it survives the child serving the scrape. Swarm only |
 | `wurk_swarm_crash_streak` | Longest run of young crashes across the swarm's slots; 0 when none is crashing | `> 0` for minutes is a crash loop. Swarm only |
 
 The swarm parent runs no listener and writes no Redis key for its counts: it keeps
 them in an unlinked temp file opened before the first fork, which every child
-inherits and reads on each scrape. Every other process-local family resets when
-the child serving the scrape restarts; `rate` and `increase` handle that.
+inherits and reads on each scrape. Every other process-local family counts from the
+first scrape the child serving it answers. When that child goes and a sibling takes the
+port, the family starts from zero, whatever the sibling had counted by then; `rate` and
+`increase` handle that.
+
+Bytes of a queue or class name that are not UTF-8 are spelled out in its label, as in
+`caf\xE9`: Prometheus accepts only UTF-8 there.
 
 [`examples/kubernetes/prometheus-rule.yaml`](../examples/kubernetes/prometheus-rule.yaml)
 has ready-made alert rules.

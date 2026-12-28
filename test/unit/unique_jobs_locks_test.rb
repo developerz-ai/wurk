@@ -8,6 +8,15 @@ require_relative '../test_helper'
 # with lock_args + reject, while_executing + reschedule, until_and_while_executing.
 # A real worker runs the same in test/ecosystem/sidekiq-unique-jobs-native.
 class UniqueJobsLocksTest < Wurk::Test::UnitCase
+  # Client middleware that refuses every push of a job once armed.
+  class Halt
+    class << self
+      attr_accessor :armed
+    end
+
+    def call(*) = self.class.armed ? nil : yield
+  end
+
   module Jobs
     class Submit
       include Wurk::Job
@@ -79,6 +88,24 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
       sidekiq_options lock: :until_executed, lock_limit: 2, on_conflict: :log
     end
 
+    class Handover
+      include Wurk::Job
+
+      sidekiq_options lock: :until_and_while_executing, on_conflict: :reschedule
+    end
+
+    class LimitedRaising
+      include Wurk::Job
+
+      sidekiq_options lock: :until_executed, lock_limit: 2, on_conflict: :raise
+    end
+
+    class RaisingAtRun
+      include Wurk::Job
+
+      sidekiq_options lock: :while_executing, on_conflict: :raise
+    end
+
     class Split
       include Wurk::Job
 
@@ -146,6 +173,16 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
     job = queued(klass).first
     Wurk.redis { |c| c.call('DEL', "queue:#{job['queue']}") }
     job
+  end
+
+  # What the lock code logged while the block ran.
+  def logged
+    io = StringIO.new
+    Wurk::UniqueJobs.logger = ::Logger.new(io)
+    yield
+    io.string
+  ensure
+    Wurk::UniqueJobs.logger = nil
   end
 
   def dead = Wurk::DeadSet.new
@@ -257,7 +294,10 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
     other = job.merge('jid' => 'other-jid')
     Wurk::UniqueJobs::Locksmith.new(other).lock
 
-    refute perform(job)
+    log = logged { refute perform(job) }
+
+    assert_match(/WARN.*Did not run job with id \(#{job['jid']}\)/, log)
+    assert_includes log, "(class=#{Jobs::Submit.name} queue=payments held_by=other-jid)"
   end
 
   def test_death_releases_the_lock
@@ -267,6 +307,35 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
 
     assert_empty lock_keys
     assert push(Jobs::Submit, 5)
+  end
+
+  # An until_executing job gives its lock up as it starts, so the next one is queued
+  # under the same digest by the time it dies.
+  def test_death_leaves_the_lock_of_a_successor_alone
+    push(Jobs::Starting, 5)
+    job = drain(Jobs::Starting)
+    successor = nil
+    assert_raises(RuntimeError) do
+      perform(job) do
+        successor = push(Jobs::Starting, 5)
+        raise 'fails for good'
+      end
+    end
+    Wurk::UniqueJobs::Server::DEATH_HANDLER.call(job, RuntimeError.new('dead'))
+
+    assert_equal [successor], locked_jids(job['lock_digest'])
+    assert_nil push(Jobs::Starting, 5), 'a duplicate was queued beside the successor'
+  end
+
+  def test_death_frees_only_its_own_slot_of_a_lock_limit
+    push(Jobs::Limited, 5)
+    other = push(Jobs::Limited, 5)
+    job = queued(Jobs::Limited).first
+    Wurk::UniqueJobs::Server::DEATH_HANDLER.call(job, RuntimeError.new('dead'))
+
+    assert_equal [other], locked_jids(job['lock_digest'])
+    assert push(Jobs::Limited, 5), 'the dead job kept its slot'
+    assert_nil push(Jobs::Limited, 5), 'a third job got past lock_limit: 2'
   end
 
   def test_a_scheduled_job_keeps_its_lock_through_the_wait_and_its_promotion
@@ -399,6 +468,34 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
     assert_nil push(Jobs::Scrape, 'conn-2'), 'a duplicate got in while the job waits to retry'
   end
 
+  # The unlock at the start of a run leaves a wake signal on the push lock for five
+  # seconds. It is no holder: a copy that comes to run meanwhile meets the runtime
+  # lock and is rescheduled again, where it used to be dropped without a word.
+  def test_until_and_while_executing_a_wake_signal_is_not_a_holder
+    push(Jobs::Handover, 1)
+    push(Jobs::Handover, 1)
+    copy = Wurk.load_json(scheduled.first.value)
+    scheduled.clear
+    first = drain(Jobs::Handover)
+    perform(first) do
+      assert_equal ['1'], signals(digest_of(first)), 'precondition: the signal is there'
+      refute perform(copy)
+    end
+
+    assert_equal 1, scheduled.size, 'the copy was dropped instead of rescheduled'
+    assert perform(Wurk.load_json(scheduled.first.value)), 'nobody holds either lock now'
+  end
+
+  def test_until_and_while_executing_a_job_dropped_for_its_push_lock_is_logged
+    push(Jobs::Scrape, 'conn-3')
+    job = queued(Jobs::Scrape).first
+    other = job.merge('jid' => 'other-jid')
+
+    log = logged { refute perform(other) }
+
+    assert_match(/WARN.*Did not run job with id \(other-jid\).*class=#{Jobs::Scrape.name}/, log)
+  end
+
   # ---- until_expired ----------------------------------------------------
 
   def test_until_expired_outlives_perform_until_its_ttl
@@ -417,10 +514,92 @@ class UniqueJobsLocksTest < Wurk::Test::UnitCase
   # ---- the other strategies ---------------------------------------------
 
   def test_raise_strategy_raises_conflict
-    push(Jobs::Raising, 1)
+    holder = push(Jobs::Raising, 1)
     error = assert_raises(Wurk::UniqueJobs::Conflict) { push(Jobs::Raising, 1) }
 
-    assert_match(/uniquejobs:\h+ is already scheduled or processing/, error.message)
+    assert_match(/uniquejobs:\h+ is already scheduled or processing \(held_by=#{holder}\)\z/, error.message)
+    assert_equal holder, error.holder
+  end
+
+  # The gem's own way to raise it, which an app's strategy may use.
+  def test_conflict_without_a_holder_reads_as_the_gems
+    error = assert_raises(Wurk::UniqueJobs::Conflict) { raise Wurk::UniqueJobs::Conflict, 'lock_digest' => 'uniquejobs:x' }
+
+    assert_equal 'Item with the key: uniquejobs:x is already scheduled or processing', error.message
+    assert_nil error.holder
+  end
+
+  def test_a_conflict_under_a_lock_limit_names_the_last_job_to_take_a_slot
+    push(Jobs::LimitedRaising, 1)
+    last = push(Jobs::LimitedRaising, 1)
+
+    assert_equal last, assert_raises(Wurk::UniqueJobs::Conflict) { push(Jobs::LimitedRaising, 1) }.holder
+  end
+
+  def test_a_runtime_conflict_names_the_running_job
+    2.times { push(Jobs::RaisingAtRun, 1) }
+    first, second = queued(Jobs::RaisingAtRun)
+    error = nil
+
+    perform(first) { error = assert_raises(Wurk::UniqueJobs::Conflict) { perform(second) } }
+
+    assert_equal first['jid'], error.holder
+  end
+
+  # An app's own strategy gets it too.
+  def test_a_custom_strategy_reads_the_holder
+    seen = nil
+    strategy = Class.new(Wurk::UniqueJobs::OnConflict::Strategy) { define_method(:call) { seen = holder } }
+    Wurk::UniqueJobs.config.add_strategy(:note, strategy)
+    holder = push(Jobs::Submit, 1)
+    Wurk::Client.push('class' => Jobs::Submit, 'args' => [1], 'on_conflict' => 'note')
+
+    assert_equal holder, seen
+  end
+
+  def test_log_strategy_names_the_class_the_queue_and_the_holder_but_no_arguments
+    holder = push(Jobs::Limited, 'secret-arg', queue: 'low')
+    second = push(Jobs::Limited, 'secret-arg', queue: 'low')
+    log = logged { assert_nil push(Jobs::Limited, 'secret-arg', queue: 'low') }
+
+    assert_match(/Skipping job with id \(\h+\) because lock_digest: \(uniquejobs:\h+\) already exists/, log)
+    assert_includes log, "(class=#{Jobs::Limited.name} queue=low held_by=#{second})"
+    refute_includes log, holder
+    refute_includes log, 'secret-arg'
+  end
+
+  # Nothing else says that the job is gone.
+  def test_reschedule_logs_a_push_that_client_middleware_halts
+    push(Jobs::ProcessRaw, 's', 'a')
+    push(Jobs::ProcessRaw, 's', 'secret-arg')
+    first, second = queued(Jobs::ProcessRaw)
+    Wurk.configuration.client_middleware.add(Halt)
+    log = logged do
+      perform(first) do
+        Halt.armed = true
+        perform(second)
+      end
+    end
+
+    assert_equal 0, scheduled.size
+    assert_match(/WARN.*Could not reschedule job with id \(#{second['jid']}\).*client middleware halted/, log)
+    assert_includes log, "(class=#{Jobs::ProcessRaw.name} queue=default held_by=#{first['jid']})"
+    refute_includes log, 'secret-arg'
+  ensure
+    Halt.armed = false
+    Wurk.configuration.client_middleware.remove(Halt)
+  end
+
+  def test_reschedule_logs_a_class_it_cannot_push
+    push = lambda do
+      Wurk::Client.push('class' => 'NotLoadedHere', 'args' => [], 'lock' => 'until_executed',
+                        'on_conflict' => 'reschedule')
+    end
+    holder = push.call
+    log = logged { assert_nil push.call }
+
+    assert_match(/WARN.*Could not reschedule job with id .*not a job class loaded.*class=NotLoadedHere/, log)
+    assert_includes log, "held_by=#{holder}"
   end
 
   def test_replace_strategy_swaps_the_queued_holder_for_the_new_push

@@ -4,6 +4,7 @@ require_relative '../middleware'
 require_relative '../lua'
 require_relative '../job'
 require_relative '../job_retry'
+require_relative '../skipped_job_locks'
 require_relative 'callbacks'
 
 module Wurk
@@ -18,7 +19,8 @@ module Wurk
     # successful retry clears it; a terminal death moves it to `b-<bid>-died`.
     # Clean handled exits (JobRetry::Skip — from the interrupt handler or a
     # Limiter::Rescheduled re-enqueue — and cooperative IterableJob
-    # interruption) are re-raised as neither success nor failure.
+    # interruption) are re-raised as neither success nor failure, and so is the
+    # JobRetry::RepushFailed of a limiter whose re-enqueue Redis refused.
     #
     # The success ack runs outside the job's rescue: once `perform` returned,
     # nothing the batch bookkeeping raises may be mistaken for the job failing,
@@ -77,7 +79,11 @@ module Wurk
         jid = job['jid']
         completed = job['class'] == CALLBACK_JOB &&
                     redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", "_wurk_cb_done:#{jid}") } == '1'
-        run(bid, jid, &) unless completed || (job['class'] != CALLBACK_JOB && invalidated?(bid))
+        if cancelled?(job, bid)
+          SkippedJobLocks.release(job, pool: redis_pool, config: config)
+        elsif !completed
+          run(bid, jid, &)
+        end
         ack_success(bid, jid, **success_authority(job, bid, jid))
       end
 
@@ -86,17 +92,20 @@ module Wurk
       # A handled/skip exit — including a Limiter::Rescheduled, where the
       # limiter already re-enqueued the job (Rescheduled < JobRetry::Skip <
       # Handled) — or a cooperative interruption is *neither* success nor
-      # failure: re-raise it untouched, acking neither. Any other exception
-      # means the job failed and will retry (or eventually die): record it
-      # before re-raising.
+      # failure: re-raise it untouched, acking neither. So is a re-enqueue that
+      # failed (RepushFailed): the Processor requeues that job. Any other
+      # exception means the job failed and will retry (or eventually die):
+      # record it before re-raising.
       def run(bid, jid)
         yield
-      rescue Wurk::JobRetry::Handled, Wurk::Job::Interrupted
+      rescue Wurk::JobRetry::Handled, Wurk::JobRetry::RepushFailed, Wurk::Job::Interrupted
         raise
       rescue StandardError
         ack_failed(bid, jid)
         raise
       end
+
+      def cancelled?(job, bid) = job['class'] != CALLBACK_JOB && invalidated?(bid)
 
       def invalidated?(bid)
         redis_pool.with { |conn| conn.call('HGET', "b-#{bid}", 'invalidated') } == '1'

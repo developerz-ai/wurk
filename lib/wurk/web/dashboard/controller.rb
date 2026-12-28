@@ -36,6 +36,10 @@ module Wurk
 
         JSON_TYPE = 'application/json; charset=utf-8'
 
+        # What Rack raises for a query string or form body it cannot parse, and
+        # JSON for its own.
+        UNPARSEABLE = [::JSON::ParserError, ::ArgumentError, ::TypeError, ::RangeError, ::EOFError].freeze
+
         class << self
           def before_action(name)
             before_actions << name
@@ -61,8 +65,8 @@ module Wurk
         end
 
         def params
-          @params ||= Params.new.merge!(request_params.transform_keys(&:to_s))
-                            .merge!(@path_params.transform_keys(&:to_s))
+          @params ||= utf8!(Params.new.merge!(request_params.transform_keys(&:to_s))
+                                      .merge!(@path_params.transform_keys(&:to_s)))
         end
 
         def dispatch(action)
@@ -117,20 +121,33 @@ module Wurk
         end
 
         def finish(status, content_type, body)
-          headers = response.headers.transform_keys(&:downcase)
+          headers = BROWSER_HEADERS.merge(response.headers.transform_keys(&:downcase))
           headers['content-type'] = content_type if content_type
           @result = [::Rack::Utils.status_code(status), headers, [body]]
         end
 
-        # Rack parses the query string and a form body; the SPA posts JSON.
+        # Rack parses the query string and a form body; the SPA posts JSON. A body
+        # that does not parse, or is no object, is refused: read as empty it would
+        # lose the filter, or the process, it named, and the action would reach
+        # everything.
         def request_params
           form = request.params
           return form unless request.media_type == 'application/json'
 
-          parsed = ::JSON.parse(request.body&.read.to_s.then { |raw| raw.empty? ? '{}' : raw })
-          parsed.is_a?(::Hash) ? form.merge(parsed) : form
-        rescue ::JSON::ParserError
-          form
+          raw = request.body&.read.to_s
+          parsed = raw.empty? ? {} : ::JSON.parse(raw)
+          raise ::Wurk::Api::Pagination::BadParam, ::Wurk::Api::Pagination::NOT_AN_OBJECT unless parsed.is_a?(::Hash)
+
+          form.merge(parsed)
+        rescue *UNPARSEABLE
+          raise ::Wurk::Api::Pagination::BadParam, 'the request parameters could not be parsed'
+        end
+
+        def utf8!(params)
+          name, = params.find { |_, value| [value].flatten.grep(::String).any? { |text| !text.valid_encoding? } }
+          return params unless name
+
+          raise ::Wurk::Api::Pagination::BadParam, "#{name.scrub} is not valid UTF-8"
         end
       end
 

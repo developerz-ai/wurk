@@ -2,6 +2,7 @@
 
 require_relative '../engine_test_helper'
 require_relative '../../bench/algo/support'
+require 'wurk/web/dashboard/job_scan'
 
 # The dashboard's filters and filtered bulk actions (rows 07-A12, 09-W4 and
 # 09-W9 of docs/plans/2026/11/10/101-evidence-driven-improvement-sweep/):
@@ -165,6 +166,16 @@ class ApiFiltersTest < Wurk::Test::EngineCase
       status, _, body = standalone.call(::Rack::MockRequest.env_for("/api/#{path}?substr=%FF"))
 
       assert_equal [400, 'substr is not valid UTF-8'], [status, ::JSON.parse(body.each.to_a.join)['error']], path
+    end
+  end
+
+  # Rails files an array under `_json`, where no action looks for a filter.
+  def test_a_json_body_that_is_no_object_deletes_nothing
+    seed_set('retry', 1)
+    ['[{"substr":"no-such-job"}]', '"no-such-job"'].each do |body|
+      post '/wurk/api/retries/all/delete', body, 'CONTENT_TYPE' => 'application/json'
+
+      assert_equal [400, 1], [last_response.status, ::Wurk::RetrySet.new.size], body
     end
   end
 

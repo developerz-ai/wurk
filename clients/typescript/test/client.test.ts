@@ -58,7 +58,7 @@ after(() => {
 
 beforeEach(() => {
   seen = [];
-  answer = json({});
+  answer = json({ jid: null, jids: [], queues: [] });
   client = new Client(`${origin}/wurk/api/`, { token: TOKEN });
 });
 
@@ -160,6 +160,15 @@ test("an answer that is not Wurk's is an error, whatever its status", async () =
   }
 });
 
+test("JSON without the field that was asked for is not Wurk's answer", async () => {
+  answer = { status: 200, body: '{"ok":true}' };
+  for (const call of [() => client.enqueue("Job"), () => client.enqueueBulk("Job", [[1]]), () => client.queues()]) {
+    const error = await failure(call());
+
+    assert.deepEqual([error.status, error.type, error.detail], [200, "unknown", '{"ok":true}']);
+  }
+});
+
 test("a redirect is reported, not followed", async () => {
   answer = { status: 301, headers: { location: `${origin}/elsewhere` }, body: "" };
   const error = await failure(client.enqueue("Job"));
@@ -204,7 +213,7 @@ test("every operation in the OpenAPI contract is a method that sends its verb an
   for (const { id, verb, path } of operations) {
     const method = (client as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined>)[id];
     assert.ok(method, `Client has no ${id}() for ${verb} ${path}`);
-    answer = json({ jids: [], queues: [] });
+    answer = json({ jid: null, jids: [], queues: [] });
     await (path.includes("{") ? method.call(client, "x") : id.startsWith("enqueue") ? method.call(client, "Job", []) : method.call(client));
 
     assert.equal(last().method, verb, id);

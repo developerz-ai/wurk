@@ -16,8 +16,7 @@ module Wurk
           return false if slot.nil?
           return false if @last_enqueue_time && @last_enqueue_time.to_i >= slot.to_i
 
-          added = redis { |conn| conn.zadd(job_enqueued_key, slot.to_f.to_s, slot.iso8601) }
-          [true, 1].include?(added)
+          claim_slot?(slot)
         end
 
         # Observation never claims a slot: an earlier in-grace probe must
@@ -148,6 +147,11 @@ module Wurk
         end
 
         private
+
+        # True for the one poller that added the occurrence.
+        def claim_slot?(slot)
+          Cron::Claim.won?(::Sidekiq, :sidekiq_cron_claim, job_enqueued_key, [slot.to_f.to_s, slot.iso8601])
+        end
 
         def log_enqueue_outcome(jid)
           context = "[sidekiq-cron] entry=#{@name.inspect} namespace=#{@namespace.inspect}"

@@ -17,7 +17,7 @@ module Wurk
         def show
           result = Web::Extension::Renderer.call(
             name: params[:name], method: request.request_method,
-            subpath: "/#{params[:subpath]}", env: request.env, mount: request.script_name
+            subpath: subpath, env: request.env, mount: request.script_name
           )
           return index unless result # not an extension → SPA client route; let the SolidJS router handle it
 
@@ -33,6 +33,10 @@ module Wurk
         end
 
         private
+
+        # As it was sent: the extension's router decodes the names it takes from
+        # it, and one decoded here first (`eu%2Fus`, `C%2B%2B`) would name another.
+        def subpath = "/#{request.path_info.split('/').reject(&:empty?).drop(2).join('/')}"
 
         def respond_with((status, headers, body))
           return redirect_to(headers['Location'], allow_other_host: false) if status == 302 && headers['Location']

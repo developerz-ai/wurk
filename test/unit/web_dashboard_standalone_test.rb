@@ -54,6 +54,55 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
     assert_equal [400, { 'error' => 'jid required' }], json(post('/api/queues/q/delete', '{}'))
   end
 
+  # Read as empty, a body cut short in transit would lose the filter it carried
+  # and delete the whole set.
+  def test_a_malformed_json_body_is_refused_not_read_as_empty
+    add_retry('kept', 1.0)
+
+    assert_equal [400, { 'error' => 'the request parameters could not be parsed' }],
+                 json(post('/api/retries/all/delete', '{"substr":"no-such-job"'))
+    assert_equal ['kept'], Wurk::RetrySet.new.map(&:jid)
+  end
+
+  # The filter is in there somewhere, but no key names it.
+  def test_a_json_body_that_is_no_object_is_refused_not_read_as_empty
+    add_retry('kept', 1.0)
+
+    ['[{"substr":"no-such-job"}]', '"no-such-job"', 'null'].each do |body|
+      assert_equal 400, post('/api/retries/all/delete', body)[0], body
+    end
+    assert_equal ['kept'], Wurk::RetrySet.new.map(&:jid)
+  end
+
+  def test_parameters_that_cannot_be_read_are_a_bad_request
+    assert_equal 400, get('/api/retries?substr=100%')[0]
+    assert_equal 400, get('/api/queues/%FF')[0]
+    assert_equal 400, get('/api/queue-history/1m?queues[]=%FF')[0]
+  end
+
+  # A server hands PATH_INFO over as bytes, which equal no UTF-8 string and which
+  # JSON cannot write.
+  def test_a_name_in_the_path_reaches_the_action_as_text
+    path = '/api/queues/caf%C3%A9'
+    _endpoint, _action, params = Wurk::Web::Dashboard::Routes.match('GET', path.b.split('/').reject(&:empty?))
+
+    assert_equal({ 'name' => 'café' }, params)
+  end
+
+  # docs/authentication.md gives a hook that asks for a role by path prefix.
+  def test_a_path_scoped_hook_covers_every_spelling_the_router_takes
+    add_retry('kept', 1.0)
+    Wurk::Web.configure { |c| c.authorization { |_env, _method, path| !path.start_with?('/api/retries') } }
+
+    ['/api/retries/all/delete', '//api/retries/all/delete', '/api//retries/all/delete',
+     '/api/%72etries/all/delete'].each do |path|
+      request = env('POST', '/', input: '').merge(SAME_ORIGIN, 'PATH_INFO' => path)
+
+      assert_includes [403, 404], app.call(request)[0], path
+    end
+    assert_equal ['kept'], Wurk::RetrySet.new.map(&:jid)
+  end
+
   def test_unsafe_requests_need_the_same_origin
     status, _headers, body = app.call(env('POST', '/api/retries/all/delete'))
 
@@ -172,6 +221,17 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
     refute_includes holders, Thread.current
   end
 
+  # The slot belongs to the server's thread, which lives on: one taken by a
+  # request that never became a stream would be held for good.
+  def test_a_refused_stream_request_takes_no_slot
+    guard = Wurk::Web::Dashboard::StreamConcurrencyGuard
+
+    assert_equal 400, get('/api/stream?tick=%')[0]
+    refute_includes guard.instance_variable_get(:@holders), Thread.current
+  ensure
+    guard.release
+  end
+
   def test_redis_unavailable_is_a_structured_503
     handle = Wurk::Web::PoolScope.handle
     pool = broken_pool
@@ -200,6 +260,8 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
 
       assert_equal 200, status, path
       assert_equal 'private, no-store', headers['cache-control']
+      assert_equal 'SAMEORIGIN', headers['x-frame-options'], path
+      assert_equal 'nosniff', headers['x-content-type-options'], path
       assert_includes headers['content-type'], 'text/html'
       assert_includes body.join, 'window.__WURK_BASE__ = "/jobs";', path
     end

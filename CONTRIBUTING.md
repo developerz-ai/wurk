@@ -23,9 +23,9 @@ version bump; only when bun was absent does the first `bin/rake test` build it.
 Consumers of the published gem run neither Node nor bun: the bundle is baked
 into `vendor/assets/` at release time and ships inside the gem.
 
-`bin/setup` installs the dummy app's gems into a **project-local** path
-(`test/dummy/vendor/bundle`) so a read-only or permission-locked global gem home
-never blocks setup with `Bundler::PermissionError`.
+`bin/setup` installs the dummy app's gems where the root bundle already lives, so Rails
+is not installed twice. Only when that place cannot be written does it fall back to a
+project-local path, `test/dummy/vendor/bundle`.
 
 ## Dashboard development (live reload)
 
@@ -75,7 +75,9 @@ total, so here is exactly where it stops. CI's `python-client` job in
 `bin/check full`, and the python stages only on a box where python3 is on PATH.
 CI's `spec-docs` job does have a local equivalent: the suite stage runs
 `test/unit/spec_docs_test.rb`, which asserts the same three spec docs exist
-and are non-empty. These CI jobs have no local equivalent: `actionlint`
+and are non-empty. `typescript-client` has one only in `bin/check changed`, when
+`clients/typescript/` changed. These CI jobs have no local equivalent: the two clients'
+`e2e` jobs, `actionlint`
 (workflow lint), `zizmor` (workflow security audit), the `compat` legs (the gemspec Ruby
 floor on a PR; on `main` and weekly also the oldest supported Rails, Redis 8, Valkey 8 and
 9, Dragonfly 1.34 and 1.39), `mixed fleet` (stock Sidekiq next to Wurk), `dragonfly-native`,

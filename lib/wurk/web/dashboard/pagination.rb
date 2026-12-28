@@ -39,6 +39,8 @@ module Wurk
       # A parameter the request cannot be answered with: a 400 that says why.
       class BadParam < ::ArgumentError; end
 
+      NOT_AN_OBJECT = 'the request body must be a JSON object'
+
       module_function
 
       def substr(params)

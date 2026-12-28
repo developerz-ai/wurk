@@ -488,6 +488,20 @@ class ApiSwarmTest < Wurk::Test::UnitCase
     refute_includes body['jobs'].fetch(0)['args'].inspect, 'secret-value'
   end
 
+  def test_one_unreadable_job_does_not_take_the_busy_list_down
+    identity = beat('a')
+    work(identity, jid: 'odd', payload_overrides: { 'args' => { 'id' => 1 } })
+    work(identity, jid: 'fine', thread_id: 'T1')
+
+    status, _headers, body = get('/v1/busy')
+
+    assert_equal 200, status
+    fine, odd = body['jobs'].sort_by { |job| job['jid'] }
+
+    assert_equal [%w[fine odd], nil], [[fine['jid'], odd['jid']], odd.fetch('args')]
+    assert_kind_of Array, fine['args']
+  end
+
   # --- GET /health -------------------------------------------------------
 
   def test_health_is_ok_when_redis_answers_and_something_is_beating

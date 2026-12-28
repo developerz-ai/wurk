@@ -219,6 +219,10 @@ exception raised inside `perform`":
   rolling restart — not jobs that went wrong. Marking the span an error here
   would paint a rate-limited or gracefully-paused deploy as an outage. The
   span still finishes, just without `record_exception` or an error status.
+- **An error status without the exception:** `Wurk::JobRetry::Dead`, a `Skip`
+  whose job is in the dead set: an over-limit job out of reschedules, or an
+  argument that does not decrypt. The status names the class of the error, not
+  its message, which can quote the argument.
 - **Recorded as an error:** everything else, including `Wurk::Shutdown` — a
   job killed by a hard shutdown genuinely did not complete, and that is
   exactly the signal an operator tuning `shutdown_timeout` wants to see in

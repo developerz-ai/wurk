@@ -80,7 +80,9 @@ module Wurk
       next unless Wurk::Unique.coerce_ttl(job['unique_for'])
       next if exception.instance_of?(::RuntimeError) && exception.message == DeadSet::API_KILL_MESSAGE
 
-      Wurk.redis { |conn| Wurk::Unique.release_if_owner(conn, Wurk::Unique.lock_key_for(job), job['jid']) }
+      Wurk.redis do |conn|
+        Wurk::Unique.lock_keys_for(job).each { |key| Wurk::Unique.release_if_owner(conn, key, job['jid']) }
+      end
     end
 
     # Atomic compare-and-delete of a unique lock key. Two-command
@@ -174,6 +176,17 @@ module Wurk
         "#{KEY_PREFIX}#{digest_for(job)}"
       end
 
+      # Every key the job's own lock can be under: a compare-and-delete by jid may ask
+      # them all. One, except for a failed job on its `retry_queue`. The queue is part
+      # of the default identity, and the lock is still under the queue it was pushed to.
+      def lock_keys_for(job)
+        keys = [lock_key_for(job)]
+        return keys unless job['retry_count'] && job['queue'].to_s == job['retry_queue'].to_s
+
+        keys << lock_key_for(job.merge('queue' => pushed_queue(job)))
+        keys.uniq
+      end
+
       # The identity digest on its own, without the `unique:` prefix.
       # {Wurk::Debounce} keys off the same digest under its own prefix, so a
       # class that narrows its identity via `sidekiq_unique_context` narrows
@@ -197,6 +210,18 @@ module Wurk
 
       private
 
+      # The payload of a retried job no longer says where it was pushed, but an ActiveJob's
+      # argument does. For any other it is taken to be the class's own queue, so the lock
+      # of a job pushed elsewhere with `set(queue:)` waits for its TTL.
+      def pushed_queue(job)
+        data = active_job_data(job)
+        return data['queue_name'] if data
+
+        klass = resolve_class(job['class'])
+        options = klass.respond_to?(:get_sidekiq_options) ? klass.get_sidekiq_options : Wurk.default_job_options
+        (options['queue'] || 'default').to_s
+      end
+
       # An ActiveJob payload's args are `[job.serialize]`, and that hash
       # carries a fresh `job_id` plus an `enqueued_at` timestamp on every
       # push — digesting it verbatim produces a new key every time, so
@@ -219,13 +244,16 @@ module Wurk
       # The wrapper class name stays in the context so an ActiveJob and a
       # plain worker of the same name and args can't collide on one lock.
       def active_job_context(job)
+        data = active_job_data(job)
+        [job['class'], job['queue'], data['job_class'], data['arguments']] if data
+      end
+
+      def active_job_data(job)
         return nil unless ACTIVE_JOB_WRAPPERS.include?(job['class'].to_s)
 
         data = job['args']
         data = data.first if data.is_a?(::Array) && data.size == 1
-        return nil unless data.is_a?(::Hash) && data.key?('job_class') && data.key?('arguments')
-
-        [job['class'], job['queue'], data['job_class'], data['arguments']]
+        data if data.is_a?(::Hash) && data.key?('job_class') && data.key?('arguments')
       end
 
       def resolve_class(name)
@@ -427,14 +455,14 @@ module Wurk
         return yield unless Wurk::Unique.enabled? && Wurk::Unique.coerce_ttl(job['unique_for'])
 
         mode = unique_until(job)
-        key = Wurk::Unique.lock_key_for(job)
+        keys = Wurk::Unique.lock_keys_for(job)
 
         if mode == :start
-          release(key, job['jid'])
+          release(keys, job['jid'])
           yield
         else
           result = yield
-          release(key, job['jid'])
+          release(keys, job['jid'])
           result
         end
       end
@@ -455,7 +483,7 @@ module Wurk
       # held by a re-enqueued duplicate after the original TTL expired.
       # Shares the Lua script with `DEATH_HANDLER` so both release paths
       # have identical semantics.
-      def release(key, jid) = Wurk::Unique.release(redis_pool, key, jid)
+      def release(keys, jid) = keys.each { |key| Wurk::Unique.release(redis_pool, key, jid) }
     end
   end
 end

@@ -75,8 +75,10 @@ module Wurk
           nil
         end
 
+        # JSON has no form for bytes that are not UTF-8, and the other queue families
+        # of `/metrics` name such a queue this way.
         def label(value)
-          value if value.is_a?(::String) && !value.empty?
+          Exposition.utf8(value) if value.is_a?(::String) && !value.empty?
         end
 
         def labels(raw)

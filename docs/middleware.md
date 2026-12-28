@@ -648,8 +648,9 @@ reloader → instantiate → `retrier.local` → **server middleware chain** →
 - **Returning without yielding is a clean exit.** No retry, no failure count,
   the unit of work is acked.
 - **`Wurk::JobRetry::Skip`** (and its subclasses, e.g.
-  `Wurk::Limiter::Rescheduled`) is the "I already handled this job — ack it, book
-  nothing" signal. `Processor#process` rescues `JobRetry::Handled` and acks.
+  `Wurk::Limiter::Rescheduled`) is the "I already handled this job" signal: it is
+  acked with no retry and no error report. `Rescheduled` still counts as a failed run
+  ([what a wait costs](rate-limiting.md)).
   Raise `Skip` when your middleware has re-enqueued the job itself.
 - **`Wurk::Shutdown`** must propagate. If you `rescue Exception` and swallow it,
   the unit of work gets acked during shutdown and the job is lost — the whole

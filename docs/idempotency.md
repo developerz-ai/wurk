@@ -13,6 +13,7 @@ page lists those windows so you know which jobs need a guard. The mechanics are 
 | **Hard death mid-`perform`** (`SIGKILL`, OOM kill, lost host) | The private-list entry is reclaimed once the owner's heartbeat expires, and a live worker runs the job again | About 1s for a swarm child, 90s after a pod restart, 90–140s for a lost host ([deployment](deployment.md)) |
 | **Hard death just after `perform` returned** | The ACK rides the next fetch, so a finished job whose ACK was not sent yet is reclaimed and run again | Until that worker's next fetch or ACK flush ([the ACK rides the next fetch](reliability.md#the-ack-rides-the-next-fetch)) |
 | **Scheduled and retry promotion** | The poller leases due jobs before pushing them. A crash between the push and the removal promotes them again when the lease lapses | Up to the 60s lease ([the reliable scheduler](reliability.md#the-reliable-scheduler)) |
+| **A push whose reply is lost** | Redis stored the job, the connection dropped before the answer, and the job is sent again. This goes for `perform_async`, and for an interrupted or rate-limited job on its way back to Redis | The moment a connection drops: a Redis restart, a failover, a stall past the read timeout |
 | **A retry** | A job that raised runs again on its retry schedule. Whatever it did before the raise is already done | Every failure, by design ([retries](retries.md)) |
 
 The deploy window is the one long jobs hit. A job that calls a paid API for 3

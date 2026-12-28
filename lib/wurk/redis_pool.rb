@@ -147,10 +147,15 @@ module Wurk
     # checkout dials a fresh one. It is not redis-client's own `idle_timeout`,
     # which only re-validates a stale socket with a PING and stays a
     # `config.redis` key.
-    def initialize(size:, name: DEFAULT_NAME, on_error: nil, redis_idle_timeout: nil, **options)
+    #
+    # `conn_attempts: 1` drops the backoff, for a caller that asks again by itself
+    # and has better things to do than wait.
+    def initialize(size:, name: DEFAULT_NAME, on_error: nil, redis_idle_timeout: nil,
+                   conn_attempts: CONN_MAX_ATTEMPTS, **options)
       @size               = size
       @name               = name
       @on_error           = on_error
+      @conn_attempts      = conn_attempts
       @redis_idle_timeout = self.class.validate_idle_timeout(redis_idle_timeout)
       @pool_timeout       = options.fetch(:pool_timeout, DEFAULT_POOL_TIMEOUT)
       @client_config      = build_client_config(options)
@@ -392,7 +397,7 @@ module Wurk
       return :unsafe unless replayable?(err, idempotent, dirty, failover)
       return attempts > 1 ? :propagate : :failover if failover
 
-      attempts >= CONN_MAX_ATTEMPTS ? :exhausted : :backoff
+      attempts >= @conn_attempts ? :exhausted : :backoff
     end
 
     # A replay re-issues the whole block, so one completed round trip voids

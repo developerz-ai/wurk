@@ -1,9 +1,9 @@
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "config/routes.rb#L15"
+  anchor: "config/routes.rb#L17"
   fragment: |-
-    scope :api, defaults: { format: :json } do
+    scope :api, format: false, defaults: { format: :json } do
 - entry: "Dashboard job-set HTTP request shapes differ from Sidekiq Web"
-  anchor: "config/routes.rb#L45-L56"
+  anchor: "config/routes.rb#L47-L58"
   fragment: |-
     get  'retries',          to: 'api#retries'
     post 'retries',          to: 'api#retries_bulk',   as: :api_retries_bulk
@@ -44,11 +44,11 @@
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
 - entry: "Busy-control HTTP request-shape parity is unsupported"
-  anchor: "config/routes.rb#L15"
+  anchor: "config/routes.rb#L17"
   fragment: |-
-    scope :api, defaults: { format: :json } do
+    scope :api, format: false, defaults: { format: :json } do
 - entry: "Busy-control HTTP request-shape parity is unsupported"
-  anchor: "config/routes.rb#L77-L82"
+  anchor: "config/routes.rb#L79-L84"
   fragment: |-
     post 'busy/quiet', to: 'api#quiet_process', as: :api_quiet_process
     post 'busy/stop',  to: 'api#stop_process',  as: :api_stop_process
@@ -64,11 +64,11 @@
     if identity.empty? || identity == 'all'
       count = ::Wurk::ProcessSet.new.reject(&:embedded?).each { |p| p.public_send(method) }.size
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "config/routes.rb#L15"
+  anchor: "config/routes.rb#L17"
   fragment: |-
-    scope :api, defaults: { format: :json } do
+    scope :api, format: false, defaults: { format: :json } do
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "config/routes.rb#L21"
+  anchor: "config/routes.rb#L23"
   fragment: |-
     post 'queues/:name/delete', to: 'api#delete_queue_job', as: :api_delete_queue_job, constraints: { name: %r{[^/]+} }
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
@@ -91,7 +91,7 @@
   fragment: |-
     REDIS_ERROR_CLASSES = [RedisClient::Error, ConnectionPool::TimeoutError].freeze
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"
-  anchor: "frontend/src/pages/Queues.tsx#L114-L121"
+  anchor: "frontend/src/pages/Queues.tsx#L115-L122"
   fragment: |-
     mutationFn: (jid: string) => post(`${basePath()}/api/queues/${encodeURIComponent(props.name)}/delete`, { jid }),
 - entry: "Queue job-delete takes `jid`, not the spec's `key_val`"

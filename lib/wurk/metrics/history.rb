@@ -148,9 +148,9 @@ module Wurk
         # can never be written by anyone. Merging them back would re-raise on
         # every tick for the life of the process — a permanent 5s error-handler
         # loop over a condition no operator can act on. The accumulator survives
-        # the pool that fed it (a fork inherits it; `reset_redis_pools!` is host-
-        # callable), so drop those counts, exactly as the retry cap already
-        # drops a window Redis stayed down through.
+        # the pool that fed it (`reset_redis_pools!` is host-callable), so drop
+        # those counts, exactly as the retry cap already drops a window Redis
+        # stayed down through.
         def flush(accumulator = ACCUMULATOR)
           error = nil
           mid_term = Wurk.configuration[:metrics_retention] || MID_TERM

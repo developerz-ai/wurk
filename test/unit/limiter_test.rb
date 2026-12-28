@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require 'active_support'
+require 'active_support/core_ext/integer/time'
 
 class LimiterTest < Wurk::Test::UnitCase
   parallelize_me!
@@ -121,6 +123,19 @@ class LimiterTest < Wurk::Test::UnitCase
     limiter = Wurk::Limiter.concurrent("ttl-#{@suffix}", 1, ttl: 60)
 
     assert_equal 86_400, limiter.options[:ttl]
+  end
+
+  # `ttl: 2.weeks` is the example in Enterprise's documentation. redis-client refuses a
+  # Duration, so it raised where the limiter was built, or at the first acquire.
+  def test_options_in_seconds_may_be_active_support_durations
+    weeks = Wurk::Limiter.window("dw-#{@suffix}", 5, 30.seconds, ttl: 2.weeks)
+    lock = Wurk::Limiter.concurrent("dc-#{@suffix}", 1, lock_timeout: 5.minutes, wait_timeout: 1.second)
+    drain = Wurk::Limiter.leaky("dl-#{@suffix}", 5, 1.minute)
+
+    assert_equal(%i[ran ran ran], [weeks, lock, drain].map { |limiter| limiter.within_limit { :ran } })
+    assert_equal [14 * 86_400, 30], weeks.options.values_at(:ttl, :interval)
+    assert_equal 300, lock.options[:lock_timeout]
+    assert_in_delta 14 * 86_400, @pool.with { |c| c.call('TTL', "lmtr-w:dw-#{@suffix}") }, 5
   end
 
   # ----- registration in lmtr-list -------------------------------------
@@ -418,12 +433,12 @@ class LimiterTest < Wurk::Test::UnitCase
     end
   end
 
-  # A limiter type with no `:reschedule` option (concurrent) → reschedule_cap
-  # hits the `cap.nil? ? DEFAULT_RESCHEDULE` then-side via the default.
+  # Built from its class rather than by `Limiter.concurrent`, a limiter may have no
+  # `:reschedule` option at all.
   def test_server_middleware_uses_default_cap_when_limiter_has_no_reschedule_option
-    l = Wurk::Limiter.concurrent("nocap-#{@suffix}", 1, wait_timeout: 0)
+    l = Wurk::Limiter::Concurrent.new("nocap-#{@suffix}", limit: 1, wait_timeout: 0)
 
-    refute l.options.key?(:reschedule), 'concurrent limiter carries no reschedule option'
+    refute l.options.key?(:reschedule)
     job = { 'class' => 'NoopWorker', 'args' => [], 'queue' => 'default', 'jid' => "ncj#{@suffix}" }
     mw = Wurk::Limiter::ServerMiddleware.new
     mw.config = Wurk.configuration

@@ -20,11 +20,11 @@ ChargeJob.set(unique_for: false).perform_async(1, 2_500)   # per-call opt-out
 
 `unique_until: :success` holds the lock across the whole retry chain and releases when `perform` returns; `:start` releases just before `perform` runs, so a duplicate can be enqueued mid-run. Every release is an atomic compare-and-delete in Lua, so a late retry can never release a fresh lock taken by someone else.
 
-## The failure mode is silence
+## It fails quietly
 
-Nothing here raises, warns, or shows up in the dashboard — there is no lock view at all.
+The dashboard shows none of this: there is no lock view at all.
 
-- **No `unique!` call ⇒ `unique_for:` is ignored.** Silently. The middleware is only installed by that call.
+- **No `unique!` call ⇒ `unique_for:` is ignored.** The middleware is only installed by that call. A worker's boot and `wurk boot-check` log a WARN naming the classes; a process that only enqueues says nothing.
 - **No `unique_for:` on the class ⇒ no lock.** There is no default TTL; uniqueness is opt-in per worker.
 - **A dropped push returns `nil`** instead of a jid — `perform_bulk` returns `nil` in that slot. `MyJob.perform_async(x).then { … }` will `NoMethodError` the first time dedup actually works.
 

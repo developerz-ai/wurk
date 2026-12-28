@@ -129,6 +129,39 @@ class SwarmReapingTest < Wurk::Test::UnitCase
     assert respawn_pending?(swarm, meta[:index]), 'the slot it held must be refilled'
   end
 
+  # Each attempt holds the supervise thread. Measured with Redis stopped: a drain with
+  # a 10s budget took 32s for six children.
+  def test_one_failed_reclaim_spares_the_other_children_that_exit_with_it
+    swarm = boot_swarm
+    attempts = reclaims_failing(swarm)
+
+    with_stubbed_wait2(reaps_everything([])) { swarm.send(:reap_children) }
+
+    assert_empty swarm.children
+    assert_equal 1, attempts.size
+  end
+
+  def test_a_reclaim_does_not_wait_out_the_pool_retries
+    @config.redis = { url: 'redis://127.0.0.1:1' }
+    retried = []
+    @config.on_redis_error { |info| retried << info[:retried] }
+
+    boot_swarm.send(:reclaim_child_lists, 1, topology.slots.first)
+
+    assert_equal [false], retried
+  end
+
+  def test_reclaiming_resumes_once_the_pause_is_over
+    swarm = boot_swarm(DrainClockSwarm)
+    attempts = reclaims_failing(swarm)
+    swarm.send(:reclaim_child_lists, 1, topology.slots.first)
+    swarm.send(:reclaim_child_lists, 2, topology.slots.first)
+    swarm.send(:sleep, Wurk::Swarm::RECLAIM_PAUSE)
+    swarm.send(:reclaim_child_lists, 3, topology.slots.first)
+
+    assert_equal [1, 3], attempts
+  end
+
   # --- leave no zombie behind ---------------------------------------------
 
   def test_hard_kill_stragglers_reaps_what_it_killed_before_forgetting
@@ -204,6 +237,16 @@ class SwarmReapingTest < Wurk::Test::UnitCase
   end
 
   def drain_swarm = boot_swarm(DrainClockSwarm)
+
+  # The pids whose lists the parent tried to reclaim from a Redis that is away.
+  def reclaims_failing(swarm)
+    attempts = []
+    swarm.instance_variable_get(:@orphan_reaper).define_singleton_method(:reclaim_exited) do |pid, _queues, **|
+      attempts << pid
+      raise RedisClient::CannotConnectError, 'down'
+    end
+    attempts
+  end
 
   def respawn_pending?(swarm, idx)
     swarm.instance_variable_get(:@respawn_backoff).pending?(idx)

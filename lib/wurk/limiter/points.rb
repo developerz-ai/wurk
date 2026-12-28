@@ -85,7 +85,7 @@ module Wurk
         after_the_work('settling points') do
           lua(:limiter_points_refund,
               keys: [state_key],
-              argv: [delta, @options[:initial], ttl]).to_f
+              argv: [delta, @options[:initial], ttl, @options[:refill]]).to_f
         end
       end
     end

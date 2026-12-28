@@ -129,6 +129,52 @@ class LoggerTest < Wurk::Test::UnitCase
 
     refute parsed.key?('ctx')
   end
+
+  # --- text that is not UTF-8 ------------------------------------------
+  # An HTTP body or a driver's message is ASCII-8BIT. A formatter that raises on
+  # it raises into the job that logged it, or loses the report of its failure.
+
+  def test_a_binary_message_next_to_a_non_ascii_context_is_logged
+    [Wurk::Logger::Formatters::Pretty, Wurk::Logger::Formatters::Plain,
+     Wurk::Logger::Formatters::WithoutTimestamp].each do |formatter|
+      line = Wurk::Context.with(tags: ['é']) { format_with(formatter.new, 'INFO', "body: \xE9".b) }
+
+      assert_includes line.b, " tags=é: body: \xE9\n".b, formatter.name
+    end
+  end
+
+  def test_a_binary_context_value_next_to_a_non_ascii_message_is_logged
+    line = Wurk::Context.with(body: "\xE9".b) { format_with(Wurk::Logger::Formatters::Plain.new, 'INFO', 'é') }
+
+    assert_includes line.b, " body=\xE9: é\n".b
+  end
+
+  def test_an_array_of_binary_and_other_text_is_logged
+    line = Wurk::Context.with(tags: ['é', "\xE9".b, [1, ["\xE8".b]]]) do
+      format_with(Wurk::Logger::Formatters::Plain.new, 'INFO', 'x')
+    end
+
+    assert_includes line.b, " tags=é,\xE9,1,\xE8: x\n".b
+  end
+
+  def test_an_object_whose_text_is_binary_is_logged
+    line = Wurk::Context.with(error: RuntimeError.new("\xE9".b)) do
+      format_with(Wurk::Logger::Formatters::Plain.new, 'INFO', 'é')
+    end
+
+    assert_includes line.b, " error=\xE9: é\n".b
+  end
+
+  def test_json_replaces_what_it_cannot_encode
+    context = { 'body' => "\xE9".b, tags: ["caf\xE9"], job: { 'args' => [{ 'n' => Float::NAN }] }, ok: 1 }
+    parsed = Wurk::Context.with(context) do
+      ::JSON.parse(format_with(Wurk::Logger::Formatters::JSON.new, 'INFO', "é \xE9".b))
+    end
+
+    assert_equal "é \uFFFD", parsed['msg']
+    assert_equal({ 'body' => "\uFFFD", 'tags' => ["caf\uFFFD"], 'job' => { 'args' => [{ 'n' => 'NaN' }] }, 'ok' => 1 },
+                 parsed['ctx'])
+  end
 end
 
 # Mutates process-global ENV via with_env, which is mutex-guarded so the class

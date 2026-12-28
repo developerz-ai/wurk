@@ -192,6 +192,28 @@ class ApiQueuesTest < Wurk::Test::UnitCase
     end
   end
 
+  # A producer in another language can push anything. What cannot be read costs
+  # the field it is in, as on the dashboard, not every other job on the page.
+  UNREADABLE_JOBS = {
+    'args' => '{"class":"A","jid":"odd","args":{"id":1}}',
+    'created_at' => '{"class":"A","jid":"odd","args":[],"created_at":"2026-01-02"}',
+    'error_message' => %({"class":"A","jid":"odd","args":[],"error_message":"caf\xE9"}),
+    'failed_at' => '{"class":"A","jid":"odd","args":[],"failed_at":"yesterday"}'
+  }.freeze
+
+  def test_one_unreadable_job_does_not_take_its_page_down
+    UNREADABLE_JOBS.each do |field, payload|
+      good = seed(Wurk::DeadSet.new, 2.0)
+      @pool.with { |c| c.call('ZADD', 'dead', 1.0, payload) }
+      @pool.with { |c| c.call('RPUSH', "queue:#{@queue}", payload) }
+
+      assert_equal [200, [good, 'odd']], page_of('/v1/dead'), field
+      assert_equal [200, ['odd']], page_of("/v1/queues/#{@queue}"), field
+      assert_only_lost field, get('/v1/dead')[2]['jobs'].last
+      @pool.with { |c| c.call('DEL', 'dead', "queue:#{@queue}") }
+    end
+  end
+
   # The router percent-decodes a captured segment, so a name containing '/'
   # is addressable — the same constraint config/routes.rb puts on the
   # dashboard's :name.
@@ -534,6 +556,18 @@ class ApiQueuesTest < Wurk::Test::UnitCase
   end
 
   private
+
+  def page_of(path)
+    status, _headers, body = get(path)
+    [status, body['jobs']&.map { |row| row['jid'] }]
+  end
+
+  # Text is shown with its bad bytes replaced; the other fields have no such reading.
+  def assert_only_lost(field, row)
+    assert_equal [field == 'error_message' ? 'caf�' : nil], [row.fetch(field)], field
+    assert_equal 'A', row['class'], field
+    assert_equal [], row['args'], field unless field == 'args'
+  end
 
   def app = @app ||= Wurk::API::App.new(config: config)
 

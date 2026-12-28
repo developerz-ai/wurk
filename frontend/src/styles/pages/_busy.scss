@@ -23,8 +23,10 @@
   }
 
   &__name {
+    min-width: 0;
     font-weight: 600;
     font-size: to-rem(15);
+    overflow-wrap: anywhere;
   }
 }
 
@@ -109,6 +111,11 @@
   align-items: center;
   gap: to-rem(4);
 
+  .badge {
+    max-width: 100%;
+    @include truncate;
+  }
+
   &__toggle {
     font-family: var(--font-mono);
     font-size: to-rem(10.5);
@@ -135,6 +142,11 @@
   align-items: center;
   gap: to-rem(6);
   margin-bottom: to-rem(14);
+
+  .chip {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
 
   .chip[aria-pressed='true'] {
     border-color: var(--accent);

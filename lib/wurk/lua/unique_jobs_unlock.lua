@@ -48,7 +48,10 @@ if not holds_lock then
     redis.call("LREM", queued, -1, job_id)
     redis.call("LREM", primed, -1, job_id)
   end
-  local others = redis.call("LLEN", queued) + redis.call("LLEN", primed) + redis.call("HLEN", locked)
+  -- Wurk's: a "1" is what an unlock leaves for a waiter, not a job. The gem counts it, so for
+  -- five seconds after an unlock a job without its push lock yielded to nobody and was dropped.
+  local signals = #redis.call("LPOS", queued, "1", "COUNT", 0)
+  local others = redis.call("LLEN", queued) - signals + redis.call("LLEN", primed) + redis.call("HLEN", locked)
   if others > 0 then
     log("Yielding to other lock holders")
     return nil

@@ -76,10 +76,22 @@ class WebRackAppTest < Wurk::Test::UnitCase
   end
 
   def test_get_serves_extension_route_at_its_own_path
-    status, _headers, body = Wurk::Web.call(env_for('GET', '/standalone'))
+    status, headers, body = Wurk::Web.call(env_for('GET', '/standalone'))
 
     assert_equal 200, status
     assert_includes body.join, 'standalone body'
+    assert_equal %w[SAMEORIGIN nosniff], headers.values_at('x-frame-options', 'x-content-type-options')
+  end
+
+  # Its own page says so (`/ext/broken`); every other page is still the dashboard's.
+  def test_an_extension_that_failed_to_register_does_not_take_the_dashboard_down
+    Wurk::Web.config.extensions.unshift(
+      { extension: Module.new { def self.registered(_app) = raise('boom') }, name: 'broken', index: 'broken' }
+    )
+    app = Wurk::Web.send(:standalone_app)
+
+    assert_equal 200, app.call(env_for('GET', '/api/queues'))[0]
+    assert_equal 200, app.call(env_for('GET', '/standalone'))[0]
   end
 
   def test_redirect_location_stays_in_the_root_url_space

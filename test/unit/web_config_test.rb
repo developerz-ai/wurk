@@ -372,6 +372,17 @@ class WebConfigTest < Wurk::Test::UnitCase
     end
   end
 
+  def test_read_only_from_env_reads_the_words_the_writer_reads
+    { 'true' => true, 'yes' => true, 'on' => true, '0' => false, 'false' => false, 'off' => false, '' => false }
+      .each do |value, expected|
+        with_env('WURK_WEB_READ_ONLY', value) do
+          Wurk::Web.reset_config!
+
+          assert_equal expected, Wurk::Web.config.read_only?, "WURK_WEB_READ_ONLY=#{value.inspect}"
+        end
+      end
+  end
+
   def test_read_only_blocks_mutating_request
     Wurk::Web.configure { |c| c.read_only = true }
     app = ->(_env) { [200, {}, ['should not run']] }

@@ -77,7 +77,7 @@ class UniqueJobsAbandonEnqueueTest < Wurk::Test::UnitCase
 
     assert_equal ['valid-first', 1], acquire('valid-first')
     assert_equal ['valid-second', 1], acquire('valid-second')
-    assert_nil acquire('over-limit')
+    assert_equal [nil, 'valid-second'], acquire('over-limit'), 'a refusal names the last to take a slot'
     assert_equal(%w[valid-first valid-second], Wurk.redis { |connection| connection.call('HKEYS', @keys[3]).sort })
     assert_equal(%w[1 1], Wurk.redis { |connection| connection.call('LRANGE', @keys[1], 0, -1) })
   end

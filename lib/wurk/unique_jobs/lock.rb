@@ -157,6 +157,7 @@ module Wurk
           strategy = strategy_for(origin)
           return if strategy.replace? && @attempt.positive?
 
+          strategy.holder = locksmith.holder if strategy.is_a?(OnConflict::Strategy)
           new_job_id = nil
           @attempt += 1
           strategy.call { new_job_id = lock if strategy.replace? }
@@ -167,6 +168,14 @@ module Wurk
           return callback_safely if locksmith.unlock
 
           reflect(:unlock_failed, item)
+        end
+
+        # An accepted job that lost its push lock is acknowledged without having run, as
+        # by the gem, which tells only a reflection.
+        def dropped(reflection)
+          log_warn("Did not run job with id (#{item[JID]}), so it is dropped: it no longer has the lock of " \
+                   "lock_digest: (#{item[LOCK_DIGEST]}) (#{job_details(item, locksmith.holder)})")
+          reflect(reflection, item)
         end
 
         def callback_safely
@@ -198,7 +207,7 @@ module Wurk
             yield
             item[JID]
           end
-          executed ? unlock_and_callback : reflect(:execution_failed, item)
+          executed ? unlock_and_callback : dropped(:execution_failed)
           nil
         rescue StandardError => e
           reflect(:execution_failed, item, e)
@@ -227,7 +236,7 @@ module Wurk
             yield
             item[JID]
           end
-          reflect(:execution_failed, item) unless executed
+          dropped(:execution_failed) unless executed
         end
       end
 
@@ -258,12 +267,13 @@ module Wurk
         # A run cut short by a shutdown keeps its lock, as one that crashed does:
         # the job is put back and re-enters it by jid. Released, it would go to
         # whoever waits, and the job would come back to a conflict, which drops,
-        # buries or re-pushes it. The gem releases it.
+        # buries or re-pushes it. An iterable job that stops to go on later is put
+        # back the same way, with its cursor under that jid. The gem releases both.
         def perform_and_unlock
           interrupted = false
           yield
           item[JID]
-        rescue Wurk::Shutdown
+        rescue Wurk::Shutdown, Wurk::Job::Interrupted
           interrupted = true
           raise
         ensure
@@ -289,7 +299,7 @@ module Wurk
           if locksmith.unlock || runtime_lock.locked?
             runtime_lock.execute { return yield }
           else
-            reflect(:unlock_failed, item)
+            dropped(:unlock_failed)
           end
         rescue StandardError
           reflect(:execution_failed, item)

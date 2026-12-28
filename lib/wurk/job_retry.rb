@@ -43,6 +43,11 @@ module Wurk
     # (JobLogger.failure?).
     class Dead < Skip; end
 
+    # An interrupted or rate-limited job that Redis would not take back. It did not fail, so no retry
+    # policy applies: with `retry: false` that would drop a job that is not over.
+    # Past both guards the Processor treats it as Redis failing, and requeues the job.
+    class RepushFailed < ::RedisClient::Error; end
+
     # Required registration producers use this explicit signal instead of an
     # ordinary host death-hook error, whose report-and-continue policy remains.
     class TerminalRegistrationFailed < ::RedisClient::Error; end
@@ -80,7 +85,7 @@ module Wurk
     # bubbles up so the swarm can drain.
     def global(jobstr, queue)
       yield
-    rescue Handled, Wurk::Shutdown
+    rescue Handled, RepushFailed, Wurk::Shutdown
       raise
     rescue Exception => e # rubocop:disable Lint/RescueException
       raise Wurk::Shutdown if exception_caused_by_shutdown?(e)
@@ -101,7 +106,7 @@ module Wurk
     # circuit `global`'s rescue.
     def local(jobinst, jobstr, queue)
       yield
-    rescue Handled, Wurk::Shutdown
+    rescue Handled, RepushFailed, Wurk::Shutdown
       raise
     rescue Exception => e # rubocop:disable Lint/RescueException
       raise Wurk::Shutdown if exception_caused_by_shutdown?(e)

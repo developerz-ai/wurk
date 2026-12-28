@@ -16,6 +16,10 @@ module Wurk
       # unnamed transactions.
       TRANSACTION_PREFIX = 'Wurk/'
 
+      # On every report of a job that will not run again: its death handlers ran,
+      # or are about to. A String, because Sentry stores `true` as "True".
+      DIED_TAG = { wurk_died: 'true' }.freeze
+
       module_function
 
       def apply(scope, job, queue)
@@ -24,6 +28,19 @@ module Wurk
         scope.set_tags(tags(job, queue))
         scope.set_context(CONTEXT_KEY, context(job, queue))
         scope
+      end
+
+      # Puts back what a job set. `scope` may hold what a host's own handler, wrapped
+      # around ours, has set by now: that stays, except where the job named the same key.
+      def restore(scope, left_behind)
+        tags = scope.tags
+        contexts = scope.contexts
+        extra = scope.extra
+        scope.update_from_scope(left_behind)
+        scope.set_level(left_behind.level) # which #update_from_scope leaves out
+        scope.set_tags(tags.merge(scope.tags))
+        scope.set_contexts(contexts.merge(scope.contexts))
+        scope.set_extras(extra.merge(scope.extra))
       end
 
       def transaction_name(job)

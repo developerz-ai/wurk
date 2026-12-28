@@ -3,6 +3,7 @@
 require 'json'
 require 'digest'
 require 'securerandom'
+require_relative 'job_util'
 require_relative 'lua'
 require_relative 'pool_checkout'
 
@@ -155,14 +156,15 @@ module Wurk
       end
 
       def concurrent(name, limit, wait_timeout: DEFAULT_WAIT_TIMEOUT, lock_timeout: DEFAULT_LOCK_TIMEOUT,
-                     policy: :raise, backoff: nil, ttl: DEFAULT_TTL)
+                     policy: :raise, backoff: nil, ttl: DEFAULT_TTL, reschedule: DEFAULT_RESCHEDULE)
         Concurrent.new(name,
                        limit: limit,
                        wait_timeout: wait_timeout,
                        lock_timeout: lock_timeout,
                        policy: policy,
                        backoff: backoff,
-                       ttl: ttl)
+                       ttl: ttl,
+                       reschedule: reschedule)
       end
 
       def bucket(name, count, interval, wait_timeout: DEFAULT_WAIT_TIMEOUT, backoff: nil,
@@ -187,21 +189,25 @@ module Wurk
                    reschedule: reschedule)
       end
 
-      def leaky(name, bucket_size, drain, wait_timeout: DEFAULT_WAIT_TIMEOUT, backoff: nil, ttl: DEFAULT_TTL)
+      def leaky(name, bucket_size, drain, wait_timeout: DEFAULT_WAIT_TIMEOUT, backoff: nil,
+                ttl: DEFAULT_TTL, reschedule: DEFAULT_RESCHEDULE)
         Leaky.new(name,
                   bucket_size: bucket_size,
                   drain: drain,
                   wait_timeout: wait_timeout,
                   backoff: backoff,
-                  ttl: ttl)
+                  ttl: ttl,
+                  reschedule: reschedule)
       end
 
-      def points(name, initial_points, refill_per_second, backoff: nil, ttl: DEFAULT_TTL)
+      def points(name, initial_points, refill_per_second, backoff: nil, ttl: DEFAULT_TTL,
+                 reschedule: DEFAULT_RESCHEDULE)
         Points.new(name,
                    initial: initial_points,
                    refill: refill_per_second,
                    backoff: backoff,
-                   ttl: ttl)
+                   ttl: ttl,
+                   reschedule: reschedule)
       end
 
       def unlimited(*_args, **_opts)
@@ -221,6 +227,7 @@ module Wurk
       end
 
       def interval_seconds(interval, allow_integer:)
+        interval = JobUtil.plain_seconds(interval)
         interval = interval.to_sym if interval.is_a?(String) && INTERVAL_UNITS.key?(interval.to_sym)
         case interval
         when Symbol

@@ -98,7 +98,10 @@ Other `f.job` options:
   argument; see [Chains](#chains). Implies `depends_on:` and can't be
   combined with it.
 - Ordinary job options (`queue:`, `retry:`, `track:`, …) — merged into the
-  payload the same way `perform_async` options are.
+  payload the same way `perform_async` options are. `expires_in:` and `deadline:`
+  count from the moment the node is put on its queue, however long it waited for
+  its dependencies, or from its `at:` if it has one. A job that expired unrun
+  counts as a success, as in a batch, so the flow goes on without it.
 
 `Wurk::Flow#expires_in(duration)` overrides the retention on every key the
 flow creates (default: the batch clock, 30 days). `Flow#run` returns `self`
@@ -184,6 +187,10 @@ The same validation pass also refuses: an empty flow (no `f.job` calls), a
 duplicate node name, a `depends_on:`/`pipe:` naming something nothing
 declares, and a handle that belongs to a different `Wurk::Flow` instance.
 
+`#run` can still refuse: arguments that are not JSON, a node that client
+middleware halts (its unique lock is taken, say). Nothing is written then, and the
+unique locks and throttle slots the other nodes had taken are given back.
+
 Note that `depends_on:` taking *only* handles returned by earlier `f.job`
 calls can never express a cycle — every edge would point backwards in
 declaration order. It's specifically the name-based forward reference (`f.job(B,
@@ -255,7 +262,10 @@ overridden.
 The result also has to outlive the job that wrote it, so a flow that pipes
 needs [`status_retention`](job-status.md) unset or above `0`. With `0` a result
 is deleted as soon as its job succeeds, and creating the flow raises
-`Wurk::Flow::InvalidGraph`.
+`Wurk::Flow::InvalidGraph`. The result is read by the callback job that releases the
+next link, so keep it for longer than your callback queue ever lags: 30 minutes
+(`status_ttl`) unless `status_retention` says otherwise. Past that the link is
+`broken`.
 
 If the upstream result is missing, withheld (an `encrypt: true` job stores
 no result to pipe), or exceeds the stored-result size cap and comes back

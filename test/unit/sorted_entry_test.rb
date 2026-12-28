@@ -167,11 +167,38 @@ class SortedEntryTest < Wurk::Test::UnitCase
     assert_in_delta(123.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
   end
 
+  # After a removal nobody answered, the entry can still be there, and the scheduler
+  # leases one by moving its score.
+  def test_putting_an_entry_back_leaves_one_that_is_still_there_alone
+    entry = add_entry(score: 123.0)
+    @pool.with { |c| c.call('ZADD', @parent.name, 456.0, entry.value) }
+
+    entry.restore_after_failed_push
+
+    assert_in_delta(456.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
+  end
+
   def test_add_to_queue_restores_the_entry_when_the_push_raises
     entry = add_entry(score: 77.0, item: base_item('tags' => 'not-an-array'))
 
     assert_raises(ArgumentError) { entry.add_to_queue }
     assert_equal([entry.value], @pool.with { |c| c.call('ZRANGE', @parent.name, 0, -1) })
+  end
+
+  # What Rack::Timeout raises into a dashboard request, or Ctrl-C into a console,
+  # while the push waits on a slow Redis.
+  %i[retry add_to_queue kill].each do |action|
+    define_method("test_#{action}_restores_the_entry_when_it_is_interrupted") do
+      entry = add_entry(score: 55.0)
+      # Stubbed per instance: the push and the kill are what an interrupt cuts short.
+      entry.define_singleton_method(:push_to_redis) { |_job| raise Interrupt }
+
+      Wurk::DeadSet.stub(:new, -> { raise Interrupt }) do
+        assert_raises(Interrupt) { entry.public_send(action) }
+      end
+
+      assert_in_delta(55.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
+    end
   end
 
   # With reliable_push! an open outage circuit takes a push into memory. The

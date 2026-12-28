@@ -55,7 +55,8 @@ with its queue contents.
 
 An **empty** `#jobs` block is legal: Wurk enqueues a `Wurk::Batch::Empty` no-op
 marker so the callbacks still fire rather than the batch hanging at `total: 0`
-forever.
+forever. It goes to the default queue, which is `default` unless
+`Sidekiq.default_job_options` names another.
 
 `perform_in` / `perform_at` inside the block work too — a scheduled job is
 registered into the batch at *creation* time (not at promotion), so `total` and
@@ -71,7 +72,7 @@ registered into the batch at *creation* time (not at promotion), so `total` and
 | `#callback_class` / `#callback_class=` | String or Class | The class a bare `"#method"` callback spec resolves against. A `Class` is normalized to its name; set it **before the first `#jobs` call** |
 | `#tags` / `#tags=` | Array&lt;String&gt; | Coerced to strings; indexed at `tags:<tag>` |
 | `#autoflush` / `#autoflush=` | `true` or positive Integer | How often `#jobs` writes what the block pushed |
-| `#linger` / `#linger=` | Integer seconds | Post-success retention override |
+| `#linger` / `#linger=` | Integer seconds | Post-success retention override, at least 30 seconds |
 | `#parent_bid` | String / nil | Set when flushed inside another batch's `#jobs` block |
 | `#parent` | `Sidekiq::Batch` / nil | Reopened parent batch |
 | `#mutable?` | Boolean | True until the first `#jobs` flush; false for a reopened batch |
@@ -230,6 +231,10 @@ Two things to know about the late path:
 - Registering for an event that **already fired** logs a warning and the
   callback never runs.
 
+A `:success` callback reads its batch when it runs, not when it is enqueued. Give
+a batch with a short `linger` more than its callback queue's usual latency, or the
+callback finds an empty `status`: no counts, no `parent_bid`.
+
 ---
 
 ## `Batch::Status`
@@ -364,7 +369,7 @@ terminal, and `#on` against it would only log the "already fired" warning.
 | Retry finally succeeds | jid leaves `failed`, `failures` -1, `pending` -1 |
 | Job exhausts retries (or `dead: false` discard) | jid moves `failed` → `b-<bid>-died`, leaves the live set, `:death` fires, batch joins `dead-batches`. **`pending` is not decremented** |
 | Dead job retried from the morgue and succeeds | jid rejoins the live set with no recount; when the died set drains, the death mark clears and `:success` becomes reachable again |
-| Batch invalidated | Jobs stay queued but the server middleware short-circuits them; they ack as successes without running |
+| Batch invalidated | Jobs stay queued but the server middleware short-circuits them; they ack as successes without running, and give back a unique lock (`unique_for:` or `lock:`) so the same work can be enqueued again. A `lock: :until_expired` stays until its TTL, as after a normal run |
 
 Because a death leaves `pending` untouched, a batch with a dead job reaches
 `:complete` (live set empty) but never `:success` — exactly the signal you want.
@@ -410,7 +415,7 @@ by `GET /api/batches` and `GET /api/batches/:bid`.
 | Phase | TTL | Constant |
 |---|---|---|
 | Pending (from first flush) | 30 days | `Batch::DEFAULT_EXPIRY_SECONDS`, override per batch with `expires_in` |
-| After `:success` fires | 24 hours | `Batch::POST_SUCCESS_EXPIRY_SECONDS`, override per batch with `linger=` |
+| After `:success` fires | 24 hours | `Batch::POST_SUCCESS_EXPIRY_SECONDS`, override per batch with `linger=` (at least `Batch::MIN_LINGER_SECONDS`, 30) |
 | Callback dedup markers at creation | 30 days (replaced by linger on success) | `Batch::CALLBACK_NOTIFY_TTL` |
 
 A batch costs one hash (`b-<bid>`) plus the sub-keys it actually needs —

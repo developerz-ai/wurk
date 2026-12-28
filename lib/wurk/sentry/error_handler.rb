@@ -11,12 +11,12 @@ module Wurk
     # unparseable payloads (`"Invalid JSON"`), the retry machinery's own
     # meta-errors, and job failures (`"Job raised exception"`).
     #
-    # A job failure is {Middleware}'s to report whenever the exception passed
-    # through it: the middleware holds the job's scope and has already applied
-    # the terminal-attempt policy, so reporting it here too would double it.
-    # What reaches this handler unseen raised outside the middleware — the
-    # class failed to load, the reloader or an earlier middleware raised — and
-    # gets the same policy and scope here.
+    # A job failure that passed through {Middleware} was reported there if it was
+    # the last attempt, and by {DeathHandler} if the job died early. This handler
+    # runs after both, so it knows the job is still alive when it reports the
+    # attempt `report_after_attempts:` asks for. What reaches it unseen raised
+    # outside the middleware (the class failed to load, the reloader or an
+    # earlier middleware raised) and gets the terminal-attempt policy here.
     #
     # Handler signature is Sidekiq's: `call(exception, context_hash, config)`.
     class ErrorHandler
@@ -27,8 +27,19 @@ module Wurk
       # that raised, so the slot is never read across threads.
       SEEN_BY_MIDDLEWARE = :wurk_sentry_seen_by_middleware
 
-      def self.seen_by_middleware!(exception)
+      # The scope that exception was raised in: whoever reports it later does so with
+      # the tags, contexts and user the job set. Held until this handler has seen the
+      # failure, or until the thread's next job when the failure never gets here (a
+      # reschedule).
+      JOB_SCOPE = :wurk_sentry_job_scope
+
+      def self.seen_by_middleware!(exception, scope = nil)
         Thread.current[SEEN_BY_MIDDLEWARE] = exception
+        Thread.current[JOB_SCOPE] = scope
+      end
+
+      def self.seen_by_middleware?(exception)
+        Thread.current[SEEN_BY_MIDDLEWARE].equal?(exception)
       end
 
       # The exception this thread last captured, for {DeathHandler}'s dedupe.
@@ -43,8 +54,19 @@ module Wurk
       end
 
       def self.forget_thread!
-        Thread.current[SEEN_BY_MIDDLEWARE] = nil
-        Thread.current[REPORTED_ON_THREAD] = nil
+        seen_by_middleware!(nil)
+        reported!(nil)
+      end
+
+      # Reports a job's failure from outside {Middleware}: in the scope the job
+      # left behind, or in one built from the payload when it left none.
+      def self.capture_job(exception, job, **options)
+        reported!(exception)
+        left_behind = Thread.current[JOB_SCOPE] if seen_by_middleware?(exception)
+        ::Sentry.with_scope do |scope|
+          left_behind ? JobContext.restore(scope, left_behind) : JobContext.apply(scope, job, job['queue'])
+          Wurk::Sentry.capturing(exception) { ::Sentry.capture_exception(exception, **options) }
+        end
       end
 
       # Transport blips the pool already retried before re-raising. Wurk's
@@ -86,7 +108,9 @@ module Wurk
 
           extra[:suppressed] = suppressed if suppressed.positive?
         end
-        ::Sentry.capture_exception(exception, extra: extra, tags: tags_for(context))
+        Wurk::Sentry.capturing(exception) do
+          ::Sentry.capture_exception(exception, extra: extra, tags: tags_for(context))
+        end
         nil
       end
 
@@ -118,25 +142,22 @@ module Wurk
       end
 
       def capture_job_failure(exception, context, config)
-        return nil if claimed_by_middleware?(exception)
-
-        job = context[:job]
-        return nil unless RetryPolicy.report?(job, nil, config, @report_after_attempts)
-
-        ::Sentry.with_scope do |scope|
-          JobContext.apply(scope, job, job['queue'])
-          ::Sentry.capture_exception(exception, extra: extra_for(context), tags: tags_for(context))
-        end
-        self.class.reported!(exception)
+        report_job(exception, context, config) unless self.class.reported?(exception)
         nil
+      ensure
+        self.class.seen_by_middleware!(nil)
       end
 
-      def claimed_by_middleware?(exception)
-        seen = Thread.current[SEEN_BY_MIDDLEWARE]
-        return false unless seen.equal?(exception)
+      def report_job(exception, context, config)
+        job = context[:job]
+        seen = self.class.seen_by_middleware?(exception)
+        died = !seen && RetryPolicy.terminal?(job, nil, config)
+        return unless died || RetryPolicy.early?(job, @report_after_attempts)
+        return self.class.capture_job(exception, job) if seen
 
-        Thread.current[SEEN_BY_MIDDLEWARE] = nil
-        true
+        tags = tags_for(context)
+        tags.merge!(JobContext::DIED_TAG) if died
+        self.class.capture_job(exception, job, extra: extra_for(context), tags: tags)
       end
 
       # Same rule as {JobContext}: job arguments never reach Sentry. `jobstr`

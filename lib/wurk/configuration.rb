@@ -132,7 +132,11 @@ module Wurk
       safe_ctx = cfg.redacted_context(safe_ctx) if cfg.respond_to?(:redacted_context)
       Wurk::Context.with(safe_ctx) do
         dev = $DEBUG || ENV['WURK_DEBUG'] || cfg.logger.debug?
-        msg = dev ? ex.full_message : ex.detailed_message
+        msg = begin
+          dev ? ex.full_message : ex.detailed_message
+        rescue StandardError => e
+          "#{ex.class} (its message raised #{e.class})"
+        end
         level = REDIS_ERROR_CLASSES.any? { |k| ex.is_a?(k) } ? :warn : :info
         cfg.logger.public_send(level) { msg }
       end
@@ -297,8 +301,8 @@ module Wurk
       @web_redis_pool&.reload!
     end
 
-    def new_redis_pool(size, name = 'custom')
-      build_redis_pool(size: size, name: name)
+    def new_redis_pool(size, name = 'custom', **)
+      build_redis_pool(size: size, name: name, **)
     end
 
     def redis(idempotent: false, &)
@@ -678,7 +682,7 @@ module Wurk
     #   inherit; App layers mode 1's inherited flag over it.
     def api_read_only?
       value = @options[:api_read_only]
-      value.nil? ? ENV['WURK_API_READ_ONLY'] == '1' : value
+      value.nil? ? truthy_setting?(ENV['WURK_API_READ_ONLY'].to_s) : value
     end
 
     # @return [Integer, nil] requests one token may make per interval.

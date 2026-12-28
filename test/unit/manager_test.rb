@@ -340,6 +340,37 @@ class ManagerTest < Wurk::Test::UnitCase
     assert_operator elapsed, :<, 5, "stop waited #{elapsed.round(1)}s on processors that were never started"
   end
 
+  class FinishingJob
+    include Wurk::Job
+
+    GATE = Queue.new
+    RUNS = Queue.new
+
+    def perform
+      RUNS << jid
+      GATE.pop
+    end
+  end
+
+  # Redis stalls as the last job is ACKed, the deadline passes, Redis answers again.
+  # The interrupt used to take the ACK with it: the payload stayed in the private list
+  # and the finished job ran a second time.
+  def test_hard_shutdown_keeps_the_ack_it_interrupted
+    @capsule.concurrency = 1
+    payload = Wurk.dump_json('class' => FinishingJob.name, 'jid' => 'f1', 'args' => [])
+    @pool.with { |c| c.call('LPUSH', @public_queue, payload) }
+    mgr = Wurk::Manager.new(@capsule)
+    mgr.start
+    FinishingJob::RUNS.pop
+    mgr.quiet
+    stalled = stall_next_redis_call
+    FinishingJob::GATE << :finish
+    stalled.pop
+    mgr.hard_shutdown
+
+    assert_equal([0, 0], @pool.with { |c| [c.call('LLEN', private_queue), c.call('LLEN', @public_queue)] })
+  end
+
   def test_hard_shutdown_bulk_requeues_inflight_jobs_then_kills_threads
     mgr = Wurk::Manager.new(@capsule)
     uow_a = make_uow('payload-a')
@@ -921,6 +952,20 @@ class ManagerTest < Wurk::Test::UnitCase
   end
 
   private
+
+  # One checkout hangs until it is interrupted. Returns a queue that says when it does.
+  def stall_next_redis_call
+    stalled = Queue.new
+    first = true
+    @capsule.define_singleton_method(:redis) do |**opts, &blk|
+      next super(**opts, &blk) unless first
+
+      first = false
+      stalled << true
+      sleep
+    end
+    stalled
+  end
 
   def private_queue
     Wurk::Fetcher::Reliable.private_queue_name(@public_queue)

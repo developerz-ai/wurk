@@ -8,6 +8,15 @@ module Wurk
       LABEL_ESCAPES = { '\\' => '\\\\', '"' => '\\"', "\n" => '\\n' }.freeze
       LABEL_ESCAPES_RE = /[\\"\n]/
 
+      # Prometheus refuses a whole scrape over one label that is not UTF-8, and
+      # redis-client answers such a name as ASCII-8BIT. The bytes that are not are
+      # spelled out (`caf\xE9`): one replacement character for all of them would give
+      # two queues the same series.
+      def self.utf8(value)
+        ::String.new(value.to_s, encoding: ::Encoding::UTF_8)
+                .scrub { |bytes| bytes.each_byte.map { |byte| format('\x%02X', byte) }.join }
+      end
+
       private
 
       def counter(out, name, help, value)
@@ -34,7 +43,7 @@ module Wurk
       end
 
       def escape(value)
-        value.to_s.gsub(LABEL_ESCAPES_RE, LABEL_ESCAPES)
+        Exposition.utf8(value).gsub(LABEL_ESCAPES_RE, LABEL_ESCAPES)
       end
 
       # Microseconds: a Redis round trip is a few hundred of them.

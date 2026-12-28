@@ -5,11 +5,12 @@ module Wurk
     # A job deleted through the API (dashboard, `Sidekiq::Queue#clear`,
     # `ScheduledSet#delete`, ...) gives its lock back, as the gem's
     # `sidekiq_unique_ext` makes it. Prepended once, when this module loads.
-    # The gem recomputes a digest for every deleted job; a payload that carries
-    # no `lock_digest` never took a lock, so it costs nothing here.
+    # The gem recomputes a digest for every deleted job and deletes that lock whoever
+    # holds it; here a job gives back only its own, and a payload that carries no
+    # `lock_digest` never took a lock, so it costs nothing.
     module APIExtension
       def self.release(item)
-        Unlockable.delete!(item) if item.is_a?(::Hash) && item[LOCK_DIGEST]
+        Unlockable.release(item) if item.is_a?(::Hash) && item[LOCK_DIGEST]
       end
 
       # A member that is not a job holds no lock; the set's own handling of it
@@ -64,6 +65,15 @@ module Wurk
         end
       end
 
+      # The dashboard's delete of one queued job goes through it.
+      module DeleteJob
+        def delete_job(jid)
+          deleted = super
+          APIExtension.release_raw(deleted) if deleted
+          deleted
+        end
+      end
+
       module JobSet
         def delete_by_value(name, value)
           removed = super
@@ -76,7 +86,7 @@ module Wurk
         Wurk::SortedEntry.prepend(SortedEntry)
         Wurk::ScheduledSet.prepend(ScheduledSet)
         Wurk::JobRecord.prepend(JobRecord)
-        Wurk::Queue.prepend(ClearEach)
+        Wurk::Queue.prepend(ClearEach, DeleteJob)
         Wurk::JobSet.prepend(ClearEach, JobSet)
       end
     end

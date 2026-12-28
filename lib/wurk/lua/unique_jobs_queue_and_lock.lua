@@ -2,6 +2,8 @@
 -- Wurk::UniqueJobs::Locksmith#lock without a wait. Every key it touches is in KEYS.
 -- KEYS = [digest, queued, primed, locked, info, changelog, digests, expiring_digests]
 -- ARGV = [jid, pttl, lock_type, limit, lock_score, now, max_history, script_name]
+-- Wurk's: a refusal is {false, the jid that has the lock}, where the gem answers nil. With a
+-- limit above 1 it is one of the holders, the last to take a slot while the digest names it.
 local digest, queued, locked, info, changelog, digests, expiring = KEYS[1], KEYS[2], KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8]
 local job_id, pttl, lock_type, limit, lock_score = ARGV[1], tonumber(ARGV[2]), ARGV[3], tonumber(ARGV[4]), ARGV[5]
 local now, max_history, script_name = tonumber(ARGV[6]), tonumber(ARGV[7]), ARGV[8]
@@ -37,7 +39,7 @@ if limit <= 1 then
       return duplicate()
     end
     log("Limited")
-    return nil
+    return { false, redis.call("HRANDFIELD", locked) }
   end
   redis.call("SET", digest, job_id)
 else
@@ -55,12 +57,12 @@ else
       redis.call("SET", digest, job_id)
     else
       log("Limit exceeded", prev_jid)
-      return nil
+      return { false, prev_jid }
     end
   end
   if limit <= redis.call("HLEN", locked) then
     log("Limited")
-    return nil
+    return { false, redis.call("HRANDFIELD", locked) }
   end
 end
 

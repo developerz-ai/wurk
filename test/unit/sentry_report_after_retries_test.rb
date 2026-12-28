@@ -67,7 +67,7 @@ class SentryReportAfterRetriesTest < Wurk::Test::UnitCase
 
   def test_a_kill_from_sidekiq_retry_in_reports_once_on_the_first_attempt
     assert_equal 1, events_from_attempt(KilledEarlyJob, payload(KilledEarlyJob))
-    assert_equal({ wurk_context: 'dead' }, FakeSentry.captured.last[:options][:tags])
+    assert_equal({ wurk_context: 'dead', wurk_died: 'true' }, FakeSentry.captured.last[:options][:tags])
   end
 
   def test_a_discard_from_sidekiq_retry_in_reports_once

@@ -302,6 +302,19 @@ class SwarmTest < Wurk::Test::UnitCase
     refute_same @config.redis_pool, pool, 'the supervisor must not draw on a capsule pool'
   end
 
+  # Both probes run on the supervise loop and come round again by themselves. The
+  # pool's backoff slept there, and a TERM waited behind it: 18s with Redis stalled.
+  def test_a_probe_never_waits_out_the_pool_retries
+    @config.redis = { url: 'redis://127.0.0.1:1' }
+    retried = []
+    @config.on_redis_error { |info| retried << info[:retried] }
+    swarm = owner_swarm
+
+    refute swarm.send(:heartbeat_seen?, 999_999)
+    assert_raises(RedisClient::CannotConnectError) { swarm.send(:child_beats, [999_999]) }
+    assert_equal [false, false], retried
+  end
+
   # Every fork — boot, crash respawn, rolling restart, memory recycle — runs
   # through `fork_child`, and the probe reopens the pool between them, so the
   # close belongs immediately before Process.fork rather than only at boot.

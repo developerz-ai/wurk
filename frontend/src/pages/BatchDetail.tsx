@@ -5,6 +5,7 @@ import { useParams } from '@solidjs/router';
 import { t } from '../i18n';
 import { formatNumber, relativeTime } from '../utils';
 import { SkeletonCards } from '../components/Skeleton';
+import { RefreshError } from '../components/RefreshError';
 import { appHref, basePath } from '../basePath';
 import { getJSON } from '../http';
 
@@ -33,7 +34,7 @@ function Field(props: { label: string; children: JSX.Element }) {
       <span style={{ 'font-size': '11px', color: 'var(--text-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
         {props.label}
       </span>
-      <span style={{ 'font-variant-numeric': 'tabular-nums' }}>{props.children}</span>
+      <span style={{ 'font-variant-numeric': 'tabular-nums', 'overflow-wrap': 'anywhere' }}>{props.children}</span>
     </div>
   );
 }
@@ -88,7 +89,9 @@ export default function BatchDetail() {
           </div>
         </div>
       </Match>
-      <Match when={q.isError || !q.data}>
+      {/* Gate on the payload, not isError: a failed background poll flips isError
+          while the last good payload is still cached. RefreshError says so inline. */}
+      <Match when={!q.data}>
         <div class="empty-state" style={{ color: 'var(--danger)' }}>{t('common.error')}</div>
       </Match>
       <Match when={q.data}>
@@ -97,6 +100,7 @@ export default function BatchDetail() {
           const pct = () => (data().total > 0 ? Math.round((done() / data().total) * 100) : 0);
           return (
             <div>
+              <RefreshError when={q.isError} />
               <div class="section-header" style={{ gap: '0.75rem' }}>
                 <a href={appHref('/batches')} class="btn btn-sm">← {t('nav.batches')}</a>
                 <h1 class="page-title" style={{ margin: 0, 'font-family': 'monospace', 'font-size': '16px' }}>{data().bid}</h1>
@@ -109,7 +113,7 @@ export default function BatchDetail() {
               </div>
 
               <Show when={data().description}>
-                <p style={{ color: 'var(--text-muted)', 'margin-top': 0 }}>{data().description}</p>
+                <p style={{ color: 'var(--text-muted)', 'margin-top': 0, 'overflow-wrap': 'anywhere' }}>{data().description}</p>
               </Show>
 
               <div

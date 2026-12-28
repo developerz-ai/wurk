@@ -205,6 +205,56 @@ class UniqueJobsApiTest < Wurk::Test::UnitCase
     refute free.call('record'), 'the lock just taken again must hold'
   end
 
+  # The dashboard deletes one queued job by jid through it.
+  def test_api_extension_releases_when_a_queued_job_is_deleted_by_jid
+    queue_class = Class.new(Wurk::Queue) { prepend UJ::APIExtension::DeleteJob }
+    job = lock!(Jobs::Plain, 'fast')
+    raw = Wurk.dump_json(job)
+    Wurk.redis { |c| c.call('LPUSH', 'queue:default', raw) }
+
+    assert_equal raw, queue_class.new('default').delete_job(job['jid'])
+    assert_empty UJ::Lock.new(job['lock_digest']).locked_jids
+    assert_nil queue_class.new('default').delete_job(job['jid'])
+  end
+
+  # A duplicate that `on_conflict: :reject` buried carries the digest of the lock it
+  # was refused. Clearing the dead set freed every one of those locks.
+  def test_deleting_a_refused_duplicate_leaves_the_holders_lock_alone
+    dead_class = Class.new(Wurk::DeadSet) { prepend UJ::APIExtension::ClearEach }
+    holder = lock!(Jobs::Plain, 'busy')
+    Wurk::DeadSet.new.kill(Wurk.dump_json(holder.merge('jid' => 'refused')), notify_failure: false)
+    dead_class.new.clear
+
+    assert_equal 0, Wurk::DeadSet.new.size
+    assert_equal [holder['jid']], UJ::Lock.new(holder['lock_digest']).locked_jids
+  end
+
+  # An interrupted job goes back to its queue with its runtime lock.
+  def test_deleting_an_interrupted_job_frees_its_runtime_lock
+    record_class = Class.new(Wurk::JobRecord) { prepend UJ::APIExtension::JobRecord }
+    job = UJ::Job.prepare(item(Jobs::Waiting, 1))
+    raw = Wurk.dump_json(job)
+    assert_raises(Wurk::Shutdown) { perform(job) { raise Wurk::Shutdown } }
+    runtime = UJ::Lock.new("#{Wurk.load_json(raw)['lock_digest']}:RUN")
+
+    assert_equal [job['jid']], runtime.locked_jids, 'precondition: the interrupted run kept its lock'
+    record_class.new(raw, 'default').delete
+
+    assert_empty runtime.locked_jids
+    assert_equal 0, UJ::Digests.new.count
+  end
+
+  # A job on its way into the lock: its entry and the digest it claimed stay.
+  def test_a_death_leaves_a_waiting_job_its_place
+    job = UJ::Job.prepare(item(Jobs::Plain, 'waited'))
+    waiter = UJ::Locksmith.new(job.merge('jid' => 'waiter'))
+    UJ.redis { |conn| waiter.send(:run_script, :unique_jobs_queue, conn, waiter.send(:argv)) }
+    UJ::Server::DEATH_HANDLER.call(job, RuntimeError.new('dead'))
+
+    assert_equal ['waiter'], UJ::Lock.new(job['lock_digest']).queued_jids
+    assert_equal('waiter', Wurk.redis { |c| c.call('GET', job['lock_digest']) })
+  end
+
   # A delete that loses a race reports it, as the set's own delete does, and
   # leaves the lock to whoever removed the job.
   def test_api_extension_deletes_return_what_the_set_returned

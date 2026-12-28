@@ -44,7 +44,7 @@ class LuaTest < Wurk::Test::UnitCase
          batch_link_child callback_publish callback_recover callback_scan_checkpoint
          callback_plan_reserve callback_plan_prepare callback_plan_progress callback_plan_finish callback_root_publish
          terminal_claim terminal_death_ack terminal_due terminal_register terminal_replay terminal_settle
-         fast_delete_window release_if_owner leader_campaign cron_claim_fire
+         fast_delete_window release_if_owner leader_campaign cron_claim_fire sidekiq_cron_claim
          limiter_register limiter_list_sweep
          limiter_concurrent_acquire limiter_concurrent_release limiter_concurrent_status
          limiter_bucket_acquire limiter_window_acquire limiter_window_status limiter_leaky_acquire
@@ -53,7 +53,7 @@ class LuaTest < Wurk::Test::UnitCase
          flow_create flow_advance flow_fail flow_abandon
          unique_jobs_queue_and_lock unique_jobs_queue unique_jobs_lock unique_jobs_unlock unique_jobs_delete
          unique_jobs_delete_by_digest unique_jobs_delete_job_by_digest unique_jobs_delete_job_from_set
-         unique_jobs_refresh
+         unique_jobs_refresh unique_jobs_release unique_jobs_reap
          unique_jobs_claim unique_jobs_abandon_enqueue unique_jobs_primed_ttl count_death kill_page].sort,
       Wurk::Lua::SCRIPTS.keys.sort
     )

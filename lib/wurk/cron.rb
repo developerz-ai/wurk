@@ -8,6 +8,7 @@ require_relative 'client'
 require_relative 'timer_loop'
 require_relative 'cron/schedule_search'
 require_relative 'cron/missed_ticks'
+require_relative 'cron/fire_marks'
 
 module Wurk
   # Sidekiq Enterprise periodic jobs. Pure leader-driven cron — only the
@@ -806,6 +807,7 @@ module Wurk
     class Poller
       include Component
       include MissedTicks
+      include FireMarks
 
       # Each process ticks at its own offset past the minute, or a fleet would check
       # the leader lock in one instant. The floor keeps a wait that returns a hair
@@ -1027,19 +1029,6 @@ module Wurk
         nil
       end
 
-      # Compare-and-swap the fire marks: only the tick still looking at the
-      # mark it read wins the slot. Manual `#fire` deliberately skips this —
-      # an operator-requested run contends with no schedule slot.
-      def claim_fire?(loop_obj, mark, fired_at, future)
-        @config.redis do |c|
-          Wurk::Lua::Loader.eval_cached(
-            c, :cron_claim_fire,
-            keys: ["#{LOOP_PREFIX}#{loop_obj.lid}"],
-            argv: [mark, fired_at.to_s, future.nil? ? '' : future.to_s]
-          )
-        end == 1
-      end
-
       # The slot is already claimed, so a failed push loses this occurrence
       # instead of leaving the next tick to fire it again. Ent leader election
       # is explicitly best-effort coordination (sidekiq-ent.md §6), so a missed
@@ -1094,36 +1083,9 @@ module Wurk
         job.provider_job_id if job.respond_to?(:provider_job_id)
       end
 
-      def read_fire_marks(lid)
-        parse_fire_marks(@config.redis { |c| c.call('HMGET', "#{LOOP_PREFIX}#{lid}", 'lf', 'nf') })
-      end
-
-      # Third element is the raw `nf` string — the CAS token for #claim_fire.
-      # Comparing the bytes Redis holds, not the parsed integer, keeps the
-      # token exact regardless of how the value was written. A missing or
-      # empty `nf` is nil, not 0.
-      def parse_fire_marks((prev_fire, next_fire))
-        next_fire = nil if next_fire.nil? || next_fire.empty?
-        [prev_fire&.to_i, next_fire&.to_i, next_fire]
-      end
-
       def record_fire(loop_obj, jid, fired_at, future)
         write_fire_marks(loop_obj.lid, fired_at, future)
         record_history(loop_obj, jid, fired_at)
-      end
-
-      # Unconditional mark write, for the manual `#fire` path only. The
-      # scheduled path advances the marks through #claim_fire instead.
-      def write_fire_marks(lid, fired_at, future)
-        key = "#{LOOP_PREFIX}#{lid}"
-        @config.redis do |c|
-          if future.nil?
-            c.call('HSET', key, 'lf', fired_at.to_s)
-            c.call('HDEL', key, 'nf')
-          else
-            c.call('HSET', key, 'lf', fired_at.to_s, 'nf', future.to_s)
-          end
-        end
       end
 
       def record_history(loop_obj, jid, fired_at)

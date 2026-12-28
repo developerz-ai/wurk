@@ -235,6 +235,23 @@ class TelemetryServerMiddlewareTest < Wurk::Test::UnitCase
     end
   end
 
+  # A Skip too, but whoever raised it has put the job in the dead set.
+  def test_a_job_moved_to_the_dead_set_is_a_span_error
+    with_otel do
+      assert_raises(Wurk::JobRetry::Dead) do
+        perform(job) do
+          raise ArgumentError, 'may quote an argument'
+        rescue ArgumentError
+          raise Wurk::JobRetry::Dead
+        end
+      end
+    end
+
+    assert_equal 'Job moved to the dead set: ArgumentError', span.status&.description
+    assert_empty span.exceptions
+    assert_equal 1, span.finishes
+  end
+
   def test_a_failing_job_records_the_exception_and_an_error_status
     boom = ArgumentError.new('boom')
 

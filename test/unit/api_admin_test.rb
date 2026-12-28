@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/reply_dropping_proxy'
 require 'wurk/api/app'
 require 'json'
 require 'securerandom'
@@ -159,6 +160,21 @@ class ApiAdminTest < Wurk::Test::UnitCase
     refute_nil Wurk::Queue.new(@queue).find_job(jid)
   end
 
+  # Redis emptied the queue and the connection dropped before it could say so.
+  # Told that nothing had happened, the resend emptied what came in since.
+  def test_a_clear_whose_reply_was_lost_is_not_run_again
+    key = { 'HTTP_IDEMPOTENCY_KEY' => "l-#{@ns}" }
+    status, = losing_the_reply_to_clear { post("/v1/queues/#{@queue}/clear", headers: key) }
+    jid = Wurk::Client.new.push(job)
+
+    assert_equal 503, status
+
+    status, _headers, body = post("/v1/queues/#{@queue}/clear", headers: key)
+
+    assert_equal [409, 'request_in_progress'], [status, body['type']]
+    refute_nil Wurk::Queue.new(@queue).find_job(jid)
+  end
+
   def test_clear_takes_a_name_with_a_space
     Wurk::Client.new.push(job.merge('queue' => "#{@queue} b"))
     status, _headers, body = post("/v1/queues/#{@queue}%20b/clear")
@@ -232,6 +248,21 @@ class ApiAdminTest < Wurk::Test::UnitCase
 
   def job(**fields)
     { 'class' => "ApiAdminWorker#{@ns}", 'args' => [], 'queue' => @queue }.merge(fields.transform_keys(&:to_s))
+  end
+
+  # Neither the first try nor redis-client's own second one hears that it worked.
+  def losing_the_reply_to_clear
+    proxy = Wurk::Test::ReplyDroppingProxy.new(Wurk::Test.redis_url)
+    pool = Wurk::RedisPool.new(size: 1, url: proxy.url, reconnect_attempts: 1)
+    proxy.drop_reply_to(/UNLINK/, times: 2)
+    outer = Thread.current[:wurk_capsule]
+    Thread.current[:wurk_capsule] = Struct.new(:redis_pool).new(pool)
+
+    yield.tap { assert_equal 2, proxy.dropped }
+  ensure
+    Thread.current[:wurk_capsule] = outer
+    pool&.disconnect!
+    proxy&.stop!
   end
 
   def seed(set, fields = {}, at: Time.now.to_f + 60)

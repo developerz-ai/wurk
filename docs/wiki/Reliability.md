@@ -13,9 +13,10 @@ The payload sits in that per-process **private list** for the whole of `perform`
 | Death | Mechanism |
 |---|---|
 | `SIGTERM` drain | Pending ACKs flushed, then whatever is still running at `shutdown_timeout` is moved private list → public queue by an LREM-guarded `RPUSH` |
-| `SIGKILL`, OOM, vanished host | The reaper: a scoped `SCAN` every 60s and a full keyspace pass hourly, both behind a `SET NX EX` lock so exactly one process in the fleet sweeps, plus an unguarded boot-time sweep so a replacement recovers its dead sibling immediately |
+| `SIGKILL` or OOM of a swarm child | The swarm parent: it reaps the child and puts its jobs back on their queues at once |
+| A lost host, a killed `wurk` or a killed swarm parent | The reaper: a `SCAN` over every private list, every 60s and at boot, behind a `SET NX EX` lock so about one process in the fleet sweeps |
 
-Liveness is decided per owner: same host *and* same process nonce ⇒ `Process.kill(0, pid)`, authoritative and instant; any other incarnation ⇒ the heartbeat, which has a 60s TTL and so can lag reclaim by up to a minute.
+Liveness is decided per owner: same host *and* same process nonce ⇒ `Process.kill(0, pid)`, authoritative and instant; any other incarnation ⇒ the heartbeat, which has a 60s TTL, followed by a 30s grace. Measured: a swarm child's jobs are back in under a second, a restarted pod's after about 90s, a lost host's after 90-141s.
 
 ## Duplicate execution is the price, and it is real
 

@@ -35,7 +35,7 @@
   fragment: |-
     def expired   = date_stat_hash('expired')
 - entry: '`Stats#expired`/`reset` extend the OSS Stats surface'
-  anchor: 'lib/wurk/middleware/expiry.rb#L105-L108'
+  anchor: 'lib/wurk/middleware/expiry.rb#L107-L110'
   fragment: |-
     def drop(job)
       Wurk::Processor::EXPIRED.incr
@@ -54,7 +54,7 @@
   fragment: |-
     def allowed?(env)
 - entry: '`Sidekiq::Web` outside Rails serves Wurk''s SPA dashboard, not upstream''s ERB pages'
-  anchor: 'test/unit/web_dashboard_standalone_test.rb#L186-L196'
+  anchor: 'test/unit/web_dashboard_standalone_test.rb#L245-L255'
   fragment: |-
     def test_client_routes_get_the_shell_with_the_mount_base
 - entry: '`Chain#add` honours a class-declared `outer_of` ordering anchor'
@@ -71,7 +71,7 @@
 
       Array(klass.outer_of)
 - entry: '`Chain#add` honours a class-declared `outer_of` ordering anchor'
-  anchor: 'lib/wurk/batch/server_middleware.rb#L48-L69'
+  anchor: 'lib/wurk/batch/server_middleware.rb#L50-L71'
   fragment: |-
     anchors << Wurk::Middleware::Expiry if defined?(Wurk::Middleware::Expiry)
     anchors << Wurk::Limiter::ServerMiddleware if defined?(Wurk::Limiter::ServerMiddleware)
@@ -104,22 +104,22 @@
       def redis_pool
         Wurk.configuration.web_redis_pool
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/configuration.rb#L314-L321'
+  anchor: 'lib/wurk/configuration.rb#L318-L325'
   fragment: |-
     def web_pool_size
       @options[:web_pool_size] || WEB_POOL_DEFAULT_SIZE
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/configuration.rb#L336-L338'
+  anchor: 'lib/wurk/configuration.rb#L340-L342'
   fragment: |-
     def web_redis_pool
       @web_redis_pool ||= build_redis_pool(size: web_pool_size, name: 'web', pool_timeout: WEB_POOL_TIMEOUT)
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/configuration.rb#L1324-L1328'
+  anchor: 'lib/wurk/configuration.rb#L1328-L1332'
   fragment: |-
     def build_redis_pool(size:, name:, **overrides)
       RedisPool.new(size: size, name: name, on_error: method(:dispatch_redis_error),
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'lib/wurk/swarm.rb#L406-L410'
+  anchor: 'lib/wurk/swarm.rb#L415-L419'
   fragment: |-
     # Step 3.
     def close_parent_sockets
@@ -130,7 +130,7 @@
     def reconnect_after_fork
       @config.reset_redis_pools!
 - entry: 'Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported'
-  anchor: 'test/unit/web_config_test.rb#L531-L542'
+  anchor: 'test/unit/web_config_test.rb#L542-L553'
   fragment: |-
     refute_respond_to Sidekiq::Web, :redis_pool
     refute_respond_to Sidekiq::Web, :redis_pool=

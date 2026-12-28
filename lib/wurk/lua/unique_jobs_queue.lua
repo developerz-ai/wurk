@@ -27,6 +27,13 @@ end
 if not redis.call("SET", digest, job_id, "NX") then
   local prev_jid = redis.call("GET", digest)
   if prev_jid == job_id then
+    -- Wurk's: an earlier try of this jid can have left the digest and no entry in the line
+    -- (cut off between its BLMOVE and the lock script). The gem leaves it so, and the jid then
+    -- waits for an entry nobody pushes, and is refused a lock nobody holds.
+    if not redis.call("LPOS", queued, job_id) then
+      redis.call("LPUSH", queued, job_id)
+      if pttl and pttl > 0 then redis.call("PEXPIRE", queued, pttl) end
+    end
     log("Duplicate")
     return job_id
   end

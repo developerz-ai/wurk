@@ -2,7 +2,7 @@
 
 A job that walks a million records is a job that cannot survive a deploy. Your
 process gets a `TERM`, the shutdown timeout expires, the thread is killed, and
-the work restarts from record zero on the next boot — or worse, gets retried
+the next worker starts again from record zero — or worse, gets retried
 from zero and re-sends 400,000 emails.
 
 An **iterable job** inverts that. You don't write a loop; you hand Wurk an
@@ -211,15 +211,19 @@ Redis writes.
 | `TERM` / `INT` | the loop sees `interrupted?` at the next iteration boundary | **final** flush, `on_stop`, then a head-of-queue re-push; resumes from the exact cursor |
 | `TSTP` (quiet) | same as `TERM` — quiet sets the same processor flag | same as `TERM`; matches upstream Sidekiq |
 | `USR1` (rolling restart) | same as `TERM` on the old slot | same as `TERM` |
-| Still inside one long iteration at the deadline | `Wurk::Shutdown` (a subclass of `Interrupt`) raised into the thread | the unit of work is bulk-requeued; resumes from the **last periodic checkpoint** |
-| `SIGKILL` | nothing | the payload is still in the process's private list and is reclaimed on next boot; resumes from the last checkpoint |
+| Still inside one long iteration at the deadline | `Wurk::Shutdown` (a subclass of `Interrupt`) raised into the thread | the cursor is saved, the unit of work is bulk-requeued; the item that was cut runs again |
+| `SIGKILL` | nothing | the payload is still in the process's private list and is [reclaimed](reliability.md#the-reaper); resumes from the last checkpoint |
 | `Wurk::Job::Interrupted` raised by your code | `rescue Interrupted` in `perform` | same as `TERM` |
 | `max_iteration_runtime` used up, or `throw :abort, false` | the limit is checked between items | same as `TERM`, except that the re-push goes **behind** the jobs already waiting |
 
 The loop polls the processor's shutdown flag at the top of every iteration, so
 a graceful stop checkpoints and re-pushes exactly where it left off. Only a
-single iteration that outlives `shutdown_timeout` falls back to the hard-kill
-path, where the last periodic checkpoint is what survives.
+single iteration that outlives `shutdown_timeout` is cut, and that item runs again.
+
+Redis can be out of reach at that moment. If the final flush fails, the error goes to
+your error handlers and the job resumes from its last checkpoint. If the re-push fails,
+the job is still in the process's private list: it goes back to its queue from there,
+whatever its `retry:` is, and no retry is used up.
 
 ### Limiting how long one run holds a thread
 
@@ -294,8 +298,8 @@ the duration of the current iteration.
 
 `cancelled?` returns the combined answer (local flag, or a remote poll).
 
-When the flag trips, the loop raises `Interrupted` **before** running the next
-iteration — the item at the current cursor is not processed.
+When the flag trips, the loop ends **before** running the next iteration, and the job
+counts as completed: it is not resumed.
 
 ---
 
@@ -339,7 +343,7 @@ Inside any callback or iteration you can read:
 | Reader | Value |
 |---|---|
 | `current_object` | the item currently being processed |
-| `cursor` | the cursor of the last **completed** iteration (`nil` before the first) |
+| `cursor` | the cursor of `current_object` (before the first item: the one the run started from, or `nil`) |
 | `arguments` | the job's `perform_async` args, as an Array |
 | `iteration_key` | `"it-#{jid}"` |
 
@@ -351,10 +355,9 @@ An exception other than `Interrupted` propagates out of `perform` untouched and
 lands in the normal retry machinery — same `sidekiq_options retry:` semantics as
 any other job.
 
-The cursor is **not** finalized on that path: there is no final flush, so the
-retry resumes from whatever the last five-second checkpoint held. Because a
-retry keeps the same `jid`, the retried run reads the same `it-<jid>` HASH,
-fires `on_resume` (since `ex > 0`), and picks up mid-way. This is the desired
+The cursor of the item that raised is saved on the way out, so the retry starts
+with that item. Because a retry keeps the same `jid`, the retried run reads the
+same `it-<jid>` HASH, fires `on_resume` (since `ex > 0`), and picks up mid-way. This is the desired
 behavior for a backfill — but it means **a retry does not start clean**. If your
 job needs an all-or-nothing restart, delete the state key or use a fresh jid.
 
@@ -428,9 +431,9 @@ the gem swap and vice versa.
 
 - **`each_iteration` must be idempotent.** The cursor stored for an item is
   that item's own index/primary key, and resumption *includes* it — resuming
-  from cursor `2` re-yields the element at index `2`. At least one item is
-  always replayed after an interruption, and up to five seconds' worth after a
-  hard kill.
+  from cursor `2` re-yields the element at index `2`. An item that raised or was
+  cut by the shutdown deadline runs again, and so does up to five seconds' worth
+  after a `SIGKILL`.
 - **`build_enumerator` must be deterministic.** It is re-invoked from scratch on
   every resume. A relation ordered non-deterministically, a query whose result
   set shifts as you mutate it (`User.where(migrated: false)` while

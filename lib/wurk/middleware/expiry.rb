@@ -4,6 +4,7 @@ require_relative '../job'
 require_relative '../middleware'
 require_relative '../metrics/statsd'
 require_relative '../processor'
+require_relative '../skipped_job_locks'
 
 module Wurk
   module Middleware
@@ -29,6 +30,7 @@ module Wurk
     #     count in Wurk::Stats and the dashboard
     #   * emits `jobs.expired` via Wurk::Metrics::Statsd (no-op when no client
     #     is configured)
+    #   * gives back the job's unique locks (SkippedJobLocks)
     #   * returns without yielding — no exception, so JobRetry treats it as a
     #     clean exit and the processor acks the UoW
     #   * counts as a batch success: because this middleware is registered
@@ -106,6 +108,7 @@ module Wurk
       def drop(job)
         Wurk::Processor::EXPIRED.incr
         Wurk::Metrics::Statsd.increment('jobs.expired', tags: ["class:#{job['class']}"])
+        SkippedJobLocks.release(job, pool: redis_pool, config: config)
         nil
       end
     end

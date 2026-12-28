@@ -230,7 +230,7 @@ module Wurk
     # and answers whether a lock was released, so a member already removed read
     # as "not removed" and the caller dropped the job without pushing it.
     def remove_job(entry)
-      zrem_member(@name, entry.value) || delete_by_jid(entry.score, entry.jid)
+      zrem_member(@name, entry.value) { entry.restore_after_failed_push } || delete_by_jid(entry.score, entry.jid)
     end
 
     # ZREM by exact bytes. Returns true when ≥1 element was removed. Method
@@ -242,22 +242,18 @@ module Wurk
     # Scan the score bracket for a jid match, ZREM the exact bytes once found.
     # Returns true on success. Aliased as `delete` for Sidekiq wire-compat.
     # Per-row JSON rescue so a single malformed entry can't shadow a valid
-    # match at the same score.
+    # match at the same score. A ZREM nobody answers puts the job back and raises.
     def delete_by_jid(score, jid)
-      Wurk.redis do |conn|
-        rows = conn.call('ZRANGEBYSCORE', @name, score.to_f, score.to_f)
-        mentioning(rows, jid).each do |raw|
-          parsed = begin
-            Wurk.load_json(raw)
-          rescue ::JSON::ParserError
-            nil
-          end
-          next unless parsed && parsed['jid'] == jid
-
-          gone = conn.call('ZREM', @name, raw).to_i.positive?
-          note_removal if gone
-          return gone
+      rows = Wurk.redis { |conn| conn.call('ZRANGEBYSCORE', @name, score.to_f, score.to_f) }
+      mentioning(rows, jid).each do |raw|
+        parsed = begin
+          Wurk.load_json(raw)
+        rescue ::JSON::ParserError
+          nil
         end
+        next unless parsed && parsed['jid'] == jid
+
+        return zrem_member(@name, raw) { SortedEntry.new(self, score, raw).restore_after_failed_push }
       end
       false
     end
@@ -285,10 +281,39 @@ module Wurk
       Wurk.redis { |conn| conn.call('ZRANGE', @name, start, start + PAGE_SIZE - 1, 'REV', 'WITHSCORES') }
     end
 
-    def zrem_member(name, value)
-      gone = Wurk.redis { |conn| conn.call('ZREM', name, value) }.to_i.positive?
+    def zrem_member(name, value, &)
+      gone = zrem(name, [value], &).first
       note_removal if gone && name == @name
       gone
+    end
+
+    # For each of `values`, whether this call removed it. Whoever removes a job is the
+    # one to push or kill it, so a lost reply must not read as "another process has it",
+    # which is what redis-client's own re-send would answer. The members were just read
+    # from the set, so the ones gone after a lost reply count as removed here: if another
+    # process did take one, the job runs twice instead of never.
+    #
+    # Yields before it raises when nobody knows whether they were removed: the second try
+    # failed as well, or an Interrupt or a timeout cut one short. The caller, who knows
+    # their scores, puts them back.
+    def zrem(name, values)
+      unknown = true
+      gone = send_zrem(name, values).map { |removed| removed.to_i.positive? }
+      unknown = false
+      gone
+    rescue *RedisPool::PRE_APPLY_ERRORS
+      unknown = false
+      raise
+    rescue RedisClient::ConnectionError
+      send_zrem(name, values)
+      unknown = false
+      values.map { true }
+    ensure
+      yield if unknown && block_given?
+    end
+
+    def send_zrem(name, values)
+      Wurk.redis { |conn| conn.pipelined { |pipe| values.each { |value| pipe.call_once('ZREM', name, value) } } }
     end
 
     # Members this instance has removed, the offset #each compensates by.
@@ -468,15 +493,15 @@ module Wurk
       taken, misses = split_by_zrem(entries)
       misses.each { |entry| taken << entry if delete_by_jid(entry.score, entry.jid) }
       taken
-    rescue StandardError
+    rescue Exception # rubocop:disable Lint/RescueException -- an Interrupt leaves them removed too
       taken&.each(&:restore_after_failed_push)
       raise
     end
 
     # [entries the pipelined ZREM removed, entries it missed].
     def split_by_zrem(entries)
-      gone = Wurk.redis { |conn| conn.pipelined { |pipe| entries.each { |e| pipe.call('ZREM', @name, e.value) } } }
-      hits, misses = entries.zip(gone).partition { |_, removed| removed.to_i.positive? }
+      gone = zrem(@name, entries.map(&:value)) { entries.each(&:restore_after_failed_push) }
+      hits, misses = entries.zip(gone).partition { |_, removed| removed }
       note_removal(hits.size)
       [hits.map(&:first), misses.map(&:first)]
     end

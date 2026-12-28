@@ -142,7 +142,7 @@ module Wurk
         schedule!(payload)
         lock!(payload)
         jid!(payload['jid']) if payload.key?('jid')
-        allowed!(class!(payload), principal, config) if payload.key?('class')
+        class_allowed!(payload, principal, config) if payload.key?('class')
         args_size!(payload['args'], config.api_max_args_bytes)
         payload
       end
@@ -156,7 +156,7 @@ module Wurk
         lock!(payload)
         batch_size!(payload['batch_size'])
         jid!(payload['jid']) if payload.key?('jid')
-        allowed!(class!(payload), principal, config) if payload.key?('class')
+        class_allowed!(payload, principal, config, Array(payload['args'])) if payload.key?('class')
         bulk_args_size!(payload['args'], config.api_max_args_bytes)
         payload
       end
@@ -298,6 +298,24 @@ module Wurk
         raise Invalid, %(Job 'class' must be a Ruby class name, e.g. "HardWorker" or "Billing::Charge".)
       end
 
+      # `wrapped` selects code as `class` does: a failed job runs the retry blocks
+      # of the class it names. A host that lists an ActiveJob wrapper has listed every
+      # Active Job, so there it may name the job class that is in `args`, and no other.
+      def class_allowed!(payload, principal, config, args_of_each = [payload['args']])
+        job_class = class!(payload)
+        allowed!(job_class, principal, config)
+        wrapped = payload['wrapped']
+        return if !wrapped || (::Wurk::Unique::ACTIVE_JOB_WRAPPERS.include?(job_class) &&
+                               args_of_each.all? { |args| active_job_class(args) == wrapped })
+
+        allowed!(wrapped, principal, config)
+      end
+
+      def active_job_class(args)
+        serialized = args.first if args.is_a?(::Array)
+        serialized['job_class'] if serialized.is_a?(::Hash)
+      end
+
       # The allow-list JobUtil has no reason to own:
       #
       #   nil   → only an `admin` token may enqueue, and it may enqueue anything
@@ -312,6 +330,7 @@ module Wurk
       def allowed!(job_class, principal, config)
         return if enqueueable?(job_class, principal, config.api_enqueue_classes)
 
+        job_class = job_class.to_s[0, MAX_CLASS_LENGTH]
         raise Invalid.new(
           "#{job_class} may not be enqueued over HTTP; config.api_enqueue_classes names the classes that may.",
           type: Problem::CLASS_NOT_ALLOWED, status: 403, job_class: job_class

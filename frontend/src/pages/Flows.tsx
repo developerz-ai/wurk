@@ -1,3 +1,4 @@
+import { keepPreviousData } from '@tanstack/solid-query';
 import { useQuery } from '../query';
 import { onSettled, For, Switch, Match, Show } from 'solid-js';
 import { Pagination, maxPageOf } from '../components/Pagination';
@@ -58,13 +59,14 @@ export default function Flows() {
 
   const q = useQuery<FlowsResponse>(() => ({
     queryKey: ['flows', page()],
+    placeholderData: keepPreviousData,
     queryFn: () => getJSON<FlowsResponse>(`${basePath()}/api/flows?page=${page() - 1}&count=${PAGE_SIZE}`),
     refetchInterval: 5000,
   }));
 
-  useServedPage(page, setPage, () => q.data);
+  useServedPage(page, setPage, () => q.data, () => q.isPlaceholderData);
 
-  useResetPageOnEmpty(page, setPage, () => !q.isPending && !!q.data, () => (q.data?.flows.length ?? 0) === 0);
+  useResetPageOnEmpty(page, setPage, () => !!q.data && !q.isPlaceholderData, () => (q.data?.flows.length ?? 0) === 0);
 
   const { sorted, sort, toggle } = useSort(() => q.data?.flows ?? [], SORT);
 
@@ -104,25 +106,25 @@ export default function Flows() {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={sorted()}>
+                    <For each={sorted()} keyed={(f) => f.fid}>
                       {(flow) => {
-                        const pct = flow.total > 0 ? (flow.succeeded / flow.total) * 100 : 0;
+                        const pct = () => (flow().total > 0 ? (flow().succeeded / flow().total) * 100 : 0);
                         // A failed flow's bar is the honest count of what did
                         // succeed — the failure is already stated in the badge
                         // beside it, and zeroing the bar would hide how far a
                         // recoverable flow actually got.
-                        const failing = flow.state === 'failed' || flow.state === 'abandoned';
+                        const failing = () => flow().state === 'failed' || flow().state === 'abandoned';
                         return (
                           <tr>
                             <td style={{ 'font-family': 'monospace', 'font-size': '12px' }}>
-                              <a href={appHref(`/flows/${flow.fid}`)} title={flow.fid}>
-                                {truncate(flow.fid, 14)}
+                              <a href={appHref(`/flows/${flow().fid}`)} title={flow().fid}>
+                                {truncate(flow().fid, 14)}
                               </a>
                             </td>
-                            <td><FlowStateBadge state={flow.state} /></td>
-                            <td>{formatNumber(flow.total)}</td>
-                            <td style={{ color: flow.pending > 0 ? 'var(--warning)' : 'var(--success)' }}>
-                              {formatNumber(flow.pending)}
+                            <td><FlowStateBadge state={flow().state} /></td>
+                            <td>{formatNumber(flow().total)}</td>
+                            <td style={{ color: flow().pending > 0 ? 'var(--warning)' : 'var(--success)' }}>
+                              {formatNumber(flow().pending)}
                             </td>
                             <td style={{ width: '100px' }}>
                               <div style={{ display: 'flex', 'align-items': 'center', gap: '0.5rem' }}>
@@ -130,18 +132,18 @@ export default function Flows() {
                                   <div
                                     class="progress-bar-fill"
                                     style={{
-                                      width: `${pct}%`,
-                                      background: failing ? 'var(--danger)' : 'var(--success)',
+                                      width: `${pct()}%`,
+                                      background: failing() ? 'var(--danger)' : 'var(--success)',
                                     }}
                                   />
                                 </div>
                                 <span style={{ 'font-size': '11px', color: 'var(--text-muted)', 'min-width': '32px' }}>
-                                  {Math.round(pct)}%
+                                  {Math.round(pct())}%
                                 </span>
                               </div>
                             </td>
-                            <td>{formatNumber(flow.depth)}</td>
-                            <td>{flow.created_at ? relativeTime(flow.created_at) : '—'}</td>
+                            <td>{formatNumber(flow().depth)}</td>
+                            <td>{flow().created_at ? relativeTime(flow().created_at!) : '—'}</td>
                           </tr>
                         );
                       }}

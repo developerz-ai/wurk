@@ -18,7 +18,8 @@ module Wurk
   # A store of its own, not the periodic loops (`Wurk::Cron`, `periodic` /
   # `loops:<lid>`): a loop is keyed by a hash of its schedule, a sidekiq-cron
   # entry by its name, and the gem's pods read only their own keys. The two
-  # share the crontab parser and the cluster leader, nothing else.
+  # share the crontab parser, the cluster leader and how an occurrence is claimed
+  # (Cron::Claim), nothing else.
   #
   # With the gem bundled this module never loads (lib/sidekiq/cron.rb hands
   # every require to the gem), so the gem's poller is the only one.

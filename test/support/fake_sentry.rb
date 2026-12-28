@@ -15,11 +15,12 @@ module FakeSentry
   # Mirrors the subset of Sentry::Scope that Wurk::Sentry::JobContext touches.
   # The `set_*` names are Sentry's, not ours.
   class Scope
-    attr_reader :transaction_name, :transaction_source, :tags, :contexts, :breadcrumbs_cleared
+    attr_reader :transaction_name, :transaction_source, :tags, :contexts, :extra, :level, :breadcrumbs_cleared
 
     def initialize
       @tags = {}
       @contexts = {}
+      @extra = {}
       @breadcrumbs_cleared = false
     end
 
@@ -38,6 +39,26 @@ module FakeSentry
 
     def set_context(key, value)
       @contexts[key] = value
+    end
+
+    def set_contexts(hash) # rubocop:disable Naming/AccessorMethodName
+      @contexts.merge!(hash)
+    end
+
+    def set_extras(hash) # rubocop:disable Naming/AccessorMethodName
+      @extra.merge!(hash)
+    end
+
+    def set_level(level) # rubocop:disable Naming/AccessorMethodName
+      @level = level
+    end
+
+    def update_from_scope(other)
+      @transaction_name = other.transaction_name
+      @transaction_source = other.transaction_source
+      @tags = other.tags
+      @contexts = other.contexts
+      @extra = other.extra
     end
   end
 

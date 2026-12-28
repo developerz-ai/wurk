@@ -37,7 +37,7 @@
     end
 
 - entry: 'Concurrent limiter polls instead of using XREAD waiter signalling'
-  anchor: lib/wurk/limiter/base.rb#L47-L60
+  anchor: lib/wurk/limiter/base.rb#L49-L62
   fragment: |-
     keys = state_keys + [meta_key]
     Wurk::Limiter.redis do |c|
@@ -51,7 +51,7 @@
     return route_to_dead(job, exc) if job['overrated'] >= cap
 
 - entry: 'Limiter reschedule cap routes to the dead set, not re-raise'
-  anchor: lib/wurk/limiter/server_middleware.rb#L99-L107
+  anchor: lib/wurk/limiter/server_middleware.rb#L119-L127
   fragment: |-
     Wurk::Metrics::Statsd.increment('jobs.rate_limited', tags: ["worker:#{job['class']}"])
     Wurk::DeadSet.new.kill(Wurk.dump_json(Wurk::Encryption.seal(record)), ex: exc)
@@ -64,13 +64,13 @@
     raise
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/metrics/statsd.rb#L165-L184
+  anchor: lib/wurk/metrics/statsd.rb#L166-L185
   fragment: |-
     success = true
     raise
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/metrics/statsd.rb#L214-L219
+  anchor: lib/wurk/metrics/statsd.rb#L219-L224
   fragment: |-
     def finalize(success, duration, tags:, sample_rate:)
       metric = success ? 'jobs.success' : 'jobs.failure'
@@ -84,19 +84,19 @@
       raise Wurk::JobRetry::Skip
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/middleware/interrupt_handler.rb#L62
+  anchor: lib/wurk/middleware/interrupt_handler.rb#L76
   fragment: |-
     Wurk.configuration.server_middleware.prepend(Wurk::Middleware::InterruptHandler)
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/middleware/expiry.rb#L66-L68
+  anchor: lib/wurk/middleware/expiry.rb#L68-L70
   fragment: |-
     rescue ::Wurk::Job::DeadlineExceeded
       drop(job)
     end
 
 - entry: 'An interrupted `IterableJob` run books `p` + `ms`, never `f` (#394, resolved in PR1)'
-  anchor: lib/wurk/middleware/expiry.rb#L115
+  anchor: lib/wurk/middleware/expiry.rb#L118
   fragment: |-
     Wurk.configuration.server_middleware.add(Wurk::Middleware::Expiry)
 
@@ -123,7 +123,7 @@
     item['deadline_at'] ||= clock_origin(item) + d.to_f
 
 - entry: 'Flow nodes with `at:` carry an `at` field and show `enqueued` once released'
-  anchor: lib/wurk/flow/creation.rb#L215-L224
+  anchor: lib/wurk/flow/creation.rb#L259-L268
   fragment: |-
     { 'i' => node.index.to_s, 'name' => node.name.to_s, 'class' => payload['class'],
       'queue' => payload['queue'], 'jid' => payload['jid'], 'bid' => payload['bid'],

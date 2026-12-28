@@ -10,7 +10,7 @@
   // elements stay fully visible, just without the motion.
   .toast,
   .locale-menu,
-  .live-dot {
+  .live-dot::after {
     animation: none;
   }
 
@@ -32,8 +32,4 @@
   .row-clickable td:last-child::after {
     transition: none;
   }
-
-  // Note: `.spinner` is deliberately NOT stilled — it's the sole feedback that
-  // work is in flight (an unmoving spinner reads as a broken glyph), and
-  // reduced-motion permits motion that conveys essential state.
 }

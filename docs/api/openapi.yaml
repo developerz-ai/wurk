@@ -810,12 +810,14 @@ components:
           items: { $ref: '#/components/schemas/QueueSummary' }
     JobRecord:
       type: object
-      description: Display view; ActiveJob wrappers unwrapped, encrypted arguments masked.
+      description: |
+        Display view; ActiveJob wrappers unwrapped, encrypted arguments masked. A field that
+        cannot be read from the stored job, such as `args` that are no array, is null.
       properties:
-        jid: { type: string }
-        class: { type: string }
-        args: { type: array, items: {} }
-        queue: { type: string }
+        jid: { type: [string, 'null'] }
+        class: { type: [string, 'null'] }
+        args: { type: [array, 'null'], items: {} }
+        queue: { type: [string, 'null'] }
         enqueued_at: { type: [number, 'null'] }
         created_at: { type: [number, 'null'] }
     SortedEntry:
@@ -931,9 +933,9 @@ components:
         process_id: { type: string }
         thread_id: { type: string }
         queue: { type: string }
-        jid: { type: string }
-        class: { type: string }
-        args: { type: array, items: {} }
+        jid: { type: [string, 'null'] }
+        class: { type: [string, 'null'] }
+        args: { type: [array, 'null'], items: {} }
         run_at: { type: number }
         elapsed_seconds: { type: number }
     Cluster:

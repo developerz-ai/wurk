@@ -21,6 +21,12 @@ module Wurk
 
     rescue_from(::Wurk::Api::Pagination::BadParam) { |ex| render json: { error: ex.message }, status: :bad_request }
 
+    # Rails puts a JSON body that is no object under `_json`, where no action would
+    # see the filter it was meant to carry.
+    before_action do
+      raise ::Wurk::Api::Pagination::BadParam, ::Wurk::Api::Pagination::NOT_AN_OBJECT if params.key?(:_json)
+    end
+
     # SSE: one `event: stats` per tick with a fresh Stats snapshot. Caps at
     # `STREAM_MAX_DURATION` so a stale browser tab can't tie a Rails worker
     # forever; a stream that closes normally is reopened by EventSource after

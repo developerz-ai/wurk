@@ -23,6 +23,21 @@ describe('Modal', () => {
     expect(screen.getByText('payload')).toBeInTheDocument();
   });
 
+  // A job's detail is text: with nothing to focus in it, a keyboard user could
+  // not scroll down to the backtrace.
+  it('lets the keyboard scroll its body', () => {
+    render(() => (
+      <Modal open onClose={() => {}} title="Detail">
+        <div>payload</div>
+      </Modal>
+    ));
+    const body = screen.getByText('payload').parentElement!;
+    body.closest('dialog')!.setAttribute('open', '');
+    body.focus();
+    expect(document.activeElement).toBe(body);
+    expect(body).toHaveAccessibleName('Detail');
+  });
+
   it('resolves dynamic (e.g. <Show>-gated) children without losing them while open', () => {
     const [proc, setProc] = createSignal<{ pid: number } | null>({ pid: 1 });
     render(() => (

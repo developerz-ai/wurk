@@ -5,9 +5,9 @@ import { AreaChart, BarChart, LineChart, type Datum } from '../components/charts
 import { PageHeader } from '../components/PageHeader';
 import { Skeleton } from '../components/Skeleton';
 import Modal from '../components/Modal';
+import { RefreshError } from '../components/RefreshError';
 import { t } from '../i18n';
-import { formatBucket, formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse, truncate } from '../utils';
-import { timeZone } from '../tz';
+import { formatDuration, formatNumber, hourlyChange, lastTwoHours, rolledUp, threadsInUse, truncate, withLabels } from '../utils';
 import { basePath } from '../basePath';
 import { getJSON } from '../http';
 import Icon from '../components/Icon';
@@ -126,17 +126,19 @@ function Delta(props: { minutes: HistoryPoint[] | undefined; stat: 'processed' |
 const sampled = <T,>(rows: T[], isEmpty: (row: T) => boolean): T[] =>
   rows.length > 1 && isEmpty(rows[rows.length - 1]) ? rows.slice(0, -1) : rows;
 
-// Even downsample that anchors both endpoints — Math.floor with step =
-// arr.length/n never lands on the last index, so the highlighted peak could
-// silently drop the newest bucket. Math.round across (n-1) intervals keeps
-// the latest sample.
-const sample = <T,>(arr: T[], n: number): T[] => {
-  if (n <= 0) return [];
-  if (arr.length <= n) return arr;
-  if (n === 1) return [arr[arr.length - 1]];
-  const step = (arr.length - 1) / (n - 1);
-  return Array.from({ length: n }, (_, i) => arr[Math.round(i * step)]);
-};
+// The part of a series its range button names (RANGES).
+const inRange = <T,>(rows: T[], r: (typeof RANGES)[number]): T[] => ('slice' in r ? rows.slice(-r.slice) : rows);
+
+// `n` equal stretches of the series, each as its deepest point. One point picked
+// out of each would miss a backlog that came and went between two picks.
+const deepest = <T extends { size: number }>(points: T[], n: number): T[] =>
+  points.length <= n
+    ? points
+    : Array.from({ length: n }, (_, i) =>
+        points
+          .slice(Math.floor((i * points.length) / n), Math.floor(((i + 1) * points.length) / n))
+          .reduce((max, p) => (p.size > max.size ? p : max)),
+      );
 
 // Centered spinner sized to a chart/table box. Shown while a query is pending —
 // i.e. the initial load and every range-filter change, where the query key flips
@@ -201,23 +203,19 @@ export default function Metrics() {
 
   const series = createMemo(() => {
     const r = range();
-    const points = rolledUp(historyQuery.data?.series ?? []);
-    return ('slice' in r ? points.slice(-r.slice) : points).map((p) => ({ ...p, label: formatBucket(p.at, r.bucket, timeZone) }));
+    return withLabels(inRange(rolledUp(historyQuery.data?.series ?? []), r));
   });
   const hasThroughput = createMemo(() => series().some((p) => p.processed > 0 || p.failed > 0));
 
-  // Queue depth = total jobs enqueued across all queues per bucket, downsampled
-  // to a readable number of bars; the busiest bar is highlighted (design spec).
+  // Queue depth = total jobs enqueued across all queues per bucket, folded into
+  // a readable number of bars; the busiest bar is highlighted (design spec).
   // The per-queue series stop at 25 queues, so the total is the server's.
   const depthRows = createMemo(() => {
     const { totals = [], queues = [] } = queueQuery.data ?? {};
     if (queues.length === 0 && totals.every((p) => p.size === 0)) return [];
-    return sample(sampled(totals, (p) => p.size === 0), 16).map((p) => ({
-      label: formatBucket(p.at, range().bucket, timeZone),
-      depth: p.size,
-    }));
+    return withLabels(deepest(inRange(sampled(totals, (p) => p.size === 0), range()), 16));
   });
-  const maxDepth = createMemo(() => Math.max(0, ...depthRows().map((r) => r.depth)));
+  const maxDepth = createMemo(() => Math.max(0, ...depthRows().map((r) => r.size)));
 
   // % Total compares each top job against the full returned volume — the
   // jobs.slice(0, 6) trims the displayed rows only; computing the total off
@@ -246,6 +244,7 @@ export default function Metrics() {
   // Same for the panels: a failed load with nothing cached is an error, and
   // only a successful empty answer is "no data".
   const failed = (q: { isError: boolean; data: unknown }) => q.isError && q.data === undefined;
+  const outdated = () => [statsQuery, historyQuery, metricsQuery, queueQuery].some((q) => q.isError && q.data !== undefined);
   const loadError = (height: number) => (
     <div class="empty-state" style={{ height: `${height}px`, display: 'grid', 'place-items': 'center', color: 'var(--danger)' }}>
       {t('common.error')}
@@ -255,6 +254,7 @@ export default function Metrics() {
   return (
     <div class="obs">
       <PageHeader icon="chart-line" title={t('nav.metrics')} summary={t('summaries.metrics')} />
+      <RefreshError when={outdated()} />
       <div class="obs-toolbar">
         <span class="obs-toolbar__label"><Icon name="calendar" /> {t('metrics.time_range')}</span>
         <div class="obs-seg" role="tablist" aria-label={t('metrics.time_range')}>
@@ -376,8 +376,8 @@ export default function Metrics() {
                 <BarChart
                   data={depthRows().map((r) => ({
                     label: r.label,
-                    value: r.depth,
-                    color: r.depth === maxDepth() && maxDepth() > 0 ? 'var(--mono-1)' : 'var(--mono-6)',
+                    value: r.size,
+                    color: r.size === maxDepth() && maxDepth() > 0 ? 'var(--mono-1)' : 'var(--mono-6)',
                   }))}
                   height={240}
                   name={t('metrics.queue_depth')}
@@ -460,10 +460,7 @@ function JobMetricsModal(props: { klass: string | null; hours: number; onClose: 
   }));
 
   const rows = createMemo(() =>
-    rolledUp((data.data?.series ?? []).map((p) => ({ at: p.at, processed: p.p, failed: p.f }))).map((p) => ({
-      ...p,
-      label: formatBucket(p.at, '1m', timeZone),
-    })),
+    withLabels(rolledUp((data.data?.series ?? []).map((p) => ({ at: p.at, processed: p.p, failed: p.f })))),
   );
   const hasData = createMemo(() => rows().some((r) => r.processed > 0 || r.failed > 0));
   const totals = createMemo(() =>
@@ -527,20 +524,19 @@ function QueueLatencyHistory(props: { range: (typeof RANGES)[number] }) {
   // the real queue name for the legend + tooltip.
   const queueKeys = createMemo(() => queues().map((q, i) => ({ key: `queue_${i}`, name: q.name })));
   const ats = createMemo(() => queues()[0]?.points.map((p) => p.at) ?? []);
-  const rows = createMemo(() =>
-    sampled(
-      ats().map((at, i) => {
-        const row: Datum = { label: formatBucket(at, props.range.bucket, timeZone) };
-        queues().forEach((q, qi) => { row[queueKeys()[qi].key] = q.points[i]?.latency ?? 0; });
-        return row;
-      }),
-      (row) => queueKeys().every((q) => row[q.key] === 0),
-    ),
-  );
+  const idle = (row: Record<string, number>) => queueKeys().every((q) => row[q.key] === 0);
+  const rows = createMemo<Datum[]>(() => {
+    const points = ats().map((at, i) => {
+      const row: Record<string, number> & { at: number } = { at };
+      queues().forEach((q, qi) => { row[queueKeys()[qi].key] = q.points[i]?.latency ?? 0; });
+      return row;
+    });
+    return withLabels(inRange(sampled(points, idle), props.range));
+  });
   const lineSeries = createMemo(() =>
     queueKeys().map((q, i) => ({ key: q.key, name: q.name, stroke: queueColor(i), strokeWidth: 2 })),
   );
-  const hasData = createMemo(() => queues().some((q) => q.points.some((p) => p.latency > 0)));
+  const hasData = createMemo(() => rows().some((row) => queueKeys().some((q) => Number(row[q.key]) > 0)));
 
   return (
     <Show when={hasData()}>
@@ -579,13 +575,7 @@ function HistoricalSnapshots() {
       ),
     ),
   );
-  const rows = createMemo(() =>
-    snapshots().map((s) => {
-      const row: Datum = { label: formatBucket(s.at, '1m', timeZone) };
-      for (const k of Object.keys(s)) row[k] = s[k];
-      return row;
-    }),
-  );
+  const rows = createMemo<Datum[]>(() => withLabels(snapshots()));
   const lineSeries = createMemo(() =>
     fields().map((f, i) => ({ key: f, name: f, stroke: queueColor(i), strokeWidth: 2 })),
   );

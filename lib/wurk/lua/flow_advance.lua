@@ -153,7 +153,19 @@ local function release(dep_key, batch_key, jids_key, queue_key, dep, payload)
   -- piped argument is, and the same surgical patch RELIABLE_SCHEDULE_PROMOTE
   -- makes. The local matters: gsub returns a count as well, and passing the
   -- call straight to redis.call would ship it as an extra argument.
-  local stamped = string.gsub(payload, '^{', '{"enqueued_at":' .. now_ms .. ',', 1)
+  --
+  -- `expires_in` and `deadline` count from the enqueue, so their stamps are due now
+  -- too, in place of the creation's at the head of the payload (Creation#stamps_first).
+  -- A record Wurk 1.26 created has neither field, and keeps the stamps it has.
+  local stamps = '{"enqueued_at":' .. now_ms .. ','
+  local function restamp(name, seconds)
+    if not seconds or seconds == '' then return end
+    payload = string.gsub(payload, '^{"' .. name .. '":[^,]*,', '{', 1)
+    stamps = stamps .. string.format('"%s":%.6f,', name, tonumber(now) + tonumber(seconds))
+  end
+  restamp('expiry', dep[8])
+  restamp('deadline_at', dep[9])
+  local stamped = string.gsub(payload, '^{', stamps, 1)
   redis.call('SADD', queues, dep[2])
   redis.call('LPUSH', queue_key, stamped)
 end
@@ -164,7 +176,8 @@ for i = FIRST_DEP_ARG, #ARGV do
   local k = FIRST_DEP_KEY + (i - FIRST_DEP_ARG) * 4
   local dep_key = KEYS[k]
   if redis.call('HINCRBY', dep_key, 'remaining', -1) == 0 then
-    local dep = redis.call('HMGET', dep_key, 'class', 'queue', 'jid', 'bid', 'payload', 'pipe', 'at')
+    local dep = redis.call('HMGET', dep_key, 'class', 'queue', 'jid', 'bid', 'payload', 'pipe', 'at',
+                           'expires_in', 'deadline')
     local payload, refusal = dep[5], nil
     if dep[6] and dep[6] ~= '' then
       local value

@@ -319,6 +319,21 @@ class FetcherCappedTest < Wurk::Test::UnitCase
     assert_equal 0, llen(private_queue(@public_queue))
   end
 
+  # Manager#hard_shutdown raises this into a thread wherever it is, and it is no
+  # StandardError.
+  def test_a_claim_cut_by_the_shutdown_returns_the_ack_it_was_carrying
+    build_fetcher
+    seed_private(private_queue(@public_queue), 'done')
+    prime_paused_cache!
+    @fetcher.send(:defer_ack, uow_for(@public_queue, 'done'))
+
+    with_dead_redis(Wurk::Shutdown) { assert_raises(Wurk::Shutdown) { @fetcher.retrieve_work } }
+
+    @fetcher.flush_pending_acks
+
+    assert_equal 0, llen(private_queue(@public_queue))
+  end
+
   # The same window with nothing held: the failure still propagates, and the
   # fetcher does not invent an ACK to hand back.
   def test_a_failed_claim_carrying_no_ack_hands_nothing_back
@@ -608,8 +623,8 @@ class FetcherCappedTest < Wurk::Test::UnitCase
     box
   end
 
-  def with_dead_redis
-    @capsule.define_singleton_method(:redis) { |**_opts, &_blk| raise DeadRedis }
+  def with_dead_redis(error = DeadRedis)
+    @capsule.define_singleton_method(:redis) { |**_opts, &_blk| raise error }
     yield
   ensure
     @capsule.singleton_class.remove_method(:redis)

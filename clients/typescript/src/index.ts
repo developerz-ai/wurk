@@ -46,6 +46,8 @@ interface Call extends Idempotent {
   body?: object;
   /** A non-2xx status whose plain JSON body is still an answer. */
   alsoOk?: number;
+  /** What Wurk's answer has. JSON without it came from a proxy or another app. */
+  field?: string;
 }
 
 export class Client {
@@ -72,7 +74,7 @@ export class Client {
   async enqueue(jobClass: string, args: unknown[] = [], options: EnqueueOptions = {}): Promise<string | null> {
     const { idempotencyKey, at, ...keys } = options;
     const body = { ...keys, class: jobClass, args, at: at === undefined ? undefined : seconds(at) };
-    const { jid } = await this.#call<{ jid: string | null }>("POST", "/jobs", { body, idempotencyKey });
+    const { jid } = await this.#call<{ jid: string | null }>("POST", "/jobs", { body, idempotencyKey, field: "jid" });
     return jid;
   }
 
@@ -83,7 +85,9 @@ export class Client {
     const { idempotencyKey, at, ...keys } = options;
     const times = Array.isArray(at) ? at.map(seconds) : at === undefined ? undefined : seconds(at);
     const body = { ...keys, class: jobClass, args, at: times };
-    const { jids } = await this.#call<{ jids: (string | null)[] }>("POST", "/jobs/bulk", { body, idempotencyKey });
+    const { jids } = await this.#call<{ jids: (string | null)[] }>(
+      "POST", "/jobs/bulk", { body, idempotencyKey, field: "jids" },
+    );
     return jids;
   }
 
@@ -95,7 +99,7 @@ export class Client {
   stats(): Promise<Stats> { return this.#call("GET", "/stats"); }
 
   async queues(): Promise<QueueSummary[]> {
-    return (await this.#call<{ queues: QueueSummary[] }>("GET", "/queues")).queues;
+    return (await this.#call<{ queues: QueueSummary[] }>("GET", "/queues", { field: "queues" })).queues;
   }
 
   /** One queue's gauges and a page of the jobs waiting in it. */
@@ -173,7 +177,8 @@ export class Client {
     return this.#call("POST", `/${set}/${segment(jid)}/retry`, { query, idempotencyKey });
   }
 
-  async #call<T>(method: string, path: string, { query, body, idempotencyKey, alsoOk }: Call = {}): Promise<T> {
+  async #call<T>(method: string, path: string, call: Call = {}): Promise<T> {
+    const { query, body, idempotencyKey, alsoOk, field = "" } = call;
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${this.#token}` };
     if (body !== undefined) headers["content-type"] = "application/json";
     if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey;
@@ -189,7 +194,8 @@ export class Client {
     const text = await response.text();
     const answer = response.ok || response.status === alsoOk;
     const json = parse(text);
-    if (answer && isObject(json) && !isProblem(response)) return json as T;
+    const complete = isObject(json) && (field === "" || field in json);
+    if (answer && complete && !isProblem(response)) return json as T;
 
     throw new WurkAPIError(problemFrom(response, json, text), retryAfter(response));
   }

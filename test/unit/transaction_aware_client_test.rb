@@ -78,6 +78,49 @@ class TransactionAwareClientTest < Wurk::Test::UnitCase
     end
   end
 
+  # The transaction may go on for a while after the push, and so may the caller's use
+  # of what it passed.
+  def test_a_deferred_job_keeps_the_args_it_was_pushed_with
+    client = Wurk::TransactionAwareClient.new
+    options = { 'page' => 1, 'tags' => ['new'] }
+    name = +'first'
+
+    with_fake_active_record do |pending|
+      client.push(item.merge('args' => [name, options]))
+      options['page'] = 2
+      options['tags'] << 'old'
+      name << '-edited'
+      client.push(item.merge('args' => [name, options]))
+      pending.each(&:call)
+    end
+
+    assert_equal [['first', { 'page' => 1, 'tags' => ['new'] }],
+                  ['first-edited', { 'page' => 2, 'tags' => %w[new old] }]], queued('args')
+  end
+
+  def test_one_hash_pushed_twice_is_two_jobs
+    client = Wurk::TransactionAwareClient.new
+    job = item
+
+    with_fake_active_record do |pending|
+      jids = [client.push(job), client.push(job)]
+      pending.each(&:call)
+
+      assert_equal 2, jids.uniq.size
+      assert_equal jids, queued('jid')
+    end
+  end
+
+  def test_args_that_are_not_json_are_still_refused_at_the_commit
+    client = Wurk::TransactionAwareClient.new
+
+    with_fake_active_record do |pending|
+      client.push(item.merge('args' => [{ 'kind' => :symbol }]))
+
+      assert_raises(ArgumentError) { pending.each(&:call) }
+    end
+  end
+
   def test_rollback_drops_the_push
     client = Wurk::TransactionAwareClient.new
 
@@ -140,6 +183,19 @@ class TransactionAwareClientTest < Wurk::Test::UnitCase
   ensure
     Thread.current[Wurk::Batch::THREAD_KEY] = previous
     @pool.with { |c| c.call('DEL', "b-#{bid}", "b-#{bid}-jids") } if bid
+  end
+
+  # `perform_async` answers nil for a job middleware dropped, a duplicate most often.
+  def test_a_push_halted_inside_a_batch_returns_no_jid
+    config = Wurk::Configuration.new
+    config.client_middleware.add(Class.new { def call(*) = nil })
+    client = Wurk::TransactionAwareClient.new(config: config)
+    returned = :unset
+
+    Wurk::Batch.new.jobs { returned = client.push(item) }
+
+    assert_nil returned
+    assert_equal 0, queue_len
   end
 
   # --- end-to-end through the worker DSL ---------------------------------
@@ -207,6 +263,11 @@ class TransactionAwareClientTest < Wurk::Test::UnitCase
   def first_queued
     raw = @pool.with { |c| c.call('LRANGE', "queue:#{@queue}", 0, 0) }.first
     raw && JSON.parse(raw)
+  end
+
+  # One field of each queued job, oldest first.
+  def queued(field)
+    @pool.with { |c| c.call('LRANGE', "queue:#{@queue}", 0, -1) }.reverse.map { |raw| JSON.parse(raw)[field] }
   end
 
   def build_worker

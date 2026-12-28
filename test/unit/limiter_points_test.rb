@@ -76,6 +76,19 @@ class LimiterPointsTest < Wurk::Test::UnitCase
     assert_in_delta 70, l.size, 0.1
   end
 
+  # The bucket refills while the block runs. Taken from the balance as it was when the
+  # block began, the charge stopped at 0 and the refill then gave it back.
+  def test_an_under_estimate_is_charged_against_the_refilled_balance
+    l = Wurk::Limiter.points("g-#{@suffix}", 100, 1)
+    l.within_limit(estimate: 90) do |handle|
+      seconds_pass("g-#{@suffix}", 40)
+
+      assert_in_delta 20, handle.points_used(120), 1
+    end
+
+    assert_in_delta 20, l.size, 1
+  end
+
   def test_refill_replenishes_over_time
     l = Wurk::Limiter.points("f-#{@suffix}", 100, 50)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -167,5 +180,11 @@ class LimiterPointsTest < Wurk::Test::UnitCase
 
     assert_operator s[:used], :>, 0
     assert_operator s[:reset_at], :>, ::Time.now.to_f
+  end
+
+  private
+
+  def seconds_pass(name, seconds)
+    @pool.with { |c| c.call('HINCRBYFLOAT', "lmtr-p:#{name}", 'last', -seconds) }
   end
 end
