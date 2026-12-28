@@ -55,14 +55,18 @@ You need Redis 7 or newer, configured not to evict (`maxmemory-policy noeviction
 A job scheduled for next month keeps the old worker alive until next month. To finish earlier,
 enqueue it again on Wurk and delete the old one.
 
-**Going back** is the same in reverse: set the old adapter, turn the old scheduler on again, and
-leave `wurk` running until its queues, scheduled set and retry set are empty. Wurk's recurring jobs
-need a step of their own: a loop lives in Redis and keeps firing after its `register` line is gone.
-Deploy without the `config.periodic` block, then remove the loops once:
+**Going back** is the same in reverse: set the old adapter, and leave `wurk` running until its queues,
+scheduled set and retry set are empty. Recurring jobs come first, because a loop lives in Redis and
+keeps firing after its `register` line is gone:
 
-```ruby
-Wurk::Cron::LoopSet.new.each { |loop_| Wurk::Cron.unregister(loop_.lid) }
-```
+1. Pause the moved loops in the dashboard's Cron tab. A pause survives deploys.
+2. Deploy with their `register` lines gone and the old scheduler on.
+3. Remove those loops, by class:
+
+   ```ruby
+   moved = %w[NightlyReportJob]
+   Wurk::Cron::LoopSet.new.each { |job| Wurk::Cron.unregister(job.lid) if moved.include?(job.klass) }
+   ```
 
 The Solid Queue path was run end to end with Solid Queue 1.7.2, Rails 8.1 and Wurk 1.27.0:
 waiting, scheduled and `retry_on` jobs were all enqueued before the switch, and each ran once per
@@ -112,7 +116,8 @@ class ApplicationJob < ActiveJob::Base
 end
 ```
 
-Rails leaves this off, up to and including `load_defaults 8.1`; `load_defaults 8.2` turns it on. One gap stays: if the process dies between the commit and the
+Rails leaves this off, up to and including `load_defaults 8.1`; `load_defaults 8.2` turns it on.
+`perform_all_later` follows it from Rails 8.1.2 on, and pushes at once before that. One gap stays: if the process dies between the commit and the
 push, the row is there and the job is not. Where that matters, let a
 [periodic job](periodic-jobs.md) look for rows that were never processed.
 
