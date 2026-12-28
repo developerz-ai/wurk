@@ -8,6 +8,7 @@ require_relative '../../bench/soak/ledger'
 class SoakRewindTest < Wurk::Test::UnitCase
   def setup
     super
+    require_redis_server!
     @root = Dir.mktmpdir('soak-rewind')
     @server = WurkSoak::RedisServer.new(dir: File.join(@root, 'redis'), proxy: true, rewind: true).start
     @clients = []

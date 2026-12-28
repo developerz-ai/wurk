@@ -14,6 +14,7 @@ require_relative '../ecosystem/redis_guard'
 class EcosystemRedisGuardTest < Wurk::Test::UnitCase
   SCRIPT = File.expand_path('../../bin/test-ecosystem', __dir__)
   GOOD_URL = 'redis://127.0.0.1:6390/15'
+  PRELUDE_LOADED = 'loaded the caller Bundler prelude'
   UNSAFE_URLS = {
     'db zero' => 'redis://10.0.0.1:6380/0',
     'query after db zero' => 'redis://10.0.0.1:6380/0?x=1',
@@ -69,9 +70,17 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
 
   def suite_started? = File.exist?(@log)
 
-  def test_the_harness_db_on_a_private_server_runs
-    out, status = run_script
+  def poisoned_bundler_setup
+    path = File.join(@dir, 'caller_setup.rb')
+    File.write(path, "abort #{PRELUDE_LOADED.inspect}\n")
+    # run_script leaves RUBYOPT unset so only the gem prelude can load this file.
+    { 'BUNDLER_SETUP' => path, 'BUNDLE_GEMFILE' => File.join(@dir, 'caller.Gemfile') }
+  end
 
+  def test_the_harness_db_on_a_private_server_runs
+    out, status = run_script(env: poisoned_bundler_setup)
+
+    refute_includes out, PRELUDE_LOADED
     assert_predicate status, :success?, out
     assert_includes File.read(@log), "REDIS_URL=#{GOOD_URL}"
   end
@@ -121,11 +130,17 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
   # Bundler 4 names in BUNDLE_LOCKFILE. It outranks BUNDLE_GEMFILE, so each harness's
   # `bundle install` wrote itself over the checkout's Gemfile.lock.
   def test_a_harness_never_inherits_the_callers_lock_file
-    stub('bundle', %(echo "lock=[$BUNDLE_LOCKFILE] gemfile=$BUNDLE_GEMFILE" >> "#{@log}"; exit 0))
-    out, status = run_script(env: { 'BUNDLE_LOCKFILE' => File.join(@dir, 'caller.lock') })
+    stub('bundle', <<~BASH)
+      echo "lock=[$BUNDLE_LOCKFILE] gemfile=$BUNDLE_GEMFILE" >> "#{@log}"
+      if [ -n "$BUNDLE_LOCKFILE" ]; then echo harness > "$BUNDLE_LOCKFILE"; fi
+    BASH
+    lock = File.join(@dir, 'caller.lock')
+    File.write(lock, 'caller lock sentinel')
+    out, status = run_script(env: { 'BUNDLE_LOCKFILE' => lock })
 
     assert_predicate status, :success?, out
     assert_equal ["lock=[] gemfile=#{File.join(@harness, 'Gemfile')}"], File.readlines(@log, chomp: true).uniq
+    assert_equal 'caller lock sentinel', File.read(lock)
   end
 
   # In a tree of its own: the check reads the lock file next to the script's bin/.
@@ -150,8 +165,9 @@ class EcosystemRedisGuardTest < Wurk::Test::UnitCase
   end
 
   def test_without_a_url_a_throwaway_server_is_used_whatever_redis_url_says
-    out, status = run_script(url: nil, env: { 'REDIS_URL' => 'redis://localhost:6379/0' })
+    out, status = run_script(url: nil, env: poisoned_bundler_setup.merge('REDIS_URL' => 'redis://localhost:6379/0'))
 
+    refute_includes out, PRELUDE_LOADED
     assert_predicate status, :success?, out
     url = File.read(@log)[/REDIS_URL=(\S+)/, 1]
 

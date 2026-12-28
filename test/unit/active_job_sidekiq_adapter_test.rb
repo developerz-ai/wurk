@@ -64,13 +64,21 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
   # --- the shim, the real gem, and Rails without a built-in adapter --------
 
   # Loads the adapter in a process where `gem "sidekiq"` activates the gemspec
-  # SPEC names, as it does in a bundle that holds it. RAILS_82 drops Active Job's
-  # own `SidekiqAdapter`, which Rails 8.2 no longer ships.
-  ADAPTER_PROBE = <<~RUBY
+  # SPEC names, as it does in a bundle that holds it.
+  ADAPTER_PROBE = <<~'RUBY'
+    require 'json'
     require 'wurk'
     require 'active_job'
-    if ENV['RAILS_82'] && ActiveJob::QueueAdapters.const_defined?(:SidekiqAdapter, false)
-      ActiveJob::QueueAdapters.send(:remove_const, :SidekiqAdapter)
+    adapters = ActiveJob::QueueAdapters
+    if (fallback = ENV['SIDEKIQ_ADAPTER_AUTOLOAD_FALLBACK'])
+      pending = adapters.autoload?(:SidekiqAdapter, false)
+      unless pending
+        # Rails versions without a built-in adapter still exercise a pending autoload.
+        adapters.autoload(:SidekiqAdapter, fallback)
+        pending = fallback
+      end
+    elsif adapters.const_defined?(:SidekiqAdapter, false)
+      adapters.send(:remove_const, :SidekiqAdapter)
     end
     module ActivateSidekiq
       def gem(name, *)
@@ -80,35 +88,38 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
         true
       end
     end
-    ActiveJob::QueueAdapters.singleton_class.prepend(ActivateSidekiq)
+    adapters.singleton_class.prepend(ActivateSidekiq)
     require 'active_job/queue_adapters/wurk_adapter'
-    adapters = ActiveJob::QueueAdapters
-    owner = if adapters.autoload?(:SidekiqAdapter) then 'rails, not loaded'
+    actual = adapters.autoload?(:SidekiqAdapter, false)
+    unless actual == pending
+      raise "expected SidekiqAdapter autoload target #{pending.inspect}, got #{actual.inspect}"
+    end
+    owner = if actual then 'autoload pending'
             elsif !adapters.const_defined?(:SidekiqAdapter, false) then 'none'
             elsif adapters::SidekiqAdapter < adapters::WurkAdapter then 'wurk'
             end
     legacy = Object.const_get('ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper').name if owner == 'wurk'
-    print [owner, legacy].inspect.gsub('nil', 'null')
+    print JSON.generate([owner, legacy])
   RUBY
   SHIM_SPEC = "Gem::Specification.load('#{File.expand_path('../../ecosystem/sidekiq-shim/sidekiq.gemspec',
                                                            __dir__)}')".freeze
   REAL_SPEC = "Gem::Specification.new('sidekiq', '8.1.8') { |s| s.add_dependency 'rack', '>= 3' }"
 
-  # Rails' own adapter, and with it the payload class such an app already has in Redis.
-  def test_with_the_shim_rails_own_adapter_stays_and_is_not_loaded
-    skip 'this Rails ships no SidekiqAdapter' unless rails_ships_the_adapter?
-
-    assert_equal ['rails, not loaded', nil], load_adapter(SHIM_SPEC)
+  # Keeping the autoload preserves the payload class such an app already has in Redis.
+  def test_with_the_shim_the_adapter_autoload_stays_pending
+    assert_equal ['autoload pending', nil], load_adapter(SHIM_SPEC, pending: true)
   end
 
   def test_with_the_shim_and_no_adapter_in_rails_wurk_defines_it
-    assert_equal ['wurk', WRAPPER_CLASS], load_adapter(SHIM_SPEC, 'RAILS_82' => '1')
+    assert_equal ['wurk', WRAPPER_CLASS], load_adapter(SHIM_SPEC)
   end
 
   def test_the_real_gem_keeps_its_own_adapter
-    assert_equal ['rails, not loaded', nil], load_adapter(REAL_SPEC) if rails_ships_the_adapter?
+    assert_equal ['autoload pending', nil], load_adapter(REAL_SPEC, pending: true)
+  end
 
-    assert_equal ['none', nil], load_adapter(REAL_SPEC, 'RAILS_82' => '1')
+  def test_with_the_real_gem_and_no_adapter_in_rails_wurk_does_not_define_it
+    assert_equal ['none', nil], load_adapter(REAL_SPEC)
   end
 
   # No Rails directory and no engine, so nothing but the CLI is left to define them.
@@ -206,13 +217,15 @@ class ActiveJobSidekiqAdapterTest < Wurk::Test::UnitCase
 
   private
 
-  def rails_ships_the_adapter?
-    File.exist?(File.join(Gem.loaded_specs.fetch('activejob').full_gem_path,
-                          'lib/active_job/queue_adapters/sidekiq_adapter.rb'))
-  end
+  def load_adapter(spec, pending: false)
+    env = { 'SPEC' => spec, 'SIDEKIQ_ADAPTER_AUTOLOAD_FALLBACK' => nil }
+    return run_ruby(ADAPTER_PROBE, env:) unless pending
 
-  def load_adapter(spec, env = {})
-    run_ruby(ADAPTER_PROBE, env: { 'SPEC' => spec }.merge(env))
+    Tempfile.create(['sidekiq_adapter', '.rb']) do |file|
+      file.write("raise 'SidekiqAdapter autoload must stay pending'\n")
+      file.flush
+      run_ruby(ADAPTER_PROBE, env: env.merge('SIDEKIQ_ADAPTER_AUTOLOAD_FALLBACK' => file.path))
+    end
   end
 
   def run_ruby(script, *, env: {})

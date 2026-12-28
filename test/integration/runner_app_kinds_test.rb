@@ -2,6 +2,7 @@
 
 require_relative '../test_helper'
 require 'fileutils'
+require 'json'
 require 'rbconfig'
 require 'tmpdir'
 
@@ -12,7 +13,10 @@ require 'tmpdir'
 class RunnerAppKindsTest < Wurk::Test::UnitCase
   ROOT = File.expand_path('../..', __dir__)
   BOOT_TIMEOUT = 60
-  RAILS_GEMS = %w[railties activejob].freeze
+  RAILS_GEMS = %w[railties activejob actionpack actionview activesupport].freeze
+  RAILS_COMPONENTS = (RAILS_GEMS + %w[
+    rails actioncable actionmailbox actionmailer actiontext activemodel activerecord activestorage
+  ]).freeze
 
   RACK_APPLICATION = <<~RUBY
     # Not a Rails::Application: class API < Rails::Application would be one.
@@ -32,8 +36,16 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
     end
   RUBY
   REPORT = <<~RUBY
+    require 'json'
     Sidekiq.configure_server do |config|
-      config.on(:startup) { warn "startup rails=\#{defined?(Rails).inspect} active_support=\#{defined?(ActiveSupport).inspect}" }
+      config.on(:startup) do
+        specs = %s.filter_map do |name|
+          spec = Gem.loaded_specs[name]
+          [name, spec.version.to_s, File.realpath(spec.loaded_from)] if spec
+        end
+        warn "rails specs=\#{JSON.generate(specs)}"
+        warn "startup rails=\#{defined?(Rails).inspect} active_support=\#{defined?(ActiveSupport).inspect}"
+      end
     end
   RUBY
   WRAPPED_LINE = 'config.wurk.embed_in_web = true if config.respond_to?(:wurk)'
@@ -74,7 +86,7 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
   def assert_boots_a_rack_app(runner, gems)
     bundle(gems)
     write('config/application.rb', RACK_APPLICATION)
-    write('config/environment.rb', "require_relative 'application'\n#{REPORT}")
+    write('config/environment.rb', "require_relative 'application'\n#{startup_report}")
 
     assert_includes boot(runner, './config/environment.rb'), WITHOUT_RAILS
   end
@@ -90,7 +102,7 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
   def assert_loads_the_named_file(runner)
     bundle(RAILS_GEMS)
     write_rails_app('')
-    write('script/environment.rb', "warn 'script/environment.rb ran'\n#{REPORT}")
+    write('script/environment.rb', "warn 'script/environment.rb ran'\n#{startup_report}")
     output = boot(runner, './script/environment.rb')
 
     assert_includes output, 'script/environment.rb ran'
@@ -107,7 +119,11 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
 
   def write_rails_app(line)
     write('config/application.rb', format(RAILS_APPLICATION, line))
-    write('config/environment.rb', "require_relative 'application'\nRails.application.initialize!\n#{REPORT}")
+    write('config/environment.rb', "require_relative 'application'\nRails.application.initialize!\n#{startup_report}")
+  end
+
+  def startup_report
+    format(REPORT, RAILS_COMPONENTS.inspect)
   end
 
   def write(path, body)
@@ -116,14 +132,28 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
   end
 
   def bundle(gems)
+    parent_specs = Bundler.load.specs.to_h { |spec| [spec.name, spec] }
+    rails_specs = gems.map { |name| parent_specs.fetch(name) }
+    @expected_rails_specs = rails_specs.map { |spec| [spec.name, spec.version.to_s, File.realpath(spec.loaded_from)] }
+    rails_dependencies = rails_specs.map { |spec| rails_dependency(spec) }
     write('Gemfile', <<~RUBY)
       source 'https://rubygems.org'
       gem 'wurk', path: #{ROOT.inspect}, require: false
-      #{gems.map { |name| "gem '#{name}', require: false" }.join("\n")}
+      #{rails_dependencies.join("\n")}
     RUBY
     output = IO.popen([env, 'bundle', 'install', '--local', '--quiet', { chdir: @app, err: %i[child out] }], &:read)
 
     assert_predicate ::Process.last_status, :success?, output
+    assert_path_exists File.join(@app, 'Gemfile.lock')
+  end
+
+  def rails_dependency(spec)
+    declaration = "gem '#{spec.name}', '= #{spec.version}', require: false"
+    # Bundler's Git source is a Path source. Use the installed component's gemspec
+    # directory so offline resolution never needs the parent's Git lock or cache.
+    return declaration unless spec.source.is_a?(Bundler::Source::Path)
+
+    "#{declaration}, path: #{File.dirname(File.realpath(spec.loaded_from)).inspect}"
   end
 
   # Everything the runner wrote, once it reached :startup and drained cleanly.
@@ -136,7 +166,12 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
 
     assert_predicate @status, :success?, File.read(@log)
     @pid = nil
-    File.read(@log)
+    output = File.read(@log)
+    specs = output.lines.find { |line| line.start_with?('rails specs=') }
+
+    refute_nil specs, output
+    assert_equal @expected_rails_specs, JSON.parse(specs.delete_prefix('rails specs='))
+    output
   end
 
   # BUNDLE_LOCKFILE: Bundler 4 hands its own to every child process.
@@ -144,6 +179,7 @@ class RunnerAppKindsTest < Wurk::Test::UnitCase
     path = Bundler.settings[:path]
     { 'BUNDLE_GEMFILE' => File.join(@app, 'Gemfile'), 'BUNDLE_LOCKFILE' => nil,
       'BUNDLE_PATH' => path && File.expand_path(path, ROOT), 'BUNDLE_APP_CONFIG' => File.join(@app, '.bundle'),
+      'BUNDLER_SETUP' => nil, 'BUNDLE_FROZEN' => nil, 'BUNDLE_DEPLOYMENT' => nil,
       'RUBYOPT' => nil, 'RUBYLIB' => nil, 'COVERAGE' => nil, 'RAILS_ENV' => nil, 'RACK_ENV' => nil,
       'REDIS_URL' => Wurk::Test.redis_url, 'WURK_COUNT' => '1' }
   end

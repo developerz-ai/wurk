@@ -926,9 +926,13 @@ class FetcherReaperTest < Wurk::Test::UnitCase
     end
     @config.define_singleton_method(:handle_exception) { |*| raise IOError, 'the log stream is closed' }
 
-    reaper.start
+    _out, err = capture_io do
+      reaper.start
 
-    assert_equal 2, ticks.take(timeout: 5), 'the sweep after the failing one still ran'
+      assert_equal 2, ticks.take(timeout: 5), 'the sweep after the failing one still ran'
+    end
+
+    assert_match(/error reporter raised IOError/, err)
     assert_predicate reaper, :running?
   ensure
     reaper.stop

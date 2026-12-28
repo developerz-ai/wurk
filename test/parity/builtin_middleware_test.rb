@@ -6,6 +6,9 @@ require_relative '../test_helper'
 # Loading ActiveJob defines ::I18n; the I18n cases swap in their own stand-in
 # and keep the I18n middleware off the global chains, so no payload here
 # grows a "locale" key from it.
+# The cold conformance loader reaches DescendantsTracker before ActiveJob;
+# load the public entrypoint first so Rails can register its WeakSet autoload.
+require 'active_support'
 require 'active_support/code_generator'
 require 'active_support/current_attributes'
 require 'active_support/isolated_execution_state'
