@@ -501,6 +501,9 @@ first scrape the child serving it answers. When that child goes and a sibling ta
 port, the family starts from zero, whatever the sibling had counted by then; `rate` and
 `increase` handle that.
 
+Bytes of a queue or class name that are not UTF-8 are spelled out in its label, as in
+`caf\xE9`: Prometheus accepts only UTF-8 there.
+
 [`examples/kubernetes/prometheus-rule.yaml`](../examples/kubernetes/prometheus-rule.yaml)
 has ready-made alert rules.
 

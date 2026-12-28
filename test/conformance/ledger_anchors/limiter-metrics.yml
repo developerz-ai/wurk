@@ -123,7 +123,7 @@
     item['deadline_at'] ||= clock_origin(item) + d.to_f
 
 - entry: 'Flow nodes with `at:` carry an `at` field and show `enqueued` once released'
-  anchor: lib/wurk/flow/creation.rb#L250-L259
+  anchor: lib/wurk/flow/creation.rb#L259-L268
   fragment: |-
     { 'i' => node.index.to_s, 'name' => node.name.to_s, 'class' => payload['class'],
       'queue' => payload['queue'], 'jid' => payload['jid'], 'bid' => payload['bid'],

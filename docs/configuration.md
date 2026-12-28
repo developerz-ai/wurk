@@ -278,7 +278,7 @@ is the drop-in alias and is checked second (native wins).
 | `WURK_PRELOAD_APP` / `SIDEKIQ_PRELOAD_APP` | `CLI#preload_app?` | `=1` eager-loads the whole Rails app in the swarm parent before forking (more copy-on-write sharing, slower parent boot) |
 | `WURK_WEB_READ_ONLY` | `Web::Config#env_read_only?` | `=1` boots the dashboard in read-only mode. Any value but `0`, `false`, `no`, `off` or an empty one turns it on |
 | `WURK_WEB_DEFAULT_THEME` | `Web::Config#reset!` | Seeds the dashboard theme hint: exactly `light`, `dark`, or `system`; unset emits no hint. Later Ruby assignment wins |
-| `WURK_API_READ_ONLY` | `Configuration#api_read_only?` | `=1` (read like `WURK_WEB_READ_ONLY`) boots the HTTP API in read-only mode — every write route answers 403. Not inherited from `WURK_WEB_READ_ONLY`; see [HTTP API](api-http.md#read-only-mode). `config.api_read_only` wins when set |
+| `WURK_API_READ_ONLY` | `Configuration#api_read_only?` | `=1` (read like `WURK_WEB_READ_ONLY`) boots the HTTP API in read-only mode — every write route answers 403. The API under the dashboard's own mount is read-only with the dashboard as well; one mounted or run separately does not follow `WURK_WEB_READ_ONLY`. See [HTTP API](api-http.md#read-only-mode). `config.api_read_only` wins when set |
 | `WURK_DEBUG` | `Configuration::ERROR_HANDLER` | Any value makes the default error handler log `full_message` (with backtrace) instead of `detailed_message` |
 | `WURK_VITE_DEV` | `Engine`, `Web::Dashboard::Shell` | `=1` serves the SPA from the Vite dev server instead of the precompiled bundle |
 | `VITE_PORT` | `Web::Dashboard::Shell` | The Vite dev server's port under `WURK_VITE_DEV=1` (default `5173`); `bin/dev` exports it |
@@ -786,8 +786,8 @@ Wurk.configure_server do |config|
 end
 ```
 
-`read_only` starts from `WURK_WEB_READ_ONLY == "1"` and accepts string values
-(`""`, `"0"`, `"false"`, `"no"`, `"off"` mean off). Authorization hooks, Rack
+`read_only` starts from `WURK_WEB_READ_ONLY` (unset means off) and accepts string values:
+`""`, `"0"`, `"false"`, `"no"` and `"off"` mean off, any other means on. Authorization hooks, Rack
 middleware, and CSRF are covered in [authentication.md](authentication.md).
 
 ### Live-update streams

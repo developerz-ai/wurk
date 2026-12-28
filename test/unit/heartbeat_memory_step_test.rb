@@ -43,6 +43,17 @@ class HeartbeatMemoryStepTest < Wurk::Test::UnitCase
     refute_includes @log.string, 'hunter2'
   end
 
+  # A beat that fails takes no new sample, so the last one outlives its jobs for as
+  # long as Redis is away.
+  def test_a_sample_does_not_hold_the_payload_of_a_job
+    start('t1', 'ReportJob', 'a1', 'args' => ['hunter2'])
+    beat(500)
+    held = (@step.instance_variables - [:@config]).map { |name| @step.instance_variable_get(name) }.inspect
+
+    assert_includes held, 'ReportJob'
+    refute_includes held, 'hunter2'
+  end
+
   # Blaming only what is still running would name an innocent job.
   def test_a_job_that_ended_since_the_last_beat_is_named_too
     start('t1', 'ReportJob', 'a1', ago: 12)
@@ -52,6 +63,16 @@ class HeartbeatMemoryStepTest < Wurk::Test::UnitCase
 
     assert_match(/Running now: NextJob jid=b2 \(started \ds ago\)\./, lines.first)
     assert_match(/ended since: ReportJob jid=a1 \(started 1[23]s ago\)\. .* in between: 0\./, lines.first)
+  end
+
+  # An interrupted job goes to the end of the queue the same thread fetches from next.
+  def test_a_second_run_of_the_same_job_is_not_the_first_one
+    start('t1', 'ReportJob', 'a1')
+    beat(500)
+    start('t1', 'ReportJob', 'a1')
+    beat(1500)
+
+    assert_match(/Running now: ReportJob jid=a1 .* ended since: ReportJob jid=a1 .* in between: 0\./, lines.first)
   end
 
   def test_jobs_that_came_and_went_between_the_beats_are_counted

@@ -369,7 +369,7 @@ terminal, and `#on` against it would only log the "already fired" warning.
 | Retry finally succeeds | jid leaves `failed`, `failures` -1, `pending` -1 |
 | Job exhausts retries (or `dead: false` discard) | jid moves `failed` → `b-<bid>-died`, leaves the live set, `:death` fires, batch joins `dead-batches`. **`pending` is not decremented** |
 | Dead job retried from the morgue and succeeds | jid rejoins the live set with no recount; when the died set drains, the death mark clears and `:success` becomes reachable again |
-| Batch invalidated | Jobs stay queued but the server middleware short-circuits them; they ack as successes without running, and give back a unique lock (`unique_for:` or `lock:`) so the same work can be enqueued again |
+| Batch invalidated | Jobs stay queued but the server middleware short-circuits them; they ack as successes without running, and give back a unique lock (`unique_for:` or `lock:`) so the same work can be enqueued again. A `lock: :until_expired` stays until its TTL, as after a normal run |
 
 Because a death leaves `pending` untouched, a batch with a dead job reaches
 `:complete` (live set empty) but never `:success` — exactly the signal you want.

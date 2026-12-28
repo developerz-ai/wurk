@@ -186,7 +186,8 @@ Wurk.configuration.api_enqueue_classes = :any
 
 A `wrapped` key must name a listed class too: the worker runs that class's retry blocks
 when the job fails. The exception is an Active Job, whose class is inside `args` and is not
-checked. Listing `Sidekiq::ActiveJob::Wrapper` therefore allows every Active Job class.
+checked: listing `Sidekiq::ActiveJob::Wrapper` allows every class an Active Job payload can
+name. There, `wrapped` must name the same class as `args`.
 
 Unset (the default), only an `admin` token may enqueue at all — an
 `enqueue`-scoped token enqueues nothing until you either grant it `admin` or

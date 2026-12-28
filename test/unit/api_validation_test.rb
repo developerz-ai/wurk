@@ -318,6 +318,24 @@ class ApiValidationTest < Wurk::Test::UnitCase
     assert_equal 201, status
   end
 
+  # The retry blocks come from `wrapped`, the job from `args`: a payload that names
+  # two classes asks for the blocks of one that no Active Job is.
+  def test_an_active_job_wrapper_does_not_carry_a_second_class
+    @class_name = 'Sidekiq::ActiveJob::Wrapper'
+    report = { 'job_class' => 'ReportJob' }
+
+    [[report, 'Unlisted'], %w[x ReportJob], [nil, 'ReportJob']].each do |arg, wrapped|
+      status, = post('/v1/jobs', job.merge('wrapped' => wrapped, 'args' => [arg]), token: ENQUEUE_TOKEN)
+
+      assert_equal 403, status, [arg, wrapped].inspect
+    end
+    bulk = job.merge('wrapped' => 'ReportJob', 'args' => [[report], [{ 'job_class' => 'Other' }]])
+
+    assert_equal 403, post('/v1/jobs/bulk', bulk, token: ENQUEUE_TOKEN)[0]
+    assert_empty queued_payloads
+    assert_equal 201, post('/v1/jobs/bulk', bulk.merge('args' => [[report], [report]]), token: ENQUEUE_TOKEN)[0]
+  end
+
   def test_the_allow_list_is_validated_where_it_is_declared
     fresh = Wurk::Configuration.new
 

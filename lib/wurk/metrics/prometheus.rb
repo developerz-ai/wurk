@@ -137,8 +137,10 @@ module Wurk
 
       # `swarm:` is a Swarm::RestartCounters::Snapshot, nil outside a swarm child.
       def render(expected_children: nil, fresh_window: 30, swarm: nil)
-        @counting_since ||= ProcessFamilies.start_over if swarm
         snap = snapshot
+        # After the read, which can wait for Redis: the first sample has to be the zero
+        # that shows a reset next to the last one of the child that had the port.
+        @counting_since ||= ProcessFamilies.start_over if swarm
         out = +''
         build_info(out)
         gauge(out, 'wurk_redis_up', 'Whether the last metrics refresh could read Redis.', [[nil, snap.ok ? 1 : 0]])

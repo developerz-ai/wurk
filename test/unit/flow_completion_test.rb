@@ -109,15 +109,47 @@ class FlowCompletionTest < Wurk::Test::UnitCase
   def test_a_released_nodes_windows_open_at_its_release
     flow = windowed(expires_in: 60, deadline: 120).run
     waiting = JSON.parse(node_record(flow, 1)['payload'])
-
-    assert_empty waiting.keys & %w[expiry deadline_at]
     late = now_f + 3_600
     succeed(flow, 0, at: late)
     released = queued.find { |job| job['jid'] == flow.jids[1] }
 
     assert_in_delta late + 60, released['expiry'], 5
     assert_in_delta late + 120, released['deadline_at'], 5
-    assert_equal waiting, released.except('enqueued_at', 'expiry', 'deadline_at')
+    assert_equal waiting.except('expiry', 'deadline_at'), released.except('enqueued_at', 'expiry', 'deadline_at')
+  end
+
+  # Each stamp replaces the stored one: a parser given a key twice may keep either, or refuse.
+  # An argument that looks like a stamp is not one.
+  def test_a_released_node_carries_each_stamp_once
+    [{ expires_in: 60 }, { deadline: 120 }, { expires_in: 60, deadline: 120 },
+     { deadline: 120, expiry: now_f + 9_999 }].each do |windows|
+      args = { 'expiry' => 1.5, 'deadline_at' => 2.5 }
+      flow = build do |f|
+        f.job(MergeJob, args, depends_on: f.job(FetchJob, queue: @queue), queue: @queue, **windows)
+      end.run
+      succeed(flow, 0, at: now_f + 3_600)
+      raw = @pool.with { |c| c.call('LRANGE', "queue:#{@queue}", 0, -1) }.find { |json| json.include?(flow.jids[1]) }
+
+      assert_equal [args], JSON.parse(raw)['args'], windows
+      %w[expiry deadline_at].each do |stamp|
+        assert_equal JSON.parse(raw).key?(stamp) ? 2 : 1, raw.scan("\"#{stamp}\":").size, "#{stamp}, #{windows}"
+      end
+    end
+  end
+
+  # During a rolling upgrade either version may release a node the other created. A 1.26
+  # worker pushes the stored payload as it is, and a record it created has no seconds to
+  # count anew: both leave the windows of the creation, never a job with none.
+  def test_a_waiting_nodes_payload_keeps_the_windows_of_its_creation
+    flow = windowed(expires_in: 60, deadline: 120).run
+    waiting = JSON.parse(node_record(flow, 1)['payload'])
+
+    assert_in_delta now_f + 60, waiting['expiry'], 5
+    assert_in_delta now_f + 120, waiting['deadline_at'], 5
+    @pool.with { |c| c.call('HDEL', Wurk::Keys.flow_node(flow.fid, 1), 'expires_in', 'deadline') }
+    succeed(flow, 0, at: now_f + 3_600)
+
+    assert_equal waiting, queued.find { |job| job['jid'] == flow.jids[1] }.except('enqueued_at')
   end
 
   # Its window is measured from that time, as for any scheduled job.

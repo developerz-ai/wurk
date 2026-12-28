@@ -142,7 +142,18 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     body = @collector.render
 
     assert_predicate body, :valid_encoding?
-    assert_equal({ 'queue' => "caf\uFFFD" }, parse(body)['wurk_queue_size'].keys.first)
+    assert_equal [{ 'queue' => 'caf\xE9' }], parse(body)['wurk_queue_size'].keys
+  end
+
+  # #parse refuses a series that is there twice.
+  def test_queue_names_that_are_not_utf8_keep_series_of_their_own
+    names = ["caf\xE9", "caf\xE8", "caf\uFFFD"]
+    names.each_with_index { |name, i| (i + 1).times { @redis.call('LPUSH', "queue:#{name}", '{}') } }
+    @redis.call('SADD', 'queues', *names)
+
+    sizes = parse(@collector.render)['wurk_queue_size'].transform_keys { |labels| labels['queue'] }
+
+    assert_equal({ 'caf\xE9' => 1.0, 'caf\xE8' => 2.0, "caf\uFFFD" => 3.0 }, sizes)
   end
 
   def test_reports_consumers_per_queue_from_process_info
@@ -268,10 +279,23 @@ class MetricsPrometheusTest < Wurk::Test::UnitCase
     count.call
 
     assert_operator read.call(nil).first, :>=, 1, 'a process on its own keeps its counts'
-    assert_equal [0.0, nil], read.call(snap)
+    # Zero, not absent: Prometheus compares the next sample with the old owner's
+    # last one, and sees no reset when that is the lower of the two.
+    assert_equal [0.0, 0.0], read.call(snap)
     2.times { count.call }
 
     assert_equal [2.0, 2.0], read.call(snap)
+  end
+
+  # A read that waits for Redis can take seconds.
+  def test_what_a_swarm_child_counts_during_its_first_read_is_not_in_the_first_sample
+    @config.define_singleton_method(:redis) do |**options, &block|
+      Wurk::Metrics::ProcessCounters.increment(:fetch_errors, 3)
+      super(**options, &block)
+    end
+    snap = Wurk::Swarm::RestartCounters::Snapshot.new({}, 0, {})
+
+    assert_in_delta(0.0, parse(@collector.render(swarm: snap))['wurk_fetch_errors_total'][{}])
   end
 
   # A child inherits its parent's memory, and the parent's counts are not its own.

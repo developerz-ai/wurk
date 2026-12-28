@@ -169,6 +169,16 @@ class ApiFiltersTest < Wurk::Test::EngineCase
     end
   end
 
+  # Rails files an array under `_json`, where no action looks for a filter.
+  def test_a_json_body_that_is_no_object_deletes_nothing
+    seed_set('retry', 1)
+    ['[{"substr":"no-such-job"}]', '"no-such-job"'].each do |body|
+      post '/wurk/api/retries/all/delete', body, 'CONTENT_TYPE' => 'application/json'
+
+      assert_equal [400, 1], [last_response.status, ::Wurk::RetrySet.new.size], body
+    end
+  end
+
   # What a client can put in a payload that a page cannot show.
   ODD = {
     'failed_at' => 'yesterday', 'retried_at' => [1], 'enqueued_at' => 'soon', 'created_at' => { 'a' => 1 },

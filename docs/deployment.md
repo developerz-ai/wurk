@@ -312,6 +312,7 @@ it. None is written unless its feature is in use.
 | `j\|*` | Per-class execution metrics | Minute buckets 8 h, 10-minute buckets 30 days; histograms 8 h | Metrics history off |
 | `qm\|*` | Per-queue gauges (leader only) | 1-minute 24 h, 5-minute 7 days, 1-hour 30 days | Metrics history off |
 | `history:metrics` | Cluster snapshots (leader only) | Capped stream | History off |
+| `loops:<lid>:claim:<token>`, `cron_job:<ns>:<name>:enqueued:claim:<token>` | Periodic jobs and native sidekiq-cron, one per fire | 5 min | — |
 | `idempotency:<digest>` | HTTP API `Idempotency-Key` | `api_idempotency_ttl` (1 h) | Don't send the header |
 | `profiles`, `<token>-<jid>` | Profiler | 1 day | Don't profile |
 | `stat:deaths` | Moves to the dead set Wurk made, counted per queue and class, best effort | No TTL; at most 501 fields | — |

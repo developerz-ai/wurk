@@ -44,7 +44,7 @@ class LuaTest < Wurk::Test::UnitCase
          batch_link_child callback_publish callback_recover callback_scan_checkpoint
          callback_plan_reserve callback_plan_prepare callback_plan_progress callback_plan_finish callback_root_publish
          terminal_claim terminal_death_ack terminal_due terminal_register terminal_replay terminal_settle
-         fast_delete_window release_if_owner leader_campaign cron_claim_fire
+         fast_delete_window release_if_owner leader_campaign cron_claim_fire sidekiq_cron_claim
          limiter_register limiter_list_sweep
          limiter_concurrent_acquire limiter_concurrent_release limiter_concurrent_status
          limiter_bucket_acquire limiter_window_acquire limiter_window_status limiter_leaky_acquire

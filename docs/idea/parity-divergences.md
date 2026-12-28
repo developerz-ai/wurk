@@ -959,7 +959,7 @@ include it. This is missing lifecycle sweeping, not a preservation guarantee;
 Wurk does not manage the old hash's retention or convert its contents.
 
 **Anchor:** [failure reader and empty compatibility method](../../lib/wurk/batch/status.rb#L69-L80),
-[current failure writer](../../lib/wurk/batch/server_middleware.rb#L145-L153),
+[current failure writer](../../lib/wurk/batch/server_middleware.rb#L147-L155),
 [JID-only Lua bookkeeping](../../lib/wurk/lua/batch_ack_failed.lua#L17-L24),
 [death writer](../../lib/wurk/batch/death_handler.rb#L63-L70), and
 [sweep key scope](../../lib/wurk/batch.rb#L70-L109).
@@ -1098,13 +1098,13 @@ documents the silent skip; it does not resolve the callback-marker/`notify`/
 
 ## Flow nodes with `at:` carry an `at` field and show `enqueued` once released
 
-**Wurk:** flow node records gain the Wurk-only fields `at`, `expires_in` and `deadline`; a node released onto `schedule` reports state `enqueued`. The last two are seconds, stamped into the payload as `expiry` and `deadline_at` when the node is released.
+**Wurk:** flow node records gain the Wurk-only fields `at`, `expires_in` and `deadline`; a node released onto `schedule` reports state `enqueued`. The last two are seconds, stamped into the payload as `expiry` and `deadline_at` when the node is released. Until then the payload carries the stamps of the flow's creation, which a 1.26 worker releases it with.
 
 **Spec:** none — `Wurk::Flow` is a Wurk extra, not parity (`lib/wurk/compat.rb`): Sidekiq has no DAG, so nothing in its key schema (sidekiq-free.md §1) answers to `flow:` (`lib/wurk/keys.rb`), and node records live in Wurk-only `flow:<fid>:<index>` hashes nothing outside Wurk reads. The one spec-adjacent surface is compatibility, not divergence: a released `at:` node lands on the standard `schedule` zset as the exact member Client#push writes, so Sidekiq's own scheduled-job semantics take over.
 
 **Why:** the `at` record field *is* the release score — `flow_advance.lua` HMGETs it and ZADDs the stored payload onto `schedule` with it at a release that can come long after creation; it is carried on the record (`creation.rb` writes it as a string and stores the payload as the schedule member) so the advance script never JSON-decodes the payload — the cjson rule — and the dashboard/API can show the fire time without decoding the schedule member. `enqueued` means out of the flow's hands: the script writes it before the `at:` branch, and a schedule-bound node's remaining wait is ordinary scheduler promotion, not flow state, while `waiting` would misreport already-satisfied dependencies as pending and stall every progress view reading state.
 
-**Anchor:** `lib/wurk/flow/creation.rb:250-259`, `lib/wurk/lua/flow_advance.lua:131-148`.
+**Anchor:** `lib/wurk/flow/creation.rb:259-268`, `lib/wurk/lua/flow_advance.lua:131-148`.
 
 ## Sidekiq Enterprise / web internals not provided
 
@@ -1647,7 +1647,7 @@ asserts upstream's ERB markup through a bare Rack `Sidekiq::Web`
 **Anchor:** [standalone dispatch](../../lib/wurk/web/rack_app.rb#L55-L60),
 [dashboard routes](../../lib/wurk/web/dashboard/routes.rb#L60-L71),
 [same-origin rule](../../lib/wurk/web/same_origin.rb#L25-L30);
-[`WebDashboardStandaloneTest`](../../test/unit/web_dashboard_standalone_test.rb#L235-L245)
+[`WebDashboardStandaloneTest`](../../test/unit/web_dashboard_standalone_test.rb#L245-L255)
 pins client routes answering the shell. Spec: [free §25.1 Entrypoint — Rack call and CSRF](../target/sidekiq-free.md#251-entrypoint) and [§25.4 Routes — built-in dashboard](../target/sidekiq-free.md#254-routes).
 
 ## `Chain#add` honours a class-declared `outer_of` ordering anchor
@@ -1692,7 +1692,7 @@ no Redis key, job-JSON field or Lua script is touched.
 
 **Anchor:** [anchor-aware `add`](../../lib/wurk/middleware/chain.rb#L70-L94),
 [anchor resolution](../../lib/wurk/middleware/chain.rb#L173-L177),
-[batch middleware's `outer_of`](../../lib/wurk/batch/server_middleware.rb#L49-L70),
+[batch middleware's `outer_of`](../../lib/wurk/batch/server_middleware.rb#L50-L71),
 free [§10.1 `Sidekiq::Middleware::Chain` — `add`](../target/sidekiq-free.md#101-sidekiqmiddlewarechain).
 
 ## Web pool is configuration-owned; the class-level accessor and pool-bound mounts are unsupported

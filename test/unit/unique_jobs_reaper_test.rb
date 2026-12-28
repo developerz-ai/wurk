@@ -33,6 +33,31 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
                    'created_at' => created_at)
   end
 
+  # What a lock that ran out by its TTL leaves behind.
+  def list_digest(digest) = Wurk.redis { |c| c.call('ZADD', 'uniquejobs:digests', @old, digest) }
+
+  def locked_jids(digest) = Wurk::UniqueJobs::Lock.new(digest).locked_jids
+
+  def unique_job(digest, type)
+    item = { 'class' => 'X', 'jid' => 'new', 'args' => [], 'lock' => type.to_s, 'lock_digest' => digest.dup }
+    Wurk::UniqueJobs.config.locks.fetch(type).new(item, nil)
+  end
+
+  # Pushes and starts a job once the reaper has judged `digest`, and yields in its `perform`
+  # after the reaper's delete.
+  def reap_as_a_job_starts(digest, type)
+    reaper = Wurk::UniqueJobs::Orphans::Reaper.new
+    candidates = reaper.orphans
+
+    assert_equal [digest], candidates, 'precondition: it was judged free'
+    job = unique_job(digest, type)
+    job.lock
+    job.execute do
+      reaper.send(:reap, candidates)
+      yield
+    end
+  end
+
   def digests = Wurk.redis { |c| c.call('ZRANGE', 'uniquejobs:digests', 0, -1) }
   def reap = Wurk::UniqueJobs::Orphans::Reaper.call
 
@@ -75,6 +100,36 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
     assert_equal 0, reap
 
     Wurk::Flow.abandon(flow.fid)
+
+    assert_equal 1, reap
+  end
+
+  # Any lock the run found no job for can be that of a job in a flow it did not get to.
+  def test_an_open_flow_not_read_in_time_puts_the_delete_off
+    Wurk::Flow.new { |f| f.job(Wurk::Batch::Empty) }.run
+    lock('uniquejobs:orphan')
+    Wurk::UniqueJobs.config.reaper_timeout = 0
+
+    assert_equal 0, reap
+    assert_equal ['uniquejobs:orphan'], digests
+    Wurk::UniqueJobs.config.reaper_timeout = 10
+
+    assert_equal 1, reap
+  end
+
+  # A finished flow stays in the index for 30 days, so finding the open ones counts too.
+  def test_a_flow_index_not_read_in_time_puts_the_delete_off
+    Wurk.redis do |c|
+      200.times do |i|
+        c.call('ZADD', 'flows', i, "f#{i}")
+        c.call('HSET', "flow:f#{i}", 'state', 'succeeded', 'total', 1)
+      end
+    end
+    lock('uniquejobs:orphan')
+    Wurk::UniqueJobs.config.reaper_timeout = 0
+
+    with_reaper_constant(:PAGE, 4) { assert_equal 0, reap }
+    Wurk::UniqueJobs.config.reaper_timeout = 10
 
     assert_equal 1, reap
   end
@@ -122,6 +177,38 @@ class UniqueJobsReaperTest < Wurk::Test::UnitCase
     assert_equal %w[uniquejobs:expired uniquejobs:unlocked], judged.sort, 'precondition: both were judged free'
     judged.each { |digest| assert_equal ['new'], Wurk::UniqueJobs::Lock.new(digest).locked_jids, digest }
     assert_equal 0, reaped
+  end
+
+  # The job of such a push can have started by then: its push lock is released, and what it
+  # holds is the runtime lock, which goes by the same digest. A class whose lock became
+  # while_executing takes that one alone, beside an old push lock no job holds.
+  def test_a_runtime_lock_taken_during_the_run_is_left_alone
+    { until_and_while_executing: -> { list_digest('uniquejobs:step') },
+      while_executing: -> { lock('uniquejobs:step') } }.each do |type, leftover|
+      leftover.call
+      holder = nil
+      reap_as_a_job_starts('uniquejobs:step', type) { holder = locked_jids('uniquejobs:step:RUN') }
+
+      assert_equal ['new'], holder, type
+      Wurk.redis { |c| c.call('DEL', 'uniquejobs:digests', 'uniquejobs:step', 'uniquejobs:step:LOCKED') }
+    end
+  end
+
+  # Between the scripts that queue it for the runtime lock and that take it, a starting job
+  # is in no index yet. Its push lock is gone from there, so the digest was let go since.
+  def test_a_runtime_lock_about_to_be_taken_is_left_alone
+    list_digest('uniquejobs:step')
+    reaper = Wurk::UniqueJobs::Orphans::Reaper.new
+    candidates = reaper.orphans
+    job = unique_job('uniquejobs:step', :until_and_while_executing)
+    runtime = job.send(:runtime_lock).locksmith
+    runtime.define_singleton_method(:pop_queued) { |*args| reaper.send(:reap, candidates).then { super(*args) } }
+    ran = false
+    job.lock
+    job.execute { ran = true }
+
+    assert_equal ['uniquejobs:step'], candidates, 'precondition: it was judged free'
+    assert ran, 'the reaper took the job out of the line for its runtime lock'
   end
 
   # The gem keeps every lock while any job created after the cutoff runs.

@@ -237,19 +237,28 @@ module Wurk
       def envelope(node, payload)
         payload['enqueued_at'] = now_in_millis if node.root? && !payload.key?('at')
         windows = window_fields(node, payload)
-        Wurk.dump_json(node_fields(node, payload).merge(edge_fields(node), windows))
+        stored = stamps_first(payload, windows)
+        Wurk.dump_json(node_fields(node, stored).merge(edge_fields(node), windows))
       end
 
       # A waiting node is enqueued when it is released, maybe hours from now, so its
-      # windows open then: `lua/flow_advance.lua` stamps them. Counted from creation,
+      # windows open then: `lua/flow_advance.lua` stamps them anew. Counted from creation,
       # they closed on a node whose upstream took longer, and a skipped job counts as
       # done: the flow succeeded without it. A node with an `at:` keeps the stamps it
       # has, measured from that time.
       def window_fields(node, payload)
         WINDOWS.to_h do |option, stamp|
-          waits = !node.root? && !payload.key?('at') && payload[option] && payload.delete(stamp)
+          waits = !node.root? && !payload.key?('at') && payload[option] && payload[stamp]
           [option, waits ? payload[option].to_f.to_s : '']
         end
+      end
+
+      # The stamps the release replaces, in WINDOWS order at the head of the payload, the one
+      # place the script can tell them from an argument. They stay in it for a Wurk 1.26
+      # worker, which releases the payload as stored: without them the job had no window.
+      def stamps_first(payload, windows)
+        stamps = WINDOWS.filter_map { |option, stamp| stamp unless windows[option].empty? }
+        payload.slice(*stamps).merge(payload)
       end
 
       def node_fields(node, payload)

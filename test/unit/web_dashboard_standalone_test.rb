@@ -64,6 +64,16 @@ class WebDashboardStandaloneTest < Wurk::Test::UnitCase
     assert_equal ['kept'], Wurk::RetrySet.new.map(&:jid)
   end
 
+  # The filter is in there somewhere, but no key names it.
+  def test_a_json_body_that_is_no_object_is_refused_not_read_as_empty
+    add_retry('kept', 1.0)
+
+    ['[{"substr":"no-such-job"}]', '"no-such-job"', 'null'].each do |body|
+      assert_equal 400, post('/api/retries/all/delete', body)[0], body
+    end
+    assert_equal ['kept'], Wurk::RetrySet.new.map(&:jid)
+  end
+
   def test_parameters_that_cannot_be_read_are_a_bad_request
     assert_equal 400, get('/api/retries?substr=100%')[0]
     assert_equal 400, get('/api/queues/%FF')[0]

@@ -187,6 +187,12 @@ over-limit job the [limiter](rate-limiting.md) puts back, an iterable job interr
 by a deploy, a job cut by its `deadline:`. An over-limit job that runs out of
 reschedules has died, and is reported.
 
+A `perform_inline` run is never retried, whatever its `retry` says, and its caller gets
+what it raises. Inside a job, that is the outer job's business: rescued there, it is not
+reported; let through, it is a failure of the outer job, reported by the rules above as
+that job's. Outside a job, an inline run with `retry: false` or `retry: 0` is reported,
+without the [`wurk_died`](#finding-every-dead-job) tag.
+
 ---
 
 ### Hearing about it sooner
@@ -232,11 +238,11 @@ the dashboard, depends on the job:
 | `dead: false`, `sidekiq_retry_in` → `:discard`, `sidekiq_retries_exhausted` → `:discard` | no |
 
 An event without the tag is about a job that still has retries
-([`report_after_attempts:`](#hearing-about-it-sooner)) or about no job at all, with two
-exceptions, both reported before the payload is moved to the dead set: `wurk_context:
-"Invalid JSON"`, which has no job in it, and `"Internal exception!"`, where Wurk may
-still requeue the job. A death the death handler reported also has
-`wurk_context: dead`, as before.
+([`report_after_attempts:`](#hearing-about-it-sooner)), a `perform_inline` outside a
+job, or no job at all, with two exceptions, both reported before the payload is moved to
+the dead set: `wurk_context: "Invalid JSON"`, which has no job in it, and `"Internal
+exception!"`, where Wurk may still requeue the job. A death the death handler reported
+also has `wurk_context: dead`, as before.
 
 ## What each event carries
 

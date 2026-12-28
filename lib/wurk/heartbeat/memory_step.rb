@@ -25,10 +25,15 @@ module Wurk
       # A process of several GB moves by more than that in ordinary work.
       RATIO = 0.25
 
+      # What the report says of a job in flight at a beat. Not its payload, which would
+      # outlive the job until the next beat that reaches Redis.
+      Job = Struct.new(:name, :jid, :run_at)
+      private_constant :Job
+
       def initialize(config)
         @config = config
         @peak_kb = nil
-        @work = {}
+        @jobs = {}
         @started = 0
       end
 
@@ -38,36 +43,48 @@ module Wurk
         return unless rss_kb.positive?
 
         peak_kb = @peak_kb || rss_kb
-        report(peak_kb, rss_kb, work, started) if rss_kb - peak_kb >= [MIN_KB, peak_kb * RATIO].max
+        jobs = sample(work)
+        report(peak_kb, rss_kb, jobs, started) if rss_kb - peak_kb >= [MIN_KB, peak_kb * RATIO].max
         @peak_kb = [peak_kb, rss_kb].max
-        @work = work
+        @jobs = jobs
         @started = started
       end
 
       private
 
-      def report(peak_kb, rss_kb, work, started)
-        ended = @work.reject { |tid, entry| entry.equal?(work[tid]) }
-        unseen = started - @started - work.count { |tid, entry| !entry.equal?(@work[tid]) }
+      # Keyed by the entry's object_id, which no other run has: a jid can run twice on
+      # one thread within a second. A job seen at the last beat is not parsed again.
+      def sample(work)
+        work.each_value.to_h do |entry|
+          id = entry.object_id
+          [id, @jobs[id] || job(entry)]
+        end
+      end
+
+      def job(entry)
+        payload = Wurk.load_json(entry[:payload])
+        Job.new(payload['wrapped'] || payload['class'], payload['jid'], entry[:run_at])
+      end
+
+      def report(peak_kb, rss_kb, jobs, started)
+        ended = @jobs.except(*jobs.keys)
+        unseen = started - @started - jobs.except(*@jobs.keys).size
         @config.logger.warn do
           "RSS jumped to #{rss_kb / 1024} MB since the last heartbeat; this process had never held more than " \
-            "#{peak_kb / 1024} MB. Running now: #{list(work)}. Running at the last heartbeat and ended since: " \
+            "#{peak_kb / 1024} MB. Running now: #{list(jobs)}. Running at the last heartbeat and ended since: " \
             "#{list(ended)}. Started and ended in between: #{unseen}. Any of these jobs may have allocated it, or none."
         end
       end
 
-      def list(work)
-        return 'none' if work.empty?
+      def list(jobs)
+        return 'none' if jobs.empty?
 
-        work.each_value.map do |entry|
-          job = Wurk.load_json(entry[:payload])
-          "#{job['wrapped'] || job['class']} jid=#{job['jid']} (started #{age(entry)}s ago)"
-        end.join(', ')
+        jobs.each_value.map { |job| "#{job.name} jid=#{job.jid} (started #{age(job)}s ago)" }.join(', ')
       end
 
       # `run_at` is wall clock, which can step back.
-      def age(entry)
-        [::Process.clock_gettime(::Process::CLOCK_REALTIME, :second) - entry[:run_at], 0].max
+      def age(job)
+        [::Process.clock_gettime(::Process::CLOCK_REALTIME, :second) - job.run_at, 0].max
       end
     end
   end

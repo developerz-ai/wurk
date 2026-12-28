@@ -13,7 +13,8 @@ module Wurk
       # digest: the jobs are read once into a set of the digests they carry, and
       # read again after the candidates are picked, so a job that moved between
       # two reads (a retry going back to the retry set) is still seen. At most
-      # `reaper_count` orphans per run, and the run stops at `reaper_timeout`.
+      # `reaper_count` orphans per run. Paging the digests stops at `reaper_timeout`,
+      # and the read of the open flows has as long again.
       class Reaper
         BEAT_PAUSE = 10
         # Above this many queued jobs the run is skipped, as the gem skips it.
@@ -62,15 +63,17 @@ module Wurk
           return [] if live.busy_since?(max_score)
 
           candidates = unheld_digests(first_page, live)
-          return [] if candidates.empty?
-
-          again = LiveDigests.new(flows: true).call
-          return [] if again.busy_since?(max_score)
-
-          candidates.reject { |digest| again.holds?(digest) }
+          candidates.empty? ? [] : still_unheld(candidates)
         end
 
         private
+
+        def still_unheld(candidates)
+          live = LiveDigests.new(flow_budget: @config.reaper_timeout.to_i).call
+          return [] if live.nil? || live.busy_since?(max_score)
+
+          candidates.reject { |digest| live.holds?(digest) }
+        end
 
         # Reading every job takes a while, and a lock that ran out by its TTL leaves its
         # digest in the index: a push can take that lock anew after it was judged. So the
@@ -200,9 +203,10 @@ module Wurk
 
       # One read of every place a job can be, in the order a job moves through
       # them (schedule and retry, queues, private lists, running), so a job
-      # moving forward during the read is seen at least once. `flows:` reads the jobs
-      # of open flows that wait for others to finish, ahead of all those places. Only
-      # the read that confirms candidates asks for it: a flow can have 1,000 jobs.
+      # moving forward during the read is seen at least once. With a `flow_budget`, in
+      # seconds, the jobs of open flows that wait for others to finish are read ahead of
+      # all those places. Only the read that confirms candidates asks for it: a flow can
+      # have 1,000 jobs, and the index a million flows.
       class LiveDigests
         Result = ::Struct.new(:queued, :running, :newest_running) do
           def holds?(digest) = queued.include?(digest) || running.include?(digest.delete_suffix(RUN_SUFFIX))
@@ -211,13 +215,16 @@ module Wurk
           def busy_since?(cutoff) = newest_running.to_f > cutoff
         end
 
-        def initialize(flows: false)
+        def initialize(flow_budget: nil)
           @result = Result.new(::Set.new, ::Set.new, 0.0)
-          @flows = flows
+          @flow_budget = flow_budget
         end
 
+        # nil when the budget ran out before the last flow: a lock not seen by then may
+        # be the lock of a job in a flow that was not read.
         def call
-          read_flows if @flows
+          return if @flow_budget && !flows_read?
+
           [Keys::SCHEDULE, Keys::RETRY].each { |set| read_sorted_set(set) }
           queues.each { |queue| read_list(Keys.queue(queue)) }
           private_lists = UniqueJobsCompat::PrivateListDigests.new.call
@@ -230,13 +237,28 @@ module Wurk
 
         def queues = UniqueJobs.redis { |conn| conn.call('SMEMBERS', Keys::QUEUES_SET) }
 
-        def read_flows
-          fids = UniqueJobs.redis { |conn| conn.call('ZRANGE', Keys::FLOWS_SET, 0, -1) }
-          fids.each_slice(Reaper::PAGE) do |slice|
-            headers = fields(slice.map { |fid| Keys.flow(fid) }, 'state', 'total')
-            slice.zip(headers).each do |fid, (state, total)|
-              read_waiting_nodes(fid, total.to_i) unless Flow::Status::TERMINAL_STATES.include?(state)
+        def flows_read?
+          deadline = monotonic + @flow_budget
+          cursor = '0'
+          loop do
+            cursor, page = UniqueJobs.redis { |conn| conn.call('ZSCAN', Keys::FLOWS_SET, cursor, 'COUNT', Reaper::PAGE) }
+            open_flows(page.each_slice(2).map(&:first)).each do |fid, total|
+              return false if monotonic >= deadline
+
+              read_waiting_nodes(fid, total)
             end
+            return true if cursor == '0'
+            return false if monotonic >= deadline
+          end
+        end
+
+        def monotonic = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+
+        # The flows of a page that can still release a job, with their node counts.
+        def open_flows(fids)
+          headers = fields(fids.map { |fid| Keys.flow(fid) }, 'state', 'total')
+          fids.zip(headers).filter_map do |fid, (state, total)|
+            [fid, total.to_i] unless Flow::Status::TERMINAL_STATES.include?(state)
           end
         end
 

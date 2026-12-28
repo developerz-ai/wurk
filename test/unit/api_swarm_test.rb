@@ -496,7 +496,10 @@ class ApiSwarmTest < Wurk::Test::UnitCase
     status, _headers, body = get('/v1/busy')
 
     assert_equal 200, status
-    assert_equal(%w[fine odd], body['jobs'].map { |job| job['jid'] }.sort)
+    fine, odd = body['jobs'].sort_by { |job| job['jid'] }
+
+    assert_equal [%w[fine odd], nil], [[fine['jid'], odd['jid']], odd.fetch('args')]
+    assert_kind_of Array, fine['args']
   end
 
   # --- GET /health -------------------------------------------------------

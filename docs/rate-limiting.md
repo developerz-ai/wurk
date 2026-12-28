@@ -246,7 +246,8 @@ end
 
 Server middleware you `add` runs inside the limiter's and sees the `OverLimit`
 itself, so one that counts or reports exceptions must let it pass uncounted.
-Middleware outside the limiter's sees a `Sidekiq::JobRetry::Skip` instead.
+Middleware outside the limiter's sees a `Sidekiq::JobRetry::Skip` instead, unless the job
+is not rescheduled (`reschedule: 0`): then the `OverLimit` passes on.
 
 ### Global config
 

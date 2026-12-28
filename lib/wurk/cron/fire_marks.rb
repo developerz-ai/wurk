@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'claim'
+
 module Wurk
   module Cron
     # The `lf` / `nf` marks of `loops:<lid>`: how {Poller} reads them, claims an
@@ -8,11 +10,9 @@ module Wurk
       private
 
       def read_fire_marks(lid)
-        parse_fire_marks(raw_fire_marks(lid))
-      end
-
-      def raw_fire_marks(lid)
-        @config.redis(idempotent: true) { |c| c.call('HMGET', "#{LOOP_PREFIX}#{lid}", 'lf', 'nf') }
+        parse_fire_marks(
+          @config.redis(idempotent: true) { |c| c.call('HMGET', "#{LOOP_PREFIX}#{lid}", 'lf', 'nf') }
+        )
       end
 
       # Third element is the raw `nf` string — the CAS token for #claim_fire.
@@ -27,24 +27,8 @@ module Wurk
       # Compare-and-swap the fire marks: only the tick still looking at the
       # mark it read wins the slot. Manual `#fire` deliberately skips this —
       # an operator-requested run contends with no schedule slot.
-      #
-      # redis-client must not re-send it on a lost reply: the marks have moved by
-      # then, so the second answer would be "another tick has it", and the
-      # occurrence would run nowhere. Asked again here, a refusal is this call's own
-      # first one when the marks read as it wrote them.
       def claim_fire?(loop_obj, mark, fired_at, future)
-        marks = [fired_at.to_s, future.to_s]
-        swap_marks(loop_obj.lid, mark, marks)
-      rescue *RedisPool::PRE_APPLY_ERRORS
-        raise
-      rescue RedisClient::ConnectionError
-        swap_marks(loop_obj.lid, mark, marks) || raw_fire_marks(loop_obj.lid).map(&:to_s) == marks
-      end
-
-      def swap_marks(lid, mark, marks) # rubocop:disable Naming/PredicateMethod
-        @config.redis do |c|
-          Wurk::Lua::Loader.eval_once(c, :cron_claim_fire, keys: ["#{LOOP_PREFIX}#{lid}"], argv: [mark, *marks])
-        end == 1
+        Claim.won?(@config, :cron_claim_fire, "#{LOOP_PREFIX}#{loop_obj.lid}", [mark, fired_at.to_s, future.to_s])
       end
 
       # Unconditional mark write, for the manual `#fire` path only. The

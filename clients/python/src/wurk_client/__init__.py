@@ -132,8 +132,7 @@ class Client:
         arguments; see docs/api-http.md's job-key table for the full set.
         """
         payload = {"class": job_class, "args": list(args), "queue": queue, **job_options}
-        response = self._call("POST", "/jobs", body=payload, idempotency_key=idempotency_key)
-        return response.get("jid")
+        return self._call("POST", "/jobs", body=payload, idempotency_key=idempotency_key, field="jid")["jid"]
 
     def bulk(
         self,
@@ -154,8 +153,7 @@ class Client:
             "queue": queue,
             **envelope_options,
         }
-        response = self._call("POST", "/jobs/bulk", body=payload, idempotency_key=idempotency_key)
-        return response.get("jids", [])
+        return self._call("POST", "/jobs/bulk", body=payload, idempotency_key=idempotency_key, field="jids")["jids"]
 
     def cancel(self, jid: str, *, score: float | None = None) -> dict:
         """`DELETE /jobs/:jid`. Removes a not-yet-run job from `schedule` or
@@ -182,7 +180,7 @@ class Client:
 
     def queues(self) -> list[dict]:
         """`GET /queues` — every queue's name, size, latency, paused state."""
-        return self._call("GET", "/queues").get("queues", [])
+        return self._call("GET", "/queues", field="queues")["queues"]
 
     def queue(self, name: str, *, page: int = 0, count: int = 25) -> dict:
         """`GET /queues/:name` — gauges plus a page of the jobs waiting in it."""
@@ -241,6 +239,7 @@ class Client:
         body: Any = None,
         query: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
+        field: str | None = None,
     ) -> Any:
         response = self._request(method, f"{_VERSION_PREFIX}{path}", body=body, query=query,
                                   idempotency_key=idempotency_key)
@@ -249,6 +248,9 @@ class Client:
             problem = response.body if isinstance(response.body, dict) else {"detail": str(response.body)}
             error_cls = RateLimitedError if response.status == 429 else WurkAPIError
             raise error_cls(response.status, problem)
+        # JSON from a proxy or another app: read as Wurk's, it would say "dropped" or "empty".
+        if field is not None and field not in response.body:
+            raise WurkAPIError(response.status, {"detail": f"no {field!r} in the answer"})
         return response.body
 
     def _request(

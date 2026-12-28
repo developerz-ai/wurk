@@ -155,15 +155,16 @@ local function release(dep_key, batch_key, jids_key, queue_key, dep, payload)
   -- call straight to redis.call would ship it as an extra argument.
   --
   -- `expires_in` and `deadline` count from the enqueue, so their stamps are due now
-  -- too. A record an older Wurk created has neither field, and its payload has both
-  -- stamps already.
+  -- too, in place of the creation's at the head of the payload (Creation#stamps_first).
+  -- A record Wurk 1.26 created has neither field, and keeps the stamps it has.
   local stamps = '{"enqueued_at":' .. now_ms .. ','
-  if dep[8] and dep[8] ~= '' then
-    stamps = stamps .. string.format('"expiry":%.6f,', tonumber(now) + tonumber(dep[8]))
+  local function restamp(name, seconds)
+    if not seconds or seconds == '' then return end
+    payload = string.gsub(payload, '^{"' .. name .. '":[^,]*,', '{', 1)
+    stamps = stamps .. string.format('"%s":%.6f,', name, tonumber(now) + tonumber(seconds))
   end
-  if dep[9] and dep[9] ~= '' then
-    stamps = stamps .. string.format('"deadline_at":%.6f,', tonumber(now) + tonumber(dep[9]))
-  end
+  restamp('expiry', dep[8])
+  restamp('deadline_at', dep[9])
   local stamped = string.gsub(payload, '^{', stamps, 1)
   redis.call('SADD', queues, dep[2])
   redis.call('LPUSH', queue_key, stamped)

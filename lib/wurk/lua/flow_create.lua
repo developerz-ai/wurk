@@ -115,7 +115,8 @@ for i = FIRST_NODE, #ARGV do
     -- `enqueued_at`), the bytes Client#push would have put on `schedule`.
     'at', node.at,
     -- Seconds the job of a waiting node may take from its release on, or empty:
-    -- flow_advance stamps them into the payload as `expiry` and `deadline_at`.
+    -- flow_advance stamps them into the payload as `expiry` and `deadline_at`, over
+    -- the stamps of the creation.
     'expires_in', node.expires_in,
     'deadline', node.deadline,
     'payload', node.payload)

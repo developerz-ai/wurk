@@ -37,8 +37,17 @@ class MetricsDeathsTest < Wurk::Test::UnitCase
   def test_a_queue_name_that_is_not_utf8_does_not_fail_the_kill
     payload = "{\"queue\":\"caf\xE9\",\"class\":\"J\",\"args\":[]}"
 
-    assert_equal "[\"caf\uFFFD\",\"J\"]", Deaths.field(payload)
+    assert_equal '["caf\\\\xE9","J"]', Deaths.field(payload)
     assert Wurk::DeadSet.new.kill(payload)
+  end
+
+  # cjson writes the bytes as they are.
+  def test_a_queue_name_that_is_not_utf8_is_one_series_whoever_counted_it
+    ruby = Deaths.field("{\"queue\":\"caf\xE9\",\"class\":\"J\"}")
+    other = Deaths.field("{\"queue\":\"caf\xE8\",\"class\":\"J\"}")
+
+    assert_equal [[{ 'queue' => 'caf\xE8', 'class' => 'J' }, 4], [{ 'queue' => 'caf\xE9', 'class' => 'J' }, 3]],
+                 Deaths.samples(ruby => '1', "[\"caf\xE9\",\"J\"]" => '2', other => '4')
   end
 
   def test_field_is_the_bytes_redis_cjson_writes

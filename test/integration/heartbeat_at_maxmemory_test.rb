@@ -64,9 +64,9 @@ class HeartbeatAtMaxmemoryTest < Wurk::Test::UnitCase
   end
 
   def test_the_work_mirror_stays_accurate_while_redis_is_full
-    with_work('old' => { 'queue' => 'q' }) { @heartbeat.beat! }
+    with_work('old') { @heartbeat.beat! }
     fill!
-    with_work('new' => { 'queue' => 'q' }) { @heartbeat.beat! }
+    with_work('new') { @heartbeat.beat! }
 
     assert_equal ['new'], @direct.call('HKEYS', "#{IDENTITY}:work")
     assert_operator @direct.call('TTL', "#{IDENTITY}:work"), :>, 0
@@ -76,10 +76,10 @@ class HeartbeatAtMaxmemoryTest < Wurk::Test::UnitCase
   # Dragonfly, or anything else that refuses the script: the beat fails as it
   # always did, but the dashboard must not lose the job that is still running.
   def test_a_refused_rewrite_leaves_the_work_mirror_alone
-    with_work('old' => { 'queue' => 'q' }) { @heartbeat.beat! }
+    with_work('old') { @heartbeat.beat! }
     fill!
     def @heartbeat.beat_at_maxmemory(_conn, error, _work) = raise(error)
-    with_work('new' => { 'queue' => 'q' }) { @heartbeat.beat! }
+    with_work('new') { @heartbeat.beat! }
 
     assert_equal ['old'], @direct.call('HKEYS', "#{IDENTITY}:work")
     assert_equal [RedisClient::OutOfMemoryError], @errors
@@ -112,9 +112,9 @@ class HeartbeatAtMaxmemoryTest < Wurk::Test::UnitCase
 
   private
 
-  def with_work(work)
+  def with_work(tid)
     Wurk::Processor::WORK_STATE.clear
-    work.each { |tid, hash| Wurk::Processor::WORK_STATE.set(tid, hash) }
+    Wurk::Processor::WORK_STATE.set(tid, queue: 'q', payload: '{"class":"Job","jid":"j1"}', run_at: Time.now.to_i)
     yield
   ensure
     Wurk::Processor::WORK_STATE.clear

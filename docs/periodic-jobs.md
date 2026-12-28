@@ -176,6 +176,7 @@ what makes boot idempotent across every worker process and every deploy.
 | `periodic` | SET | every `lid` |
 | `loops:{lid}` | HASH | `schedule`, `klass`, `options` (JSON), `tz`, `paused`, plus the poller's `lf` (last fire) / `nf` (next fire) marks |
 | `loop-history:{lid}` | LIST | newest-first `[fired_at, jid]` tuples, capped at 25 |
+| `loops:{lid}:claim:{token}` | STRING | receipt of one won claim, gone after 5 minutes (Wurk only) |
 
 Read it back from anywhere that has Redis:
 
@@ -261,11 +262,12 @@ slot. So after downtime:
   An occurrence still inside the grace fires in its place, so a minutely loop never
   loses the tick. A daily loop whose time passed outside the grace waits for tomorrow.
 - **Exactly one fire per claim.** `loops:<lid>`'s `nf` is claimed by compare-and-swap,
-  so two leaders co-existing for a few seconds cannot both fire. When the connection
-  drops before Redis answers a claim, the poller reads the marks back to learn whether
-  the claim was its own, and fires if it was. A Redis restored from
-  a snapshot older than the last fire rewinds `nf` too, and the occurrence inside the
-  grace can then fire a second time: that is the one case the claim cannot see.
+  so two leaders co-existing for a few seconds cannot both fire. A claim leaves a receipt
+  that only its own poller knows, so when the connection drops before Redis answers, the
+  poller asks again and learns whether the claim was its own. Two cases can still fire
+  an occurrence twice. When the second ask gets no answer either, the poller fires, since
+  nobody else may. And a Redis restored from a snapshot older than the last fire rewinds
+  `nf` too, so the occurrence inside the grace is due again.
 
 To let a slot fire later than 90s, set a grace for the whole cluster's pollers, for a
 cut-over from `sidekiq-cron` (`reschedule_grace_period`, 300s by default there) or a
@@ -426,8 +428,9 @@ the loops above. A loop is keyed by a hash of its schedule, class and options
 (its `lid`); a sidekiq-cron entry is keyed by its **name**, and the gem's pods
 read only their own keys. Mapping one onto the other would mean a second copy of
 the enable/disable state and a translation while old and new pods overlap, so
-the native code reads and writes exactly what sidekiq-cron 2.3/2.4 does, and the
-two stores share only the cluster leader and the core of the crontab parser:
+the native code reads and writes exactly what sidekiq-cron 2.3/2.4 does, plus a
+short-lived receipt of its own per fire, and the two stores share only the cluster
+leader, the claim and the core of the crontab parser:
 
 | Key | Type | Holds |
 |---|---|---|
@@ -435,6 +438,7 @@ two stores share only the cluster leader and the core of the crontab parser:
 | `cron_job:<namespace>:<name>` | HASH | the gem's 16 `to_hash` fields, `status` (`enabled`/`disabled`) and `last_enqueue_time` among them |
 | `cron_job:<namespace>:<name>:enqueued` | ZSET | one member per fired occurrence (ISO-8601 UTC), trimmed to 24 h |
 | `cron_job:<namespace>:<name>:jid_history` | LIST | `{jid, enqueued}`, newest first, `cron_history_size` long |
+| `cron_job:<namespace>:<name>:enqueued:claim:<token>` | STRING | receipt of one won claim, gone after 5 minutes (Wurk only, the gem never reads it) |
 
 **State is keyed by name.** Only `#enable!` / `#disable!` (or a `status` key in
 the data you load) change `status`. Editing an entry's `cron`, `class`, `queue`
@@ -446,8 +450,9 @@ created at runtime (`source: dynamic`) is kept.
 poller wakes on lease acquisition and checks leadership again before scanning
 for due entries. Before pushing, a poller adds the occurrence to the entry's
 `:enqueued` set with `ZADD`. Only the poller that adds the member attempts the
-push. If the connection drops before Redis answers, a member found there counts as
-its own, unless the entry's `last_enqueue_time` says the occurrence has run.
+push. If the connection drops before Redis answers, the poller asks again, and a
+receipt written with the member says whether it was the one that added it. It pushes
+without knowing only when the second ask gets no answer either.
 Native and gem pollers use the same member during a mixed rollout.
 `test/ecosystem/sidekiq-cron/interop.rb` runs the real gem and the native code
 against one Redis in CI: status set through either is seen by the other, both

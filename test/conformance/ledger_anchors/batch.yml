@@ -16,7 +16,7 @@
     []
     end
 - entry: 'Batch `b-<bid>-failinfo` is not written or imported'
-  anchor: 'lib/wurk/batch/server_middleware.rb#L145-L153'
+  anchor: 'lib/wurk/batch/server_middleware.rb#L147-L155'
   fragment: |-
     keys: ["b-#{bid}", "b-#{bid}-failed", "b-#{bid}-jids"],
     argv: [jid, Batch::DEFAULT_EXPIRY_SECONDS]

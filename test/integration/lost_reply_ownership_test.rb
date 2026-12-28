@@ -72,9 +72,43 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
     assert_equal [1, 0], [@proxy.dropped, enqueued]
   end
 
+  # Their marks are the same, so only the claim itself can say whose it was.
+  def test_a_periodic_claim_lost_to_a_leader_in_the_same_second_stays_lost
+    loop_obj = due_loop
+    marks = @observer.call('HMGET', "loops:#{loop_obj.lid}", 'lf', 'nf')
+
+    Time.stub(:now, Time.now) do
+      periodic_poller.enqueue_if_due(loop_obj, marks)
+      @proxy.drop_reply_to(/EVALSHA/)
+      periodic_poller.enqueue_if_due(loop_obj, marks)
+    end
+
+    assert_equal [1, 1], [@proxy.dropped, enqueued]
+  end
+
+  # Twice is better than nowhere.
+  def test_a_periodic_claim_nobody_can_answer_for_fires
+    loop_obj = due_loop
+
+    without_an_answer_to_the_claim { periodic_poller.enqueue_if_due(loop_obj) }
+
+    assert_equal [7, 1], [@proxy.dropped, enqueued]
+  end
+
+  def test_the_receipts_of_claims_expire
+    periodic_poller.enqueue_if_due(due_loop)
+    create_entry
+    cron_poller.enqueue(next_poll)
+
+    ttls = @observer.call('KEYS', '*:claim:*').map { |key| @observer.call('TTL', key) }
+
+    assert_equal 2, ttls.size
+    assert_empty ttls.grep_v(1..Wurk::Cron::Claim::RECEIPT_TTL)
+  end
+
   def test_a_sidekiq_cron_claim_whose_reply_was_lost_still_fires_once
     create_entry
-    @proxy.drop_reply_to(/ZADD/i)
+    @proxy.drop_reply_to(/EVALSHA/)
 
     2.times { cron_poller.enqueue(next_poll) }
 
@@ -90,15 +124,50 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
     refute job.should_enqueue?(next_poll)
   end
 
-  def test_a_sidekiq_cron_claim_another_poller_won_stays_lost
+  # The gem's own ZADD, from a pod that still runs it.
+  def test_a_sidekiq_cron_claim_the_gem_won_stays_lost
     job = create_entry
     slot = job.last_time(next_poll)
     @observer.call('ZADD', job.job_enqueued_key, slot.to_f.to_s, slot.iso8601)
-    @observer.call('HSET', job.redis_key, 'last_enqueue_time', (slot + 1).strftime('%Y-%m-%d %H:%M:%S %z'))
-    @proxy.drop_reply_to(/ZADD/i)
+    @proxy.drop_reply_to(/EVALSHA/)
 
     refute job.should_enqueue?(next_poll)
     assert_equal 1, @proxy.dropped
+  end
+
+  # The loser asks while the winner is between its claim and its push, when nothing but
+  # the claim says that the occurrence is taken.
+  def test_a_sidekiq_cron_claim_stays_lost_while_the_winner_is_still_pushing
+    winner = create_entry
+    loser = Wurk::SidekiqCron::Job.all('*').first
+    poll = next_poll
+    drop = -> { @proxy.drop_reply_to(/EVALSHA/) }
+    winner.define_singleton_method(:enqueue!) do |*args|
+      drop.call
+      loser.test_and_enqueue_for_time!(poll)
+      super(*args)
+    end
+
+    winner.test_and_enqueue_for_time!(poll)
+
+    assert_equal [1, 1], [@proxy.dropped, enqueued]
+  end
+
+  def test_a_sidekiq_cron_claim_nobody_can_answer_for_fires
+    create_entry
+
+    without_an_answer_to_the_claim { cron_poller.enqueue(next_poll) }
+
+    assert_equal [7, 1], [@proxy.dropped, enqueued]
+  end
+
+  # What a gem pod reads: the member and the score its own ZADD would have written.
+  def test_a_sidekiq_cron_claim_writes_what_the_gem_writes
+    job = create_entry
+    slot = job.last_time(next_poll)
+
+    assert job.should_enqueue?(next_poll)
+    assert_equal slot.to_f, @observer.call('ZSCORE', job.job_enqueued_key, slot.iso8601)
   end
 
   %i[retry add_to_queue].each do |action|
@@ -127,6 +196,38 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
 
     assert_equal 60, Wurk::RetrySet.new.retry_all
     assert_equal [1, 60, 0], [@proxy.dropped, enqueued, retries]
+  end
+
+  # Gone or still there, nobody can tell. The first removal did take them.
+  %i[retry add_to_queue kill].each do |action|
+    define_method("test_#{action}_leaves_the_job_in_its_set_when_no_reply_to_its_removal_comes") do
+      fail_jobs(1)
+      before = retry_set
+      entry = Wurk::RetrySet.new.first
+      @proxy.drop_reply_to(/ZREM/, times: 2)
+
+      assert_raises(RedisClient::ConnectionError) { entry.public_send(action) }
+      assert_equal [2, 0, 0, before], [@proxy.dropped, enqueued, @observer.call('ZCARD', 'dead'), retry_set]
+    end
+  end
+
+  def test_retry_all_leaves_the_page_in_the_set_when_no_reply_to_its_removal_comes
+    fail_jobs(60)
+    @proxy.drop_reply_to(/ZREM/, times: 2)
+
+    assert_raises(RedisClient::ConnectionError) { Wurk::RetrySet.new.retry_all }
+    assert_equal [2, 0], [@proxy.dropped, enqueued]
+    assert_equal (100...160).to_a, retry_set.map(&:last)
+  end
+
+  # Where a retry goes when the entry's bytes are not the ones in the set.
+  def test_a_removal_by_jid_with_no_reply_leaves_the_stored_job_in_the_set
+    fail_jobs(1)
+    before = retry_set
+    @proxy.drop_reply_to(/ZREM/, times: 2)
+
+    assert_raises(RedisClient::ConnectionError) { Wurk::RetrySet.new.delete_by_jid(100, '0' * 24) }
+    assert_equal [2, before], [@proxy.dropped, retry_set]
   end
 
   def test_a_removal_on_a_dead_connection_is_made_again
@@ -173,6 +274,13 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
   # the next command. By id, since other test workers share the server.
   def kill_connection = @observer.call('CLIENT', 'KILL', 'ID', @config.redis { |conn| conn.call('CLIENT', 'ID') })
 
+  # The first ask, then three by the pool that redis-client sends twice each.
+  def without_an_answer_to_the_claim(&)
+    @proxy.drop_reply_to(/EVALSHA/, times: 7)
+    Wurk::Test.with_constants(Wurk::RedisPool, CONN_BACKOFF_BASE: 0.0, CONN_BACKOFF_JITTER: 0.0, &)
+  end
+
   def enqueued = @observer.call('LLEN', QUEUE)
   def retries = @observer.call('ZCARD', 'retry')
+  def retry_set = @observer.call('ZRANGE', 'retry', 0, -1, 'WITHSCORES')
 end

@@ -36,10 +36,6 @@ module Wurk
 
         JSON_TYPE = 'application/json; charset=utf-8'
 
-        # Rails puts these on the engine's answers. Without the first, a page on
-        # another site can frame the dashboard and have its visitor click in it.
-        BROWSER_HEADERS = { 'x-frame-options' => 'SAMEORIGIN', 'x-content-type-options' => 'nosniff' }.freeze
-
         # What Rack raises for a query string or form body it cannot parse, and
         # JSON for its own.
         UNPARSEABLE = [::JSON::ParserError, ::ArgumentError, ::TypeError, ::RangeError, ::EOFError].freeze
@@ -130,17 +126,19 @@ module Wurk
           @result = [::Rack::Utils.status_code(status), headers, [body]]
         end
 
-        # Rack parses the query string and a form body; the SPA posts JSON. What
-        # does not parse is refused, as ActionController refuses it: a body cut
-        # short and read as empty would lose the filter, or the process, it named,
-        # and the action would reach everything.
+        # Rack parses the query string and a form body; the SPA posts JSON. A body
+        # that does not parse, or is no object, is refused: read as empty it would
+        # lose the filter, or the process, it named, and the action would reach
+        # everything.
         def request_params
           form = request.params
           return form unless request.media_type == 'application/json'
 
           raw = request.body&.read.to_s
           parsed = raw.empty? ? {} : ::JSON.parse(raw)
-          parsed.is_a?(::Hash) ? form.merge(parsed) : form
+          raise ::Wurk::Api::Pagination::BadParam, ::Wurk::Api::Pagination::NOT_AN_OBJECT unless parsed.is_a?(::Hash)
+
+          form.merge(parsed)
         rescue *UNPARSEABLE
           raise ::Wurk::Api::Pagination::BadParam, 'the request parameters could not be parsed'
         end

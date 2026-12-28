@@ -44,7 +44,7 @@ module Wurk
           ctxt.each do |k, v|
             line << ' '
             append_value(line, k) << '='
-            v.is_a?(Array) ? line << utf8(v.join(',')) : append_value(line, v)
+            v.is_a?(Array) ? line << joined(v) : append_value(line, v)
           end
           line
         end
@@ -68,11 +68,17 @@ module Wurk
         # `"#{value}"` would build the rendered String and then a copy of it.
         def append_value(line, value)
           line << case value
-                  when String then utf8(value)
                   when Symbol then value.name
                   when Integer, Float then value.to_s
-                  else "#{value}" # rubocop:disable Style/RedundantInterpolation
+                  else utf8(value)
                   end
+        end
+
+        # Encoded one by one only when they do not join as they are.
+        def joined(values)
+          utf8(values.join(','))
+        rescue ::Encoding::CompatibilityError
+          values.map { |value| value.is_a?(Array) ? joined(value) : utf8(value) }.join(',')
         end
 
         # An HTTP body or a driver's message is often ASCII-8BIT. Next to anything

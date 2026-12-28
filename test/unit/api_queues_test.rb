@@ -209,6 +209,7 @@ class ApiQueuesTest < Wurk::Test::UnitCase
 
       assert_equal [200, [good, 'odd']], page_of('/v1/dead'), field
       assert_equal [200, ['odd']], page_of("/v1/queues/#{@queue}"), field
+      assert_only_lost field, get('/v1/dead')[2]['jobs'].last
       @pool.with { |c| c.call('DEL', 'dead', "queue:#{@queue}") }
     end
   end
@@ -559,6 +560,13 @@ class ApiQueuesTest < Wurk::Test::UnitCase
   def page_of(path)
     status, _headers, body = get(path)
     [status, body['jobs']&.map { |row| row['jid'] }]
+  end
+
+  # Text is shown with its bad bytes replaced; the other fields have no such reading.
+  def assert_only_lost(field, row)
+    assert_equal [field == 'error_message' ? 'caf�' : nil], [row.fetch(field)], field
+    assert_equal 'A', row['class'], field
+    assert_equal [], row['args'], field unless field == 'args'
   end
 
   def app = @app ||= Wurk::API::App.new(config: config)

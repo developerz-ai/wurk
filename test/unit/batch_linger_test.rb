@@ -86,7 +86,10 @@ class BatchLingerTest < Wurk::Test::UnitCase
   def assert_short_lived(batch)
     ttls = batch_keys(batch.bid).map { |key| redis('TTL', key) }
 
-    assert_includes 1..Wurk::Batch::MIN_LINGER_SECONDS, ttls.min
-    assert_operator ttls.max, :<=, Wurk::Batch::MIN_LINGER_SECONDS
+    floor = Wurk::Batch::MIN_LINGER_SECONDS
+
+    assert_equal 30, floor
+    # 10 s of slack for a slow machine.
+    assert_empty ttls.grep_v((floor - 10)..floor)
   end
 end

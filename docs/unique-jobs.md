@@ -526,7 +526,7 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
   Orphaned locks are also left alone while any running job was created in the last
   `reaper_timeout` plus 10 seconds, as in the gem, so on a fleet that is never idle the
   reaper frees few of them. Set a `lock_ttl`. A lock taken again while the reaper was
-  still reading is not deleted.
+  still reading is not deleted, nor is the runtime lock of a job that started meanwhile.
 - **A job that dies or is deleted gives back its own lock**, the push lock and the
   runtime lock, and no other job's. The gem deletes every key of the digest, whoever
   holds it: the lock of the job queued behind an `until_executing` one that then died,
@@ -562,6 +562,10 @@ Quirks kept on purpose, because they are the gem's and a fleet mixes the two:
 - **The reaper also skips a run when the schedule and retry sets hold more than
   100,000 jobs between them.** It reads both whole, twice, to know a lock is free;
   above that it leaves every lock to its TTL rather than block on the read.
+- **A run that cannot read every open [flow](flows.md) deletes no orphan.** That read has
+  `reaper_timeout` seconds of its own, and a flow it did not reach could hold the job of any
+  lock. The next run starts over, so with a flow backlog that never fits, orphans wait for
+  their TTL, or for a higher `reaper_timeout`.
 
 `on_conflict: :replace` looks for the job to replace in its queue, then the schedule,
 then the retry set. While the three hold at most 2,000 entries together, one script does

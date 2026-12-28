@@ -21,6 +21,9 @@ module Wurk
     # must come from this origin.
     NOT_FOUND_HEADERS = { 'Content-Type' => 'text/plain' }.freeze
     CROSS_ORIGIN_BODY = '{"error":"cross_origin"}'
+    # Rails puts these on the engine's answers. Without the first, a page on
+    # another site can frame the dashboard and have its visitor click in it.
+    BROWSER_HEADERS = { 'x-frame-options' => 'SAMEORIGIN', 'x-content-type-options' => 'nosniff' }.freeze
 
     class << self
       # Class-level Rack entry: host middleware (`Wurk::Web.use`), then the
@@ -96,7 +99,8 @@ module Wurk
 
       # Renderer returns [status, headers, String]; Rack wants an each-able body.
       def rackify((status, headers, body))
-        [status, headers, body.is_a?(::Array) ? body : [body.to_s]]
+        own = headers.keys.map { |name| name.to_s.downcase }
+        [status, BROWSER_HEADERS.except(*own).merge(headers), body.is_a?(::Array) ? body : [body.to_s]]
       end
     end
   end

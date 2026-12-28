@@ -48,6 +48,23 @@ class SentryJobReportsTest < Wurk::Test::UnitCase
     def perform = nil
   end
 
+  class FailingInlineJob
+    include Wurk::Worker
+
+    sidekiq_options retry: false
+
+    def perform = raise(Boom)
+  end
+
+  class OverLimitInlineJob
+    include Wurk::Worker
+
+    def perform
+      ::Sentry.set_user(id: 7)
+      raise Wurk::Limiter::OverLimit, Wurk::Limiter.concurrent('sentry-inline', 1)
+    end
+  end
+
   def setup
     super
     init_sentry!
@@ -161,11 +178,22 @@ class SentryJobReportsTest < Wurk::Test::UnitCase
   end
 
   def test_a_job_run_inline_leaves_the_scope_of_the_outer_job_alone
-    Wurk.configuration.stub(:server_middleware, @config.server_middleware) do
-      run_job(retry: false) { InlineJob.perform_inline && raise(Boom) }
-    end
+    with_inline_chain { run_job(retry: false) { InlineJob.perform_inline && raise(Boom) } }
 
     assert_job_scope('Job')
+  end
+
+  # A web server's thread, whose hub holds what the request has set.
+  def test_a_job_run_inline_leaves_the_scope_of_a_request_alone
+    Wurk::Sentry.install!(@config)
+    Thread.new do
+      ::Sentry.clone_hub_to_current_thread
+      ::Sentry.set_tags(request: 'r1')
+      Wurk.configuration.stub(:server_middleware, @config.server_middleware) { InlineJob.perform_inline }
+      ::Sentry.capture_message('later in the request')
+    end.join
+
+    assert_equal ['r1', nil], events.last.tags.values_at(:request, :jid)
   end
 
   def test_nothing_of_a_failed_job_stays_on_the_thread
@@ -212,6 +240,58 @@ class SentryJobReportsTest < Wurk::Test::UnitCase
     run_job(retry: 5, report_after_attempts: 1) { raise Boom }
 
     assert_equal [nil], died_tags
+  end
+
+  # An inline run has no retries and no death: what it raises is its caller's.
+  def test_an_inline_failure_the_job_rescues_is_not_reported
+    with_inline_chain do
+      run_job(retry: false) do
+        FailingInlineJob.perform_inline
+      rescue Boom
+        nil
+      end
+    end
+
+    assert_empty events
+  end
+
+  def test_an_inline_failure_that_ends_the_job_is_reported_as_the_death_of_that_job
+    with_inline_chain { run_job(retry: false) { FailingInlineJob.perform_inline } }
+
+    assert_job_scope('Job')
+    assert_equal ['true'], died_tags
+  end
+
+  def test_an_inline_failure_in_a_job_that_will_be_retried_is_not_reported
+    with_inline_chain { run_job(retry: 5) { FailingInlineJob.perform_inline } }
+
+    assert_empty events
+    assert_equal 'SentryJobReportsTest::Boom', retried_job['error_class']
+  end
+
+  def test_an_inline_failure_outside_a_job_is_not_tagged_died
+    Wurk::Sentry.install!(@config)
+
+    with_inline_chain { assert_raises(Boom) { FailingInlineJob.perform_inline } }
+
+    assert_equal [nil], died_tags
+  end
+
+  # The limiter killed it: this one did die, and in its own scope.
+  def test_an_inline_job_out_of_reschedules_is_reported_as_its_own_death
+    with_inline_chain do
+      with_global_death_handler do
+        run_job(retry: false) do
+          OverLimitInlineJob.set('overrated' => 19).perform_inline
+        rescue Wurk::JobRetry::Dead
+          nil
+        end
+      end
+    end
+
+    assert_equal ['true'], died_tags
+    assert_equal [{ id: 7 }, 'Wurk/SentryJobReportsTest::OverLimitInlineJob'],
+                 [events.first.user, events.first.transaction]
   end
 
   # =====================================================================
@@ -284,6 +364,9 @@ class SentryJobReportsTest < Wurk::Test::UnitCase
     Wurk::Processor.new(capsule).process_one
     capsule.fetcher.flush_pending_acks
   end
+
+  # `perform_inline` runs the chain of the default configuration.
+  def with_inline_chain(&) = Wurk.configuration.stub(:server_middleware, @config.server_middleware, &)
 
   def with_global_death_handler
     handler = Wurk::Sentry::DeathHandler.new

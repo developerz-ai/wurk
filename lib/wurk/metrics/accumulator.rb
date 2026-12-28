@@ -71,8 +71,13 @@ module Wurk
         end
       end
 
+      # Its classes stay, at zero. A series that is absent from one scrape and back in
+      # the next is compared with what it was before, which may have been lower.
       def reset_lifetime!
-        @lock.synchronize { @lifetime = {} }
+        @lock.synchronize do
+          forget_parent
+          @lifetime.transform_values! { empty_counts }
+        end
       end
 
       # Hands the whole tree over and starts a fresh one, so recording never
@@ -124,12 +129,13 @@ module Wurk
 
       def record_lifetime(klass, ms, bucket)
         counts = @lifetime[klass] ||
-                 (@lifetime[@lifetime.size < MAX_LIFETIME_CLASSES ? klass : OTHER] ||=
-                    [0, 0, Array.new(Histogram::SIZE, 0)])
+                 (@lifetime[@lifetime.size < MAX_LIFETIME_CLASSES ? klass : OTHER] ||= empty_counts)
         counts[0] += 1
         counts[1] += ms
         counts[2][bucket] += 1
       end
+
+      def empty_counts = [0, 0, Array.new(Histogram::SIZE, 0)]
 
       # `bucket` is the success's histogram slot, nil for a failure.
       def fold(counts, ms, bucket)

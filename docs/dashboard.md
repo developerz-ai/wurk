@@ -255,8 +255,9 @@ map("/sidekiq") { run Sidekiq::Web }
 run MyApp
 ```
 
-As Rails does for the engine, its pages carry `X-Frame-Options: SAMEORIGIN` and
-`X-Content-Type-Options: nosniff`, so a page on another site cannot frame them.
+As Rails does for the engine, its pages and those of extensions carry
+`X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`, so a page on another
+site cannot frame them. An extension that sets either header keeps its own.
 
 The live stream holds one server thread per open dashboard tab for up to 30s, capped at
 half the server's threads (`config.web.max_streams` overrides it), so run it on a

@@ -230,7 +230,7 @@ module Wurk
     # and answers whether a lock was released, so a member already removed read
     # as "not removed" and the caller dropped the job without pushing it.
     def remove_job(entry)
-      zrem_member(@name, entry.value) || delete_by_jid(entry.score, entry.jid)
+      zrem_member(@name, entry.value) { entry.restore_after_failed_push } || delete_by_jid(entry.score, entry.jid)
     end
 
     # ZREM by exact bytes. Returns true when ≥1 element was removed. Method
@@ -242,7 +242,7 @@ module Wurk
     # Scan the score bracket for a jid match, ZREM the exact bytes once found.
     # Returns true on success. Aliased as `delete` for Sidekiq wire-compat.
     # Per-row JSON rescue so a single malformed entry can't shadow a valid
-    # match at the same score.
+    # match at the same score. A ZREM nobody answers puts the job back and raises.
     def delete_by_jid(score, jid)
       rows = Wurk.redis { |conn| conn.call('ZRANGEBYSCORE', @name, score.to_f, score.to_f) }
       mentioning(rows, jid).each do |raw|
@@ -251,7 +251,9 @@ module Wurk
         rescue ::JSON::ParserError
           nil
         end
-        return zrem_member(@name, raw) if parsed && parsed['jid'] == jid
+        next unless parsed && parsed['jid'] == jid
+
+        return zrem_member(@name, raw) { SortedEntry.new(self, score, raw).restore_after_failed_push }
       end
       false
     end
@@ -279,8 +281,8 @@ module Wurk
       Wurk.redis { |conn| conn.call('ZRANGE', @name, start, start + PAGE_SIZE - 1, 'REV', 'WITHSCORES') }
     end
 
-    def zrem_member(name, value)
-      gone = zrem(name, [value]).first
+    def zrem_member(name, value, &)
+      gone = zrem(name, [value], &).first
       note_removal if gone && name == @name
       gone
     end
@@ -290,12 +292,20 @@ module Wurk
     # which is what redis-client's own re-send would answer. The members were just read
     # from the set, so the ones gone after a lost reply count as removed here: if another
     # process did take one, the job runs twice instead of never.
+    #
+    # Yields before it raises when the second try fails as well: the first may have
+    # removed the members or not, so the caller, who knows their scores, puts them back.
     def zrem(name, values)
       send_zrem(name, values).map { |removed| removed.to_i.positive? }
     rescue *RedisPool::PRE_APPLY_ERRORS
       raise
     rescue RedisClient::ConnectionError
-      send_zrem(name, values)
+      begin
+        send_zrem(name, values)
+      rescue StandardError
+        yield if block_given?
+        raise
+      end
       values.map { true }
     end
 
@@ -487,7 +497,7 @@ module Wurk
 
     # [entries the pipelined ZREM removed, entries it missed].
     def split_by_zrem(entries)
-      gone = zrem(@name, entries.map(&:value))
+      gone = zrem(@name, entries.map(&:value)) { entries.each(&:restore_after_failed_push) }
       hits, misses = entries.zip(gone).partition { |_, removed| removed }
       note_removal(hits.size)
       [hits.map(&:first), misses.map(&:first)]

@@ -23,13 +23,13 @@ module Wurk
       IN_JOB = :wurk_sentry_in_job
       private_constant :IN_JOB
 
-      def call(instance, job, queue, &)
+      def call(instance, job, queue, &block)
         return yield unless Wurk::Sentry.enabled?
 
         thread = Thread.current
         # `perform_inline` inside a job: a new hub here would take the outer
         # job's scope off the thread for good.
-        return in_scope(instance, job, queue, &) if thread.thread_variable_get(IN_JOB)
+        return in_scope(job, queue) { |scope| leave_to_caller(scope, &block) } if thread.thread_variable_get(IN_JOB)
 
         # The previous job's exception (with its backtrace and anything it
         # references) would otherwise stay pinned in this thread's slots until
@@ -37,11 +37,12 @@ module Wurk
         ErrorHandler.forget_thread!
         # Each Processor owns a thread, and Sentry's hub is thread-local.
         # Without this the worker thread starts from an empty hub and the
-        # scope set below is invisible to the capture.
-        ::Sentry.clone_hub_to_current_thread
+        # scope set below is invisible to the capture. An inline run is on its
+        # caller's thread, whose hub holds the scope of a web request, say.
+        ::Sentry.clone_hub_to_current_thread unless inline?(instance)
         begin
           thread.thread_variable_set(IN_JOB, true)
-          in_scope(instance, job, queue, &)
+          in_scope(job, queue) { |scope| monitor(scope, instance, job, &block) }
         ensure
           thread.thread_variable_set(IN_JOB, nil)
         end
@@ -49,11 +50,22 @@ module Wurk
 
       private
 
-      def in_scope(instance, job, queue, &block)
+      def in_scope(job, queue)
         ::Sentry.with_scope do |scope|
           JobContext.apply(scope, job, queue)
-          monitor(scope, instance, job, &block)
+          yield scope
         end
+      end
+
+      # An inline run is never retried, whatever its `retry:`, so its failure is its
+      # caller's to rescue. One that ends the outer job is reported there, as that
+      # job's: the SDK takes an exception once, so a report from here would replace it.
+      # The scope is for {DeathHandler}, should the limiter kill the inline job.
+      def leave_to_caller(scope)
+        yield
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        ErrorHandler.seen_by_middleware!(e, scope.dup)
+        raise
       end
 
       def monitor(scope, instance, job)
@@ -77,10 +89,16 @@ module Wurk
 
         ErrorHandler.seen_by_middleware!(exception)
         ErrorHandler.reported!(exception)
-        scope.set_tags(JobContext::DIED_TAG)
+        scope.set_tags(JobContext::DIED_TAG) unless inline?(instance)
         Wurk::Sentry.capturing(exception) { ::Sentry.capture_exception(exception) }
       rescue ::StandardError => e
         Wurk.configuration.handle_exception(e, context: 'Error reporting a job failure to Sentry')
+      end
+
+      # Run by `perform_inline` and not by a Processor: it has no death handlers, and
+      # its caller may rescue what it raised.
+      def inline?(instance)
+        instance.respond_to?(:_context) && instance._context.nil?
       end
 
       # The limiter and Expiry are outside this middleware, so the job may still

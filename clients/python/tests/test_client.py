@@ -215,6 +215,24 @@ class ClientTest(unittest.TestCase):
             self.assertEqual("https://wurk.example.com/wurk/api/v1/jobs/abc?score=12.5",
                              urlopen.call_args[0][0].full_url)
 
+    # A proxy's health page or another app's answer is JSON too. Read as a dropped
+    # push, it would hide that nothing was enqueued.
+    def test_a_success_without_its_field_is_not_an_answer(self):
+        for call in (lambda: self.client.enqueue("Job"), lambda: self.client.bulk("Job", [[1]]), self.client.queues):
+            with unittest.mock.patch("urllib.request.OpenerDirector.open") as urlopen:
+                urlopen.return_value = _json_response(200, {"ok": True})
+
+                with self.assertRaises(WurkAPIError) as raised:
+                    call()
+
+                self.assertEqual((200, "unknown"), (raised.exception.status, raised.exception.type))
+
+    def test_a_push_dropped_by_middleware_is_none(self):
+        with unittest.mock.patch("urllib.request.OpenerDirector.open") as urlopen:
+            urlopen.return_value = _json_response(200, {"jid": None})
+
+            self.assertIsNone(self.client.enqueue("Job"))
+
     def test_batches_pages_the_listing(self):
         with unittest.mock.patch("urllib.request.OpenerDirector.open") as urlopen:
             urlopen.return_value = _json_response(200, {"total": 0, "page": 2, "count": 5, "batches": []})

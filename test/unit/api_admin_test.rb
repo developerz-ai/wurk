@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../test_helper'
+require_relative '../support/reply_dropping_proxy'
 require 'wurk/api/app'
 require 'json'
 require 'securerandom'
@@ -249,13 +250,19 @@ class ApiAdminTest < Wurk::Test::UnitCase
     { 'class' => "ApiAdminWorker#{@ns}", 'args' => [], 'queue' => @queue }.merge(fields.transform_keys(&:to_s))
   end
 
+  # Neither the first try nor redis-client's own second one hears that it worked.
   def losing_the_reply_to_clear
-    queue = Wurk::Queue.new(@queue)
-    queue.define_singleton_method(:clear) { super() && raise(RedisClient::ReadTimeoutError, 'simulated') }
-    Wurk::Queue.define_singleton_method(:new) { |_name| queue }
-    yield
+    proxy = Wurk::Test::ReplyDroppingProxy.new(Wurk::Test.redis_url)
+    pool = Wurk::RedisPool.new(size: 1, url: proxy.url, reconnect_attempts: 1)
+    proxy.drop_reply_to(/UNLINK/, times: 2)
+    outer = Thread.current[:wurk_capsule]
+    Thread.current[:wurk_capsule] = Struct.new(:redis_pool).new(pool)
+
+    yield.tap { assert_equal 2, proxy.dropped }
   ensure
-    Wurk::Queue.singleton_class.remove_method(:new)
+    Thread.current[:wurk_capsule] = outer
+    pool&.disconnect!
+    proxy&.stop!
   end
 
   def seed(set, fields = {}, at: Time.now.to_f + 60)

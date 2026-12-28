@@ -76,10 +76,11 @@ class WebRackAppTest < Wurk::Test::UnitCase
   end
 
   def test_get_serves_extension_route_at_its_own_path
-    status, _headers, body = Wurk::Web.call(env_for('GET', '/standalone'))
+    status, headers, body = Wurk::Web.call(env_for('GET', '/standalone'))
 
     assert_equal 200, status
     assert_includes body.join, 'standalone body'
+    assert_equal %w[SAMEORIGIN nosniff], headers.values_at('x-frame-options', 'x-content-type-options')
   end
 
   # Its own page says so (`/ext/broken`); every other page is still the dashboard's.

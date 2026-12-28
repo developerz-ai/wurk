@@ -462,8 +462,19 @@ Each mutation removes the entry from Redis first and only re-pushes if the
 removal actually succeeded, so two operators clicking "Retry" at the same
 moment can't produce two copies of the job. If the connection drops before Redis
 answers the removal, the job counts as removed and is pushed: a second copy is
-possible then, a lost job is not. A push that fails or is interrupted puts the entry
-back at its old score.
+possible then, a lost job is not.
+
+A push that fails or is interrupted puts the entry back at its old score, and so does
+a removal that Redis never answers. That is best effort. When Redis refuses that write
+too, or is still away, the last copy of the job is one ERROR line in the log, with the
+job's JSON (its arguments as [`redact_args`](configuration.md) leaves them):
+
+```text
+ERROR: retry entry lost unless the set still has it, ZADD refused (RedisClient::CannotConnectError): {"class":"ChargeJob",…}
+```
+
+After an error from a retry or a kill, look for that line before you count on the entry
+still being in its set.
 
 `retry_all` and `kill_all` go through the set a page at a time and are **not**
 transactional: a lost connection raises and leaves the rest of the set in place.

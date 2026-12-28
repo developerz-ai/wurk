@@ -124,6 +124,16 @@ class LimiterRescheduleTest < Wurk::Test::UnitCase
     end
   end
 
+  def test_a_reschedule_redis_will_not_take_is_no_failure_of_the_batch
+    batch = recorded_batch(@queue) { Waiting.set(queue: @queue).perform_async }
+
+    errors = run_with_the_schedule_refused
+
+    assert_equal [Wurk::JobRetry::RepushFailed], errors
+    assert_equal [1, 1, 0], counters(batch)
+    assert_empty redis('SMEMBERS', "b-#{batch.bid}-failed")
+  end
+
   private
 
   def run_with_the_schedule_refused

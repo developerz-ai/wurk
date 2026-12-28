@@ -167,6 +167,17 @@ class SortedEntryTest < Wurk::Test::UnitCase
     assert_in_delta(123.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
   end
 
+  # After a removal nobody answered, the entry can still be there, and the scheduler
+  # leases one by moving its score.
+  def test_putting_an_entry_back_leaves_one_that_is_still_there_alone
+    entry = add_entry(score: 123.0)
+    @pool.with { |c| c.call('ZADD', @parent.name, 456.0, entry.value) }
+
+    entry.restore_after_failed_push
+
+    assert_in_delta(456.0, @pool.with { |c| c.call('ZSCORE', @parent.name, entry.value) }.to_f)
+  end
+
   def test_add_to_queue_restores_the_entry_when_the_push_raises
     entry = add_entry(score: 77.0, item: base_item('tags' => 'not-an-array'))
 

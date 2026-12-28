@@ -148,25 +148,9 @@ module Wurk
 
         private
 
-        # True for the one poller that added the occurrence. Never re-sent on a lost
-        # reply: the second ZADD finds the member the first one added, which would read
-        # as another poller's and leave the occurrence to nobody. After one, a member
-        # already there is this poller's, unless the entry says it has fired since.
+        # True for the one poller that added the occurrence.
         def claim_slot?(slot)
-          add_slot(slot)
-        rescue *RedisPool::PRE_APPLY_ERRORS
-          raise
-        rescue RedisClient::ConnectionError
-          add_slot(slot) || !fired_since?(slot)
-        end
-
-        def add_slot(slot) # rubocop:disable Naming/PredicateMethod
-          redis { |conn| conn.call_once('ZADD', job_enqueued_key, slot.to_f.to_s, slot.iso8601) } == 1
-        end
-
-        def fired_since?(slot)
-          fired_at = parse_enqueue_time(redis { |conn| conn.hget(redis_key, 'last_enqueue_time') })
-          !fired_at.nil? && fired_at.to_i >= slot.to_i
+          Cron::Claim.won?(::Sidekiq, :sidekiq_cron_claim, job_enqueued_key, [slot.to_f.to_s, slot.iso8601])
         end
 
         def log_enqueue_outcome(jid)
