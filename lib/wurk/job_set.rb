@@ -293,20 +293,23 @@ module Wurk
     # from the set, so the ones gone after a lost reply count as removed here: if another
     # process did take one, the job runs twice instead of never.
     #
-    # Yields before it raises when the second try fails as well: the first may have
-    # removed the members or not, so the caller, who knows their scores, puts them back.
+    # Yields before it raises when nobody knows whether they were removed: the second try
+    # failed as well, or an Interrupt or a timeout cut one short. The caller, who knows
+    # their scores, puts them back.
     def zrem(name, values)
-      send_zrem(name, values).map { |removed| removed.to_i.positive? }
+      unknown = true
+      gone = send_zrem(name, values).map { |removed| removed.to_i.positive? }
+      unknown = false
+      gone
     rescue *RedisPool::PRE_APPLY_ERRORS
+      unknown = false
       raise
     rescue RedisClient::ConnectionError
-      begin
-        send_zrem(name, values)
-      rescue StandardError
-        yield if block_given?
-        raise
-      end
+      send_zrem(name, values)
+      unknown = false
       values.map { true }
+    ensure
+      yield if unknown && block_given?
     end
 
     def send_zrem(name, values)
@@ -490,7 +493,7 @@ module Wurk
       taken, misses = split_by_zrem(entries)
       misses.each { |entry| taken << entry if delete_by_jid(entry.score, entry.jid) }
       taken
-    rescue StandardError
+    rescue Exception # rubocop:disable Lint/RescueException -- an Interrupt leaves them removed too
       taken&.each(&:restore_after_failed_push)
       raise
     end

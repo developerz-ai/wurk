@@ -12,7 +12,7 @@
 
 - `WURK_WEB_READ_ONLY` and `WURK_API_READ_ONLY` turn read-only on for `true`, `yes` and any other value but `0`, `false`, `no`, `off` or an empty one. Only `1` did before, so `WURK_WEB_READ_ONLY=true` left the dashboard writable without a word.
 - Dashboard API routes no longer answer with a `.json` suffix, which was never documented (see Security below).
-- HTTP API: with `api_enqueue_classes` set, the `wrapped` class of a job must be on the list too. Under an Active Job wrapper it must be the class the job's arguments name.
+- HTTP API: with `api_enqueue_classes` set, the `wrapped` class of a job must be on the list too. Under an Active Job wrapper it may also be the class the job's arguments name.
 - Python client: it raises on a redirect and on an answer that is not Wurk's. Both clients also raise when `enqueue`, the bulk call or `queues` gets JSON from something else, which read as "dropped" or "no queues".
 - Unique jobs: a job that dies or is deleted gives back its own lock only, never one that another job holds by now.
 - Unique jobs: a WARN names the job when `on_conflict: :reschedule` cannot push it, and when an accepted job is dropped because it lost its lock. Both were silent.

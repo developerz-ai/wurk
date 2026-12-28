@@ -230,6 +230,28 @@ class LostReplyOwnershipTest < Wurk::Test::UnitCase
     assert_equal [2, before], [@proxy.dropped, retry_set]
   end
 
+  # Ctrl-C, or a request's timeout, once Redis has the ZREM and before it answered.
+  def test_an_interrupt_while_a_removal_is_unanswered_puts_the_jobs_back
+    fail_jobs(3)
+    set = Wurk::RetrySet.new
+    def set.send_zrem(...) = super && raise(Interrupt)
+
+    assert_raises(Interrupt) { set.retry_all }
+    assert_raises(Interrupt) { set.first.retry }
+    assert_equal [0, 3], [enqueued, retries]
+  end
+
+  def test_an_interrupt_after_part_of_a_page_was_removed_puts_that_part_back
+    fail_jobs(3)
+    set = Wurk::RetrySet.new
+    def set.zrem(name, values) = super.tap { |gone| gone[-1] = false }
+    def set.delete_by_jid(*) = raise(Interrupt)
+
+    assert_raises(Interrupt) { set.retry_all }
+    assert_operator retries, :>=, 2
+    assert_equal 0, enqueued
+  end
+
   def test_a_removal_on_a_dead_connection_is_made_again
     connect_directly
     fail_jobs(1)
